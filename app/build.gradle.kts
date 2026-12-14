@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.kineto"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 1
+        versionName = "1.0.0"
     }
 
     buildTypes {
@@ -39,6 +39,8 @@ android {
 
     buildFeatures {
         compose = true
+        // The release badge in the app header reads the version from here.
+        buildConfig = true
     }
 
     composeOptions {
@@ -83,6 +85,10 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics:1.5.3")
     implementation("androidx.compose.ui:ui-tooling-preview:1.5.3")
     implementation("androidx.compose.material3:material3:1.2.0")
+
+    // Nearby Connections pulls in an old fragment artifact. The Activity Result APIs
+    // that the app registers need 1.3.0 or newer, so pin it here.
+    implementation("androidx.fragment:fragment:1.6.2")
 
     // Lifecycle & ViewModel
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.0")

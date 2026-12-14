@@ -1,9 +1,15 @@
 package com.example.kineto.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -28,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,7 +46,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -63,33 +69,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.example.kineto.BuildConfig
 import com.example.kineto.R
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyViewModel
-import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.network.NetworkMonitor
+import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.ui.components.FileKind
 import com.example.kineto.ui.components.FilePreviewDialog
 import com.example.kineto.ui.components.FileThumbSurface
+import com.example.kineto.ui.components.FileTypeMark
 import com.example.kineto.ui.components.GearIcon
 import com.example.kineto.ui.components.GroupedSurface
-import com.example.kineto.ui.components.MinusGlyph
 import com.example.kineto.ui.components.SegmentedTabs
+import com.example.kineto.ui.components.fileKindFor
+import com.example.kineto.ui.components.glyphColors
 import com.example.kineto.ui.theme.AppMotion
 import com.example.kineto.ui.theme.CobaltHover
+import com.example.kineto.ui.theme.CoolSlate
+import com.example.kineto.ui.theme.LocalGroupedColors
 import com.example.kineto.ui.theme.NavyAccent
 import com.example.kineto.viewmodel.QueueViewModel
 import com.google.zxing.BarcodeFormat
@@ -108,16 +127,16 @@ private const val MODE_PHONE = 1
 @Composable
 fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val context = LocalContext.current
+    val grouped = LocalGroupedColors.current
+    val haptics = LocalHapticFeedback.current
     val queue by viewModel.queue.collectAsState()
     val status by viewModel.connectionStatus.collectAsState()
     val pin by viewModel.sessionPin.collectAsState()
     val running by viewModel.isServerRunning.collectAsState()
-    val autoStart by viewModel.autoStartServer.collectAsState()
-    val keepAfterDownload by viewModel.keepAfterDownload.collectAsState()
+    val usbConnected by viewModel.usbConnected.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var showQr by remember { mutableStateOf(false) }
     var previewItem by remember { mutableStateOf<QueuedItem?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -127,256 +146,342 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         else queue.filter { it.fileName.contains(query.trim(), ignoreCase = true) }
     }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showNotifRationale by remember { mutableStateOf(false) }
     val pagerState = rememberPagerState(initialPage = MODE_PC) { 2 }
     val nearbyViewModel = remember { NearbyViewModel() }
 
     val serverUrl = viewModel.serverUrl(status)
     val pairUrl = serverUrl?.let { "$it/?pin=$pin" }
 
+    /** The permission is asked only when the user starts the server, never on launch. */
+    val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) != PackageManager.PERMISSION_GRANTED
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        // The server runs with or without the notification. The notification only
+        // keeps it alive while the screen is off, so a "no" still starts sharing.
+        viewModel.startServer(context)
+    }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+        uris.forEach { uri -> viewModel.enqueue(context, uri, null) }
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (uris.size == 1) "1 file queued" else "${uris.size} files queued"
+            )
+        }
+    }
+
+    fun feedback() {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
     fun copy(text: String, label: String) {
+        feedback()
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
         scope.launch { snackbarHostState.showSnackbar("$label copied") }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 10.dp, top = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // The same paper-plane "K" as the launcher icon, in white on cobalt.
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(Brush.linearGradient(listOf(CobaltHover, NavyAccent))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_kineto_mark),
-                        contentDescription = null,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Kineto",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .semantics { contentDescription = "Settings" }
-                        .clickable { showSettings = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    GearIcon(color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-
-            SegmentedTabs(
-                labels = listOf("PC browser", "Phone"),
-                selectedIndex = pagerState.currentPage,
-                onSelect = { page ->
-                    // A tap still switches, and it moves the pager so both agree.
-                    scope.launch { pagerState.animateScrollToPage(page) }
-                }
-            )
-
-            // Both ways work: tap a tab, or swipe anywhere on the page. The page count
-            // is 1 ahead/behind, so the Phone tab keeps its scroll position and picks.
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f),
-                beyondBoundsPageCount = 1,
-                // Settings is drawn above the pager; a swipe there must not change tabs.
-                userScrollEnabled = !showSettings
-            ) { page ->
-            if (page == MODE_PHONE) {
-                NearbyHome(
-                    viewModel = nearbyViewModel,
-                    queuedFiles = queue,
-                    modifier = Modifier.fillMaxSize(),
-                    onRemoveQueued = { viewModel.removeQueued(it) },
-                    onAddFile = { uri, name, size, mime ->
-                        viewModel.enqueueCreated(uri, name, size, mime)
-                    }
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 12.dp,
-                        bottom = 24.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-            item {
-                ConnectionStatusBanner(
-                    status = status,
-                    onRefresh = { viewModel.refreshConnection(context) },
-                    onOpenTetheringSettings = {
-                        NetworkMonitor(context.applicationContext).openTetheringSettings()
-                    }
-                )
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Shared files",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (queue.isNotEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            shape = CircleShape
-                        ) {
-                            Text(
-                                text = queue.size.toString(),
-                                style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                            )
-                        }
-                        if (selecting) {
-                            TextButton(onClick = {
-                                selectedIds = if (selectedIds.size == visibleQueue.size) {
-                                    emptySet()
-                                } else {
-                                    visibleQueue.map { it.id }.toSet()
-                                }
-                            }) {
-                                Text(if (selectedIds.size == visibleQueue.size) "None" else "All")
-                            }
-                        }
-                        TextButton(onClick = {
-                            selecting = !selecting
-                            if (!selecting) selectedIds = emptySet()
-                        }) {
-                            Text(if (selecting) "Done" else "Select")
-                        }
-                    }
-                }
-            }
-
-            if (queue.isNotEmpty()) {
-                item {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Search files") },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                TextButton(onClick = { query = "" }) { Text("Clear") }
-                            }
-                        }
-                    )
-                }
-            }
-
-            if (queue.isEmpty()) {
-                item { EmptyQueueCard() }
-            } else if (visibleQueue.isEmpty()) {
-                item {
-                    Text(
-                        text = "No file matches \"$query\".",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                items(visibleQueue, key = { it.id }) { item ->
-                    QueuedItemRow(
-                        item = item,
-                        onRemove = { viewModel.removeQueued(item.id) },
-                        onPreview = { previewItem = item },
-                        selecting = selecting,
-                        checked = item.id in selectedIds,
-                        onToggleSelect = {
-                            selectedIds = if (item.id in selectedIds) {
-                                selectedIds - item.id
-                            } else {
-                                selectedIds + item.id
-                            }
-                        }
-                    )
-                }
-                item {
-                    if (selecting && selectedIds.isNotEmpty()) {
-                        Button(
-                            onClick = {
-                                selectedIds.forEach { id -> viewModel.removeQueued(id) }
-                                selectedIds = emptySet()
-                                selecting = false
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                if (selectedIds.size == 1) {
-                                    "Remove 1 file"
-                                } else {
-                                    "Remove ${selectedIds.size} files"
-                                }
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { viewModel.clearQueue() },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Clear queue")
-                        }
-                    }
-                }
-            }
-
-            item {
-                ServerInfoCard(
-                    isServerRunning = running,
-                    serverUrl = serverUrl,
-                    sessionPin = pin,
-                    autoStartServer = autoStart,
-                    keepAfterDownload = keepAfterDownload,
-                    onCopyLink = { pairUrl?.let { copy(it, "Link with PIN") } },
-                    onCopyPin = { copy(pin, "PIN") },
-                    onShowQr = { showQr = true },
-                    onStart = { viewModel.startServer(context) },
-                    onStop = { viewModel.stopServer(context) },
-                    onRegeneratePin = { viewModel.regeneratePin() },
-                    onAutoStartChange = { viewModel.setAutoStartServer(context, it) },
-                    onKeepAfterDownloadChange = { viewModel.setKeepAfterDownload(context, it) }
-                )
-            }
-
-            item { Spacer(modifier = Modifier.height(4.dp)) }
-                }
-            }
-            }
+    val startServer: () -> Unit = {
+        feedback()
+        if (needsNotificationPermission) {
+            showNotifRationale = true
+        } else {
+            viewModel.startServer(context)
+            scope.launch { snackbarHostState.showSnackbar("Server starting...") }
         }
     }
+
+    val stopServer: () -> Unit = {
+        feedback()
+        viewModel.stopServer(context)
+        scope.launch { snackbarHostState.showSnackbar("Server stopped") }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                // ------------------------------------------------------------ header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // The same paper-plane "K" as the launcher icon, in white on cobalt.
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Brush.linearGradient(listOf(CobaltHover, NavyAccent))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_kineto_mark),
+                            contentDescription = null,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Kineto",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(color = grouped.cardSoft, shape = CircleShape) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CoolSlate,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .semantics { contentDescription = "Settings" }
+                            .clickable { showSettings = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GearIcon(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                SegmentedTabs(
+                    labels = listOf("PC browser", "Phone"),
+                    selectedIndex = pagerState.currentPage,
+                    onSelect = { page ->
+                        // A tap still switches, and it moves the pager so both agree.
+                        scope.launch { pagerState.animateScrollToPage(page) }
+                    }
+                )
+
+                // Both ways work: tap a tab, or swipe anywhere on the page. The page count
+                // is 1 ahead/behind, so the Phone tab keeps its scroll position and picks.
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.weight(1f),
+                    beyondBoundsPageCount = 1,
+                    // Settings is drawn above the pager; a swipe there must not change tabs.
+                    userScrollEnabled = !showSettings
+                ) { page ->
+                    if (page == MODE_PHONE) {
+                        NearbyHome(
+                            viewModel = nearbyViewModel,
+                            queuedFiles = queue,
+                            modifier = Modifier.fillMaxSize(),
+                            onRemoveQueued = { viewModel.removeQueued(it) },
+                            onAddFile = { uri, name, size, mime ->
+                                viewModel.enqueueCreated(uri, name, size, mime)
+                            }
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 12.dp,
+                                bottom = 24.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item {
+                                StatusHeroCard(
+                                    running = running,
+                                    status = status,
+                                    usbConnected = usbConnected,
+                                    serverUrl = serverUrl,
+                                    pin = pin,
+                                    onStart = startServer,
+                                    onStop = stopServer,
+                                    onCopyUrl = { pairUrl?.let { copy(it, "Link with PIN") } },
+                                    onShareLink = {
+                                        if (pairUrl != null) {
+                                            feedback()
+                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(
+                                                    Intent.EXTRA_TEXT,
+                                                    "Open Kineto on your PC: $pairUrl"
+                                                )
+                                            }
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent.createChooser(share, "Share Kineto link")
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onCopyPin = { copy(pin, "PIN") },
+                                    onOpenTethering = {
+                                        feedback()
+                                        NetworkMonitor(context.applicationContext)
+                                            .openTetheringSettings()
+                                    }
+                                )
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Shared files",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (queue.isNotEmpty()) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                shape = CircleShape
+                                            ) {
+                                                Text(
+                                                    text = queue.size.toString(),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    modifier = Modifier.padding(
+                                                        horizontal = 12.dp,
+                                                        vertical = 4.dp
+                                                    )
+                                                )
+                                            }
+                                            if (selecting) {
+                                                TextButton(onClick = {
+                                                    selectedIds =
+                                                        if (selectedIds.size == visibleQueue.size) {
+                                                            emptySet()
+                                                        } else {
+                                                            visibleQueue.map { it.id }.toSet()
+                                                        }
+                                                }) {
+                                                    Text(
+                                                        if (selectedIds.size == visibleQueue.size) "None"
+                                                        else "All"
+                                                    )
+                                                }
+                                            }
+                                            TextButton(onClick = {
+                                                selecting = !selecting
+                                                if (!selecting) selectedIds = emptySet()
+                                            }) {
+                                                Text(if (selecting) "Done" else "Select")
+                                            }
+                                            if (!selecting) {
+                                                TextButton(onClick = {
+                                                    feedback()
+                                                    viewModel.clearQueue()
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar("Queue cleared")
+                                                    }
+                                                }) {
+                                                    Text(
+                                                        text = "Clear all",
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (queue.isNotEmpty()) {
+                                item {
+                                    OutlinedTextField(
+                                        value = query,
+                                        onValueChange = { query = it },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        placeholder = { Text("Search files") },
+                                        trailingIcon = {
+                                            if (query.isNotEmpty()) {
+                                                TextButton(onClick = { query = "" }) {
+                                                    Text("Clear")
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (queue.isEmpty()) {
+                                item { EmptyQueueCard(onPickFiles = { filePicker.launch(arrayOf("*/*")) }) }
+                            } else if (visibleQueue.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "No file matches \"$query\".",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                items(visibleQueue, key = { it.id }) { item ->
+                                    QueuedItemRow(
+                                        item = item,
+                                        onRemove = { viewModel.removeQueued(item.id) },
+                                        onPreview = { previewItem = item },
+                                        selecting = selecting,
+                                        checked = item.id in selectedIds,
+                                        onToggleSelect = {
+                                            selectedIds = if (item.id in selectedIds) {
+                                                selectedIds - item.id
+                                            } else {
+                                                selectedIds + item.id
+                                            }
+                                        }
+                                    )
+                                }
+                                if (selecting && selectedIds.isNotEmpty()) {
+                                    item {
+                                        Button(
+                                            onClick = {
+                                                feedback()
+                                                selectedIds.forEach { id -> viewModel.removeQueued(id) }
+                                                selectedIds = emptySet()
+                                                selecting = false
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (selectedIds.size == 1) {
+                                                    "Remove 1 file"
+                                                } else {
+                                                    "Remove ${selectedIds.size} files"
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            item { Spacer(modifier = Modifier.height(4.dp)) }
+                        }
+                    }
+                }
+            }
+        }
 
         AnimatedVisibility(
             visible = showSettings,
@@ -395,8 +500,33 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         }
     }
 
-    if (showQr && pairUrl != null) {
-        QrDialog(url = pairUrl, pin = pin, onDismiss = { showQr = false })
+    if (showNotifRationale) {
+        AlertDialog(
+            onDismissRequest = {
+                showNotifRationale = false
+                viewModel.startServer(context)
+            },
+            title = { Text("Keep sharing with the screen off") },
+            text = {
+                Text(
+                    "Kineto shows one notification while the server runs. Android can " +
+                        "stop the server when the screen turns off if that notification " +
+                        "is hidden. You can still share if you say no."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNotifRationale = false
+                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }) { Text("Allow Notifications") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showNotifRationale = false
+                    viewModel.startServer(context)
+                }) { Text("Not now") }
+            }
+        )
     }
 
     val shownPreview = previewItem
@@ -410,6 +540,258 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     }
 
     NearbyIncomingDialog(nearbyViewModel)
+}
+
+/**
+ * The one card at the top of the PC tab. It has three faces: waiting to start, live with
+ * the link, PIN and QR code, and a cable hint when tethering is still off.
+ */
+@Composable
+private fun StatusHeroCard(
+    running: Boolean,
+    status: NetworkMonitor.ConnectionStatus,
+    usbConnected: Boolean,
+    serverUrl: String?,
+    pin: String,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onCopyUrl: () -> Unit,
+    onShareLink: () -> Unit,
+    onCopyPin: () -> Unit,
+    onOpenTethering: () -> Unit
+) {
+    val grouped = LocalGroupedColors.current
+    val pairUrl = serverUrl?.let { "$it/?pin=$pin" }
+    val qrBitmap = remember(pairUrl) {
+        pairUrl?.let { runCatching { generateQrBitmap(it, 720) }.getOrNull() }
+    }
+    val interfaceLabel = when {
+        status.isUsbTethering -> "USB Tethering"
+        status.isConnected -> "Wi-Fi LAN"
+        else -> "No network"
+    }
+
+    GroupedSurface(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (!running) {
+                // State A: the server is stopped, so offer one clear action.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ready to Share",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Select files below and start the local server",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CoolSlate
+                        )
+                    }
+                }
+                Button(
+                    onClick = onStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                ) {
+                    Text("Start Server")
+                }
+            } else {
+                // State B: live, with the link, the PIN and a scan-to-open code.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ServerHeartbeat(running = true)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Server running",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (serverUrl != null) {
+                                "Ready for your PC"
+                            } else {
+                                "Waiting for a local network"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CoolSlate
+                        )
+                    }
+                    TextButton(onClick = onStop) { Text("Stop") }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StatusPill(text = interfaceLabel, active = status.isConnected)
+                    status.ipAddress?.let { ip ->
+                        Text(
+                            text = ip,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = CoolSlate,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (serverUrl != null) {
+                    Surface(
+                        color = grouped.cardSoft,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable(onClick = onCopyUrl)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = serverUrl,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Copy",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onShareLink,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                        ) { Text("Share Link") }
+                        OutlinedButton(
+                            onClick = onCopyUrl,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                        ) { Text("Copy Link") }
+                    }
+                }
+
+                // Session PIN: the largest thing on the page, because it is what the
+                // user reads and types on the PC.
+                Surface(color = NavyAccent, shape = RoundedCornerShape(18.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Session PIN",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CoolSlate
+                            )
+                            Text(
+                                text = pin,
+                                fontSize = 38.sp,
+                                letterSpacing = 8.sp,
+                                lineHeight = 44.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = CobaltHover
+                            )
+                        }
+                        Button(
+                            onClick = onCopyPin,
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) { Text("Copy PIN") }
+                    }
+                }
+
+                if (qrBitmap != null) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(color = Color.White, shape = RoundedCornerShape(16.dp)) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "QR code that opens the page with the PIN",
+                                modifier = Modifier
+                                    .padding(10.dp)
+                                    .size(180.dp)
+                            )
+                        }
+                        Text(
+                            text = "Scan the code to open the page with the PIN already filled in.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CoolSlate,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            // State C: a cable is in but the PC still has no route to this phone.
+            if (usbConnected && !status.isUsbTethering) {
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        )
+                        Text(
+                            text = "USB cable connected",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = "Your PC cannot reach this phone over the cable until USB " +
+                            "tethering is on.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CoolSlate
+                    )
+                    OutlinedButton(
+                        onClick = onOpenTethering,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp)
+                    ) { Text("Enable USB Tethering") }
+                }
+            }
+        }
+    }
 }
 
 /** A quiet heartbeat: the dot pings only while the server is up. */
@@ -445,271 +827,76 @@ private fun ServerHeartbeat(running: Boolean) {
     }
 }
 
+/** A small capsule for the network type: Wi-Fi LAN, USB Tethering or none. */
 @Composable
-private fun ConnectionStatusBanner(
-    status: NetworkMonitor.ConnectionStatus,
-    onRefresh: () -> Unit,
-    onOpenTetheringSettings: () -> Unit
-) {
-    val container = when {
-        status.isUsbTethering -> MaterialTheme.colorScheme.primaryContainer
-        status.isConnected -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.errorContainer
-    }
-    val content = when {
-        status.isUsbTethering -> MaterialTheme.colorScheme.onPrimaryContainer
-        status.isConnected -> MaterialTheme.colorScheme.onSecondaryContainer
-        else -> MaterialTheme.colorScheme.onErrorContainer
-    }
-    val title = when {
-        status.isUsbTethering -> "USB tethering active"
-        status.isConnected -> "Connected to a local network"
-        else -> "No network connection"
-    }
-    val detail = when {
-        status.isUsbTethering -> status.ipAddress ?: ""
-        status.isConnected -> status.ipAddress ?: ""
-        else -> "Files stay queued until a network is available."
-    }
-
-    GroupedSurface(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(color = container, contentColor = content, shape = CircleShape) {
-                    Box(modifier = Modifier.size(10.dp))
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (detail.isNotBlank()) {
-                        Text(
-                            text = detail,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                TextButton(onClick = onRefresh) { Text("Refresh") }
-            }
-
-            if (!status.isUsbTethering) {
-                TextButton(onClick = onOpenTetheringSettings) {
-                    Text("Open USB tethering settings")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyQueueCard() {
-    GroupedSurface(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 28.dp, horizontal = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "No files yet",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "Open any app, tap Share and choose Kineto. The file shows up here.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
-}
-
-@Composable
-private fun ServerInfoCard(
-    isServerRunning: Boolean,
-    serverUrl: String?,
-    sessionPin: String,
-    autoStartServer: Boolean,
-    keepAfterDownload: Boolean,
-    onCopyLink: () -> Unit,
-    onCopyPin: () -> Unit,
-    onShowQr: () -> Unit,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onRegeneratePin: () -> Unit,
-    onAutoStartChange: (Boolean) -> Unit,
-    onKeepAfterDownloadChange: (Boolean) -> Unit
-) {
-    GroupedSurface(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ServerHeartbeat(running = isServerRunning)
-                    Column {
-                        Text(
-                            text = if (isServerRunning) "Server running" else "Server stopped",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (isServerRunning) "Ready for your PC" else "Start it to accept connections",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Button(
-                    onClick = if (isServerRunning) onStop else onStart,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isServerRunning) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                        contentColor = if (isServerRunning) {
-                            MaterialTheme.colorScheme.onError
-                        } else {
-                            MaterialTheme.colorScheme.onPrimary
-                        }
-                    )
-                ) {
-                    Text(if (isServerRunning) "Stop" else "Start")
-                }
-            }
-
-            HorizontalDivider()
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Open on your PC",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = serverUrl ?: "Connect to Wi-Fi or USB tethering first",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onCopyLink,
-                    enabled = serverUrl != null
-                ) {
-                    Text("Copy link")
-                }
-                OutlinedButton(
-                    onClick = onShowQr,
-                    enabled = serverUrl != null
-                ) {
-                    Text("QR code")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Session PIN",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = sessionPin,
-                        fontSize = 34.sp,
-                        letterSpacing = 6.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = onCopyPin) { Text("Copy") }
-                    if (isServerRunning) {
-                        TextButton(onClick = onRegeneratePin) { Text("New PIN") }
-                    }
-                }
-            }
-
-            Text(
-                text = "Enter this PIN on the PC page, or copy the link - it includes the PIN.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            HorizontalDivider()
-
-            SettingRow(
-                title = "Start server on launch",
-                subtitle = "Turns on automatically when the app opens",
-                checked = autoStartServer,
-                onCheckedChange = onAutoStartChange
-            )
-
-            SettingRow(
-                title = "Keep files after download",
-                subtitle = "Files stay in the queue so you can download them again",
-                checked = keepAfterDownload,
-                onCheckedChange = onKeepAfterDownloadChange
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+private fun StatusPill(text: String, active: Boolean) {
+    Surface(
+        color = if (active) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        contentColor = if (active) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        shape = CircleShape
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+    }
+}
+
+/** The dashed card that shows before the first file is added. */
+@Composable
+private fun EmptyQueueCard(onPickFiles: () -> Unit) {
+    val grouped = LocalGroupedColors.current
+    val radius = 22.dp
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(radius))
+            .background(grouped.card)
+            .drawBehind {
+                drawRoundRect(
+                    color = grouped.hairline,
+                    cornerRadius = CornerRadius(radius.toPx(), radius.toPx()),
+                    style = Stroke(
+                        width = 1.4.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(
+                            floatArrayOf(10.dp.toPx(), 8.dp.toPx())
+                        )
+                    )
+                )
+            }
+            .padding(horizontal = 20.dp, vertical = 30.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        FileTypeMark(
+            mimeType = "application/octet-stream",
+            color = CobaltHover,
+            modifier = Modifier.size(36.dp)
+        )
+        Text(
+            text = "No files queued yet",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = "Share a file from any app, or pick files here to start.",
+            style = MaterialTheme.typography.bodySmall,
+            color = CoolSlate,
+            textAlign = TextAlign.Center
+        )
+        Button(
+            onClick = onPickFiles,
+            modifier = Modifier.heightIn(min = 46.dp)
+        ) { Text("Select Files to Share") }
     }
 }
 
@@ -722,6 +909,9 @@ private fun QueuedItemRow(
     checked: Boolean = false,
     onToggleSelect: () -> Unit = {}
 ) {
+    val kind = fileKindFor(item.mimeType, item.fileName)
+    val badgeColor = glyphColors(kind).first
+
     GroupedSurface(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -751,23 +941,46 @@ private fun QueuedItemRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = typeLabel(item.mimeType) + " - " + humanSize(item.sizeBytes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.18f),
+                        contentColor = badgeColor,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = typeBadge(kind),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        text = humanSize(item.sizeBytes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             StatusChip(status = item.status)
             Box(
                 modifier = Modifier
-                    .size(26.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .semantics { contentDescription = "Remove ${item.fileName}" }
                     .clickable(onClick = onRemove),
                 contentAlignment = Alignment.Center
             ) {
-                MinusGlyph(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "\u00d7",
+                    fontSize = 18.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -857,7 +1070,7 @@ internal fun generateQrBitmap(text: String, size: Int): Bitmap {
     )
     val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, hints)
     val pixels = IntArray(size * size)
-    val dark = 0xFF0B1F3A.toInt()
+    val dark = 0xFF0A1128.toInt()
     val light = 0xFFFFFFFF.toInt()
     for (y in 0 until size) {
         val offset = y * size
@@ -868,15 +1081,14 @@ internal fun generateQrBitmap(text: String, size: Int): Bitmap {
     return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
 }
 
-private fun typeLabel(mimeType: String): String = when {
-    mimeType.startsWith("image/") -> "Image"
-    mimeType.startsWith("video/") -> "Video"
-    mimeType.startsWith("audio/") -> "Audio"
-    mimeType.startsWith("text/") -> "Text"
-    mimeType.contains("pdf") -> "PDF"
-    mimeType.contains("zip") || mimeType.contains("compressed") -> "Archive"
-    mimeType.isBlank() -> "File"
-    else -> "File"
+/** Short badge text: the five families the queue shows at a glance. */
+private fun typeBadge(kind: FileKind): String = when (kind) {
+    FileKind.IMAGE -> "IMAGE"
+    FileKind.VIDEO -> "VIDEO"
+    FileKind.AUDIO -> "AUDIO"
+    FileKind.ARCHIVE -> "ARCHIVE"
+    FileKind.PDF, FileKind.DOC, FileKind.SHEET, FileKind.SLIDES, FileKind.CODE -> "DOC"
+    else -> "FILE"
 }
 
 private fun humanSize(bytes: Long): String = when {
@@ -884,5 +1096,5 @@ private fun humanSize(bytes: Long): String = when {
     bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1_000_000_000.0)
     bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
     bytes >= 1_000 -> "%.0f KB".format(bytes / 1_000.0)
-    else -> "$bytes bytes"
+    else -> "$bytes B"
 }

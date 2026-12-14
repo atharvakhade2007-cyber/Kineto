@@ -1,20 +1,18 @@
 package com.example.kineto
 
-import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -26,7 +24,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.example.kineto.clipboard.ClipboardHandoff
 import com.example.kineto.nearby.NearbyTransferManager
@@ -42,9 +39,6 @@ import com.example.kineto.viewmodel.QueueViewModel
 class MainActivity : ComponentActivity() {
 
     private val viewModel: QueueViewModel by viewModels()
-
-    private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     /**
      * The PC server is only useful while a cable is in. Plugging in starts it, pulling
@@ -77,7 +71,12 @@ class MainActivity : ComponentActivity() {
     private var usbReceiverRegistered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        // Draw behind both system bars. The Scaffold passes the bar sizes to every
+        // screen as insets, so no content sits under the clock or the home bar.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
 
         AppPreferences.ensureLoaded(this)
@@ -86,9 +85,11 @@ class MainActivity : ComponentActivity() {
         // Brings back the finished transfers, so "Recent" survives a restart.
         NearbyTransferManager.init(this)
 
-        requestNotificationPermissionIfNeeded()
+        // The notification permission is asked on the first Start tap, not on a cold
+        // launch, so the app opens without a system dialog.
         viewModel.startNetworkMonitoring(this)
         registerUsbReceiver()
+        viewModel.refreshUsbState(this)
 
         // Start the embedded server on a fresh launch so the PC can connect without
         // an extra tap. Skipped after rotation/restore, and when the user turned
@@ -205,17 +206,6 @@ class MainActivity : ComponentActivity() {
             usbReceiverRegistered = false
         }
         super.onDestroy()
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
     }
 
     /** Extracts shared files or text from ACTION_SEND and queues them. */

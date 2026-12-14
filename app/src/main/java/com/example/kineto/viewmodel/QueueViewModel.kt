@@ -53,6 +53,10 @@ class QueueViewModel : ViewModel() {
     private val _connectionStatus = MutableStateFlow(NetworkMonitor.ConnectionStatus())
     val connectionStatus: StateFlow<NetworkMonitor.ConnectionStatus> = _connectionStatus.asStateFlow()
 
+    /** True while a cable is in and a PC has negotiated the link. */
+    private val _usbConnected = MutableStateFlow(false)
+    val usbConnected: StateFlow<Boolean> = _usbConnected.asStateFlow()
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var connectivityManager: ConnectivityManager? = null
 
@@ -202,8 +206,14 @@ class QueueViewModel : ViewModel() {
         startServer(context)
     }
 
+    /** Re-reads the cable state, for the first frame after a launch. */
+    fun refreshUsbState(context: Context) {
+        _usbConnected.value = UsbLink.isConnected(context)
+    }
+
     /** Reacts to a cable plug-in or unplug while the app is open. */
     fun onUsbStateChanged(context: Context, connected: Boolean) {
+        _usbConnected.value = connected
         AppPreferences.ensureLoaded(context)
         if (!AppPreferences.usbOnlyServer.value) return
         if (connected) {

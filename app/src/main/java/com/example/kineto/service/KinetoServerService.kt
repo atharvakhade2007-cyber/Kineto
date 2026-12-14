@@ -230,7 +230,7 @@ class KinetoServerService : Service() {
 
             acquireLocks()
             TransferQueueRepository.setServerRunning(true)
-            Log.d(TAG, "Server started on port $PORT with PIN ${TransferQueueRepository.sessionPin.value}")
+            Log.d(TAG, "Server started on port $PORT")
             observePin()
             observeNetwork()
         } catch (e: Exception) {
@@ -252,7 +252,7 @@ class KinetoServerService : Service() {
             val relay = TlsRelay(context, HTTPS_PORT, PORT)
             relay.start(serviceScope)
             tlsRelay = relay
-            Log.d(TAG, "HTTPS relay started on port $HTTPS_PORT with PIN ${TransferQueueRepository.sessionPin.value}")
+            Log.d(TAG, "HTTPS relay started on port $HTTPS_PORT")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start the HTTPS relay", e)
         }

@@ -142,6 +142,11 @@
     /* ---------- buttons ---------- */
     .btn {
         appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        /* A finger needs a target of at least 40px, also on a phone browser. */
+        min-height: 40px;
         border: 0.75px solid var(--line);
         border-radius: var(--control-radius);
         padding: 10px 16px;
@@ -506,6 +511,21 @@
         .pin-card { padding: 26px 20px; }
     }
 
+    /* Phone and small tablet: stack the file actions, keep the toasts on screen. */
+    @media (max-width: 520px) {
+        .wrap { padding: 14px 12px 96px; }
+        header { top: 8px; padding: 12px; gap: 10px; }
+        .header-actions { width: 100%; justify-content: space-between; }
+        .card-head { padding: 14px; }
+        .file-row { grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; padding: 12px 14px; }
+        .file-row .file-actions { grid-column: 2; justify-content: flex-start; }
+        .file-actions { width: 100%; }
+        .file-actions .btn { flex: 1 1 auto; }
+        .player-body, .upload-list { padding-left: 14px; padding-right: 14px; }
+        .toasts { left: 12px; right: 12px; bottom: 12px; max-width: none; }
+        .progress-wrap { bottom: 12px; }
+    }
+
     /* ---------- iPhone and home screen ---------- */
     /* The page installed on the home screen fills the screen, so keep the controls off
        the notch and the home bar, and use the real window height. */
@@ -721,6 +741,21 @@
         return "pin=" + encodeURIComponent(state.pin || "");
     }
 
+    /* The PIN from ?pin= is kept for this tab only, so a reload needs no typing. */
+    const PIN_KEY = "kineto.pin";
+
+    function rememberPin(pin) {
+        try { sessionStorage.setItem(PIN_KEY, pin); } catch (error) { /* private mode */ }
+    }
+
+    function forgetPin() {
+        try { sessionStorage.removeItem(PIN_KEY); } catch (error) { /* private mode */ }
+    }
+
+    function savedPin() {
+        try { return sessionStorage.getItem(PIN_KEY) || ""; } catch (error) { return ""; }
+    }
+
     function humanSize(bytes) {
         const value = Number(bytes) || 0;
         if (value <= 0) return "unknown size";
@@ -773,6 +808,7 @@
 
     function requirePin(message) {
         closePlayer();
+        forgetPin();
         state.pin = null;
         state.etag = null;
         state.files = [];
@@ -818,6 +854,7 @@
 
             const data = await response.json();
             state.pin = pin;
+            rememberPin(pin);
             state.etag = response.headers.get("ETag");
             state.files = Array.isArray(data.items) ? data.items : [];
             state.selected.clear();
@@ -1372,14 +1409,27 @@
         }
     });
 
+    // Escape closes the player at once. Clearing src and calling load() drops the open
+    // range request, so the phone stops sending bytes for a video nobody watches.
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !playerCard.hidden) {
+            event.preventDefault();
+            closePlayer();
+        }
+    });
+
     /* ---------------- boot ---------------- */
 
     (function boot() {
         const params = new URLSearchParams(location.search);
         const fromLink = (params.get("pin") || "").replace(/\D/g, "").slice(0, 4);
-        if (fromLink.length === 4) {
-            pinInput.value = fromLink;
-            connect(fromLink);
+        const remembered = (savedPin() || "").replace(/\D/g, "").slice(0, 4);
+        // A scanned code carries the PIN in the link. A reload keeps the PIN from this
+        // tab. In both cases the file list loads without a manual entry.
+        const candidate = fromLink.length === 4 ? fromLink : remembered;
+        if (candidate.length === 4) {
+            pinInput.value = candidate;
+            connect(candidate);
         } else {
             pinInput.focus();
         }
