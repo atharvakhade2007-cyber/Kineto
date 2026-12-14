@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kineto_border">#1E293B</color>
+    <color name="kineto_cobalt">#2563EB</color>
+    <color name="kineto_cobalt_hover">#3B82F6</color>
+    <color name="kineto_ice">#FFFFFF</color>
+    <color name="kineto_navy">#0A1128</color>
+    <color name="kineto_navy_accent">#172854</color>
+    <color name="kineto_navy_surface">#111C3D</color>
+    <color name="kineto_slate">#94A3B8</color>
+    <string name="app_name">Kineto</string>
+    <string name="hello_jetpack_compose">Hello Jetpack Compose</string>
+    <style name="TransparentHud" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">@color/kineto_cobalt</item>
+    </style>
+</resources>

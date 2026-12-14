@@ -3,61 +3,52 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#0284c7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#090c10" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0A1128">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='24' fill='%230A1128'/%3E%3Cpath fill='%23FFFFFF' fill-rule='evenodd' d='M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z'/%3E%3C/svg%3E">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="FileShare">
+<meta name="apple-mobile-web-app-title" content="Kineto">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<title>FileShare - your phone files</title>
+<title>Kineto - your phone files</title>
 <style>
     :root {
-        color-scheme: light dark;
-        /* Frosted Ice: tinted page, white grouped cards, Electric Cyan accent */
-        --bg: #edf1f7;
-        --panel: #ffffff;
-        --panel-soft: #f5f8fc;
-        --text: #0d1721;
-        --muted: #5b6b7c;
-        --line: #e2e8f0;
-        --brand: #0284c7;
-        --brand-soft: #e0f2fe;
-        --brand-ink: #ffffff;
-        --ok: #0f766e;
-        --ok-soft: #ccfbf1;
-        --warn: #b45309;
-        --warn-soft: #fef3c7;
-        --danger: #b91c1c;
-        --danger-soft: #fee2e2;
-        --shadow: 0 1px 0 rgba(15, 30, 50, .03), 0 10px 30px rgba(16, 40, 80, .06);
+        color-scheme: dark;
+        /* Kineto: midnight navy page, elevated navy cards, cobalt actions, ice text. */
+        --bg-primary: #0A1128;
+        --bg-radial: #172854;
+        --surface-card: #111C3D;
+        --surface-hover: #172854;
+        --accent: #2563EB;
+        --accent-hover: #3B82F6;
+        --text-primary: #FFFFFF;
+        --text-secondary: #94A3B8;
+        --border-subtle: rgba(148, 163, 184, 0.18);
+        --origami-light: #E2E8F0;
+        --origami-mid: #CBD5E1;
+
+        /* Names the rest of the sheet already uses, mapped to the palette above. */
+        --bg: var(--bg-primary);
+        --panel: var(--surface-card);
+        --panel-soft: var(--surface-hover);
+        --text: var(--text-primary);
+        --muted: var(--text-secondary);
+        --line: var(--border-subtle);
+        --brand: var(--accent);
+        --brand-soft: rgba(37, 99, 235, 0.18);
+        --brand-ink: #FFFFFF;
+        --ok: #2DD4BF;
+        --ok-soft: rgba(45, 212, 191, 0.16);
+        --warn: var(--origami-light);
+        --warn-soft: rgba(226, 232, 240, 0.12);
+        --danger: #F87171;
+        --danger-soft: rgba(248, 113, 113, 0.14);
+        --shadow: 0 1px 0 rgba(255, 255, 255, .03), 0 18px 40px rgba(0, 0, 0, .55);
         --radius: 22px;
         --control-radius: 14px;
         --ease: cubic-bezier(.22, 1, .36, 1);
-    }
-
-    @media (prefers-color-scheme: dark) {
-        :root {
-            /* Obsidian: near-black page, slate cards, the same cyan accent */
-            --bg: #090c10;
-            --panel: #131922;
-            --panel-soft: #1b2431;
-            --text: #e6edf5;
-            --muted: #93a3b5;
-            --line: #1e2836;
-            --brand: #38bdf8;
-            --brand-soft: #0b3550;
-            --brand-ink: #04121c;
-            --ok: #2dd4bf;
-            --ok-soft: #0d3b36;
-            --warn: #f5c265;
-            --warn-soft: #3a2a10;
-            --danger: #ff8a80;
-            --danger-soft: #41100e;
-            --shadow: 0 1px 0 rgba(255, 255, 255, .02), 0 18px 40px rgba(0, 0, 0, .55);
-        }
     }
 
     * { box-sizing: border-box; }
@@ -67,10 +58,8 @@
     body {
         margin: 0;
         min-height: 100vh;
-        background:
-            radial-gradient(1100px 620px at 12% -12%, rgba(56, 189, 248, .16), transparent 62%),
-            radial-gradient(900px 520px at 108% 0%, rgba(45, 212, 191, .12), transparent 58%),
-            var(--bg);
+        background: radial-gradient(circle at 50% 0%, var(--bg-radial) 0%, var(--bg-primary) 65%);
+        background-attachment: fixed;
         color: var(--text);
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         font-size: 16px;
@@ -83,26 +72,13 @@
     h1, h2, h3 { margin: 0; line-height: 1.22; letter-spacing: -.022em; }
 
     /* ---------- brand ---------- */
-    .logo {
+    /* The origami paper-plane "K" mark, the same shape as the Android launcher icon. */
+    .mark {
         width: 40px;
         height: 40px;
-        border-radius: 13px;
-        background: linear-gradient(150deg, #7dd3fc, #38bdf8 48%, #0369a1);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 8px 20px rgba(2, 132, 199, .35);
-        position: relative;
         flex: none;
-    }
-
-    .logo::before {
-        content: "";
-        position: absolute;
-        left: 50%;
-        top: 50%;
-        width: 18px;
-        height: 18px;
-        transform: translate(-50%, -50%);
-        background: #fff;
-        clip-path: polygon(44% 6%, 56% 6%, 100% 46%, 74% 46%, 74% 94%, 26% 94%, 26% 46%, 0 46%);
+        display: block;
+        filter: drop-shadow(0 8px 18px rgba(37, 99, 235, .40));
     }
 
     .brand { display: flex; align-items: center; gap: 12px; }
@@ -185,12 +161,21 @@
 
     .btn.primary {
         border-color: transparent;
-        background: linear-gradient(180deg, #38bdf8, #0284c7);
-        color: #fff;
-        box-shadow: 0 8px 20px rgba(2, 132, 199, .30);
+        background: var(--accent);
+        color: #FFFFFF;
+        box-shadow: 0 8px 20px rgba(37, 99, 235, .30);
     }
 
-    .btn.primary:hover { background: linear-gradient(180deg, #4cc7fb, #0577b3); }
+    .btn.primary:hover { background: var(--accent-hover); }
+
+    /* Play, Download and Copy: the cobalt action colour of the logo. */
+    .btn.accent {
+        border-color: transparent;
+        background: var(--accent);
+        color: #FFFFFF;
+    }
+
+    .btn.accent:hover { background: var(--accent-hover); }
 
     .btn.ghost {
         background: transparent;
@@ -358,6 +343,33 @@
     .badge.sending { background: var(--warn-soft); color: var(--warn); }
     .badge.sent { background: var(--ok-soft); color: var(--ok); }
 
+    .file-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+    /* ---------- media player ---------- */
+    .player-body { padding: 14px 18px 18px; display: grid; gap: 10px; }
+
+    .player-body video,
+    .player-body audio {
+        width: 100%;
+        display: block;
+        border-radius: 14px;
+        background: #000;
+    }
+
+    .player-body audio { background: var(--surface-hover); }
+
+    #playerCard { border-color: #1E293B; }
+    #playerCard .card-head { border-bottom-color: #1E293B; }
+
+    .player-name {
+        margin: 0;
+        font-size: 13.5px;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
     /* ---------- empty ---------- */
     .empty {
         padding: 46px 24px;
@@ -367,10 +379,27 @@
         gap: 10px;
     }
 
-    .empty .logo { width: 58px; height: 58px; border-radius: 17px; opacity: .95; }
-    .empty .logo::before { width: 26px; height: 26px; }
+    .empty .mark { width: 58px; height: 58px; opacity: .95; }
     .empty h3 { font-size: 16px; }
     .empty p { margin: 0; color: var(--muted); font-size: 13.5px; max-width: 380px; }
+
+    /* ---------- clipboard ---------- */
+    .clipboard-text {
+        margin: 0;
+        padding: 12px 14px;
+        max-height: 220px;
+        overflow: auto;
+        background: var(--panel-soft);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 13.5px;
+        line-height: 1.5;
+    }
+
+    .clipboard-meta { margin: 8px 0 0; }
 
     /* ---------- upload ---------- */
     .drop {
@@ -433,7 +462,7 @@
         height: 100%;
         width: 0;
         border-radius: 999px;
-        background: linear-gradient(90deg, #0284c7, #38bdf8);
+        background: linear-gradient(90deg, var(--accent), var(--accent-hover));
         transition: width .32s var(--ease);
     }
 
@@ -502,14 +531,14 @@
 <div id="pinView" class="pin-shell">
     <div class="pin-card">
         <div class="brand">
-            <span class="logo" aria-hidden="true"></span>
+            <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#2563EB"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
             <div>
-                <strong>FileShare</strong>
+                <strong>Kineto</strong>
                 <small>Phone to PC, no cable app</small>
             </div>
         </div>
         <h1>Connect to your phone</h1>
-        <p class="sub">Enter the 4-digit PIN shown in the FileShare app.</p>
+        <p class="sub">Enter the 4-digit PIN shown in the Kineto app.</p>
         <form id="pinForm" novalidate>
             <!-- The digits stay visible, so a typo is easy to see. A password manager must
                  not fill an old value. -->
@@ -522,6 +551,12 @@
             </div>
         </form>
         <p class="hint" id="pinHint">Keep this PC on the same Wi-Fi or USB tethering network as the phone.</p>
+        <!-- HTTPS only: the PC installs this file once and then trusts the link. -->
+        <p class="hint" id="certHint" hidden>
+            The browser may warn about this phone's certificate.
+            <a href="/kineto.crt" download="kineto.crt">Save the certificate</a>,
+            install it on this PC, then reload this page.
+        </p>
     </div>
 </div>
 
@@ -529,9 +564,9 @@
 <div id="appView" class="wrap" hidden>
     <header>
         <div class="brand">
-            <span class="logo" aria-hidden="true"></span>
+            <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#2563EB"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
             <div>
-                <strong>FileShare</strong>
+                <strong>Kineto</strong>
                 <small><span id="connDot" class="dot"></span><span id="connText">Connected</span></small>
             </div>
         </div>
@@ -542,6 +577,19 @@
     </header>
 
     <main>
+        <section class="card" id="playerCard" hidden>
+            <div class="card-head">
+                <h2>Now playing</h2>
+                <div class="row-actions">
+                    <button id="playerCloseBtn" class="btn ghost danger tiny" type="button">Close</button>
+                </div>
+            </div>
+            <div class="player-body">
+                <div id="playerSlot"></div>
+                <p id="playerName" class="player-name"></p>
+            </div>
+        </section>
+
         <section class="card">
             <div class="card-head">
                 <h2>Files from your phone</h2>
@@ -554,12 +602,24 @@
             </div>
 
             <div id="emptyState" class="empty">
-                <span class="logo" aria-hidden="true"></span>
+                <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#2563EB"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
                 <h3>No files yet</h3>
-                <p>Open any app on your phone, tap Share and choose FileShare. Files appear here instantly.</p>
+                <p>Open any app on your phone, tap Share and choose Kineto. Files appear here instantly.</p>
             </div>
 
             <ul id="fileList" class="file-list" hidden></ul>
+        </section>
+
+        <section class="card" id="clipboardCard" hidden>
+            <div class="card-head">
+                <h2>Clipboard from phone</h2>
+                <div class="row-actions">
+                    <button id="clipboardCopyBtn" class="btn tiny accent" type="button">Copy</button>
+                    <button id="clipboardClearBtn" class="btn ghost danger tiny" type="button">Clear</button>
+                </div>
+            </div>
+            <p id="clipboardText" class="clipboard-text"></p>
+            <p id="clipboardMeta" class="hint clipboard-meta"></p>
         </section>
 
         <section class="card">
@@ -568,7 +628,7 @@
             </div>
             <div id="drop" class="drop">
                 <p><strong>Drop files here</strong> or <button id="chooseBtn" class="link" type="button">browse your PC</button></p>
-                <p class="hint">Saved to Downloads/FileShare on the phone.</p>
+                <p class="hint">Saved to Downloads/Kineto on the phone.</p>
                 <input id="fileInput" type="file" multiple hidden>
             </div>
             <ul id="uploadList" class="upload-list" hidden></ul>
@@ -593,8 +653,15 @@
         etag: null,
         pollTimer: null,
         downloading: false,
-        uploading: false
+        uploading: false,
+        clipboardAt: 0,
+        player: null,
+        playingId: null
     };
+
+    /* Containers a browser can play without a plugin. */
+    const VIDEO_TYPES = ["mp4", "webm", "mov", "m4v"];
+    const AUDIO_TYPES = ["mp3", "m4a", "wav", "ogg", "aac"];
 
     const uploadQueue = [];
 
@@ -623,6 +690,19 @@
     const progressFill = el("progressFill");
     const progressText = el("progressText");
     const toasts = el("toasts");
+    const clipboardCard = el("clipboardCard");
+    const clipboardText = el("clipboardText");
+    const clipboardMeta = el("clipboardMeta");
+    const clipboardCopyBtn = el("clipboardCopyBtn");
+    const clipboardClearBtn = el("clipboardClearBtn");
+    const playerCard = el("playerCard");
+    const playerSlot = el("playerSlot");
+    const playerName = el("playerName");
+    const playerCloseBtn = el("playerCloseBtn");
+
+    if (location.protocol === "https:") {
+        el("certHint").hidden = false;
+    }
 
     /* ---------------- helpers ---------------- */
 
@@ -692,10 +772,12 @@
     /* ---------------- screens ---------------- */
 
     function requirePin(message) {
+        closePlayer();
         state.pin = null;
         state.etag = null;
         state.files = [];
         state.selected.clear();
+        renderClipboard("", 0, false);
         if (state.pollTimer) {
             clearInterval(state.pollTimer);
             state.pollTimer = null;
@@ -749,6 +831,7 @@
             }
             render();
             startPolling();
+            fetchClipboard(true);
         } catch (error) {
             setHint("Cannot reach the phone. Check the link and the network.", true);
         } finally {
@@ -803,7 +886,10 @@
     function startPolling() {
         if (state.pollTimer) clearInterval(state.pollTimer);
         state.pollTimer = setInterval(() => {
-            if (!document.hidden) fetchFiles(false);
+            if (!document.hidden) {
+                fetchFiles(false);
+                fetchClipboard(false);
+            }
         }, 2500);
     }
 
@@ -819,6 +905,11 @@
         state.files.forEach((file) => {
             fileList.appendChild(renderRow(file));
         });
+
+        // The file may have left the queue, so stop the player that used it.
+        if (state.playingId && !state.files.some((file) => file.id === state.playingId)) {
+            closePlayer();
+        }
 
         updateToolbar();
     }
@@ -856,14 +947,178 @@
         badge.className = "badge " + statusClass(file.status);
         badge.textContent = statusLabel(file.status);
 
+        const actions = document.createElement("div");
+        actions.className = "file-actions";
+
+        const kind = mediaKind(file);
+        if (kind) {
+            const play = document.createElement("button");
+            play.type = "button";
+            play.className = "btn tiny accent";
+            play.textContent = "Play";
+            play.addEventListener("click", () => openPlayer(file));
+            actions.appendChild(play);
+        }
+
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "btn tiny";
+        button.className = "btn tiny accent";
         button.textContent = "Download";
         button.addEventListener("click", () => downloadFiles([file]));
+        actions.appendChild(button);
 
-        row.append(check, info, badge, button);
+        row.append(check, info, badge, actions);
         return row;
+    }
+
+    /* ---------------- media player ---------------- */
+
+    function mediaKind(file) {
+        const name = String(file.fileName || "").toLowerCase();
+        const dot = name.lastIndexOf(".");
+        if (dot < 0) return null;
+        const extension = name.slice(dot + 1);
+        if (VIDEO_TYPES.indexOf(extension) >= 0) return "video";
+        if (AUDIO_TYPES.indexOf(extension) >= 0) return "audio";
+        return null;
+    }
+
+    function streamUrl(file) {
+        return "/api/stream?id=" + encodeURIComponent(file.id) + "&" + pinQuery();
+    }
+
+    function closePlayer() {
+        const media = state.player;
+        state.player = null;
+        state.playingId = null;
+        if (media) {
+            // Clearing the source makes the browser drop the range connection now.
+            try { media.pause(); } catch (error) { /* already gone */ }
+            media.removeAttribute("src");
+            media.src = "";
+            try { media.load(); } catch (error) { /* already gone */ }
+            media.remove();
+        }
+        playerSlot.textContent = "";
+        playerName.textContent = "";
+        playerCard.hidden = true;
+    }
+
+    function openPlayer(file) {
+        const kind = mediaKind(file);
+        if (!kind) return;
+        closePlayer();
+
+        const media = document.createElement(kind);
+        media.controls = true;
+        media.autoplay = true;
+        media.playsInline = true;
+        media.preload = "metadata";
+        media.src = streamUrl(file);
+        media.addEventListener("error", () => {
+            toast("This file will not play in the browser. Use Download.", "error");
+        });
+
+        playerSlot.appendChild(media);
+        playerName.textContent = file.fileName || "file";
+        playerCard.hidden = false;
+        state.player = media;
+        state.playingId = file.id;
+        playerCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    /* ---------------- clipboard ---------------- */
+
+    function ageText(at) {
+        const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
+        if (seconds < 45) return "just now";
+        const minutes = Math.max(1, Math.round(seconds / 60));
+        if (minutes < 60) return minutes + " min ago";
+        const hours = Math.round(minutes / 60);
+        if (hours < 24) return hours + (hours === 1 ? " hour ago" : " hours ago");
+        const days = Math.round(hours / 24);
+        return days + (days === 1 ? " day ago" : " days ago");
+    }
+
+    function updateClipboardMeta(at, truncated) {
+        const value = clipboardText.textContent || "";
+        if (!value) {
+            clipboardMeta.textContent = "";
+            return;
+        }
+        const length = value.length === 1 ? "1 character" : value.length + " characters";
+        clipboardMeta.textContent =
+            ageText(at) + " \u00b7 " + length + (truncated ? " \u00b7 cut to 64 KB" : "");
+    }
+
+    function renderClipboard(text, at, truncated) {
+        const value = String(text || "");
+        state.clipboardAt = value ? Number(at) || 0 : 0;
+        clipboardCard.hidden = !value;
+        clipboardText.textContent = value;
+        updateClipboardMeta(state.clipboardAt, truncated);
+    }
+
+    async function fetchClipboard(force) {
+        if (!state.pin) return;
+        try {
+            const response = await fetch("/api/clipboard?" + pinQuery(), { cache: "no-store" });
+            if (response.status === 204) {
+                if (state.clipboardAt !== 0) renderClipboard("", 0, false);
+                return;
+            }
+            if (!response.ok) return;
+            const data = await response.json();
+            const at = Number(data.at) || 0;
+            const value = String(data.text || "");
+            if (!force && at === state.clipboardAt && value === clipboardText.textContent) {
+                // Refresh only the age line; rewriting the box would lose the scroll.
+                if (value) updateClipboardMeta(at, !!data.truncated);
+                return;
+            }
+            renderClipboard(value, at, !!data.truncated);
+        } catch (error) {
+            // The file poll already shows the connection state.
+        }
+    }
+
+    async function copyClipboard() {
+        const value = clipboardText.textContent || "";
+        if (!value) return;
+        try {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(value);
+            } else {
+                // Chrome only allows the clipboard API on HTTPS, so plain HTTP uses this.
+                const area = document.createElement("textarea");
+                area.value = value;
+                area.setAttribute("readonly", "");
+                area.style.position = "fixed";
+                area.style.left = "-9999px";
+                document.body.appendChild(area);
+                area.select();
+                document.execCommand("copy");
+                area.remove();
+            }
+            toast("Copied. Paste it where you need it.", "ok");
+        } catch (error) {
+            toast("Could not copy. Select the text and press Ctrl+C.", "error");
+        }
+    }
+
+    async function clearClipboard() {
+        try {
+            const response = await fetch("/api/clipboard/clear?" + pinQuery(), { method: "POST" });
+            if (response.status === 401) {
+                requirePin("The PIN changed. Enter the new PIN from the app.");
+                return;
+            }
+        } catch (error) {
+            toast("Could not clear the clipboard: " + error.message, "error");
+            return;
+        }
+        renderClipboard("", 0, false);
+        toast("Clipboard cleared", "ok");
     }
 
     function updateToolbar() {
@@ -1073,8 +1328,14 @@
         requirePin("Enter the PIN shown in the app.");
     });
 
-    refreshBtn.addEventListener("click", () => fetchFiles(true));
+    refreshBtn.addEventListener("click", () => {
+        fetchFiles(true);
+        fetchClipboard(true);
+    });
     clearBtn.addEventListener("click", clearQueue);
+    clipboardCopyBtn.addEventListener("click", copyClipboard);
+    clipboardClearBtn.addEventListener("click", clearClipboard);
+    playerCloseBtn.addEventListener("click", closePlayer);
     downloadAllBtn.addEventListener("click", () => downloadFiles(state.files.slice()));
     downloadSelectedBtn.addEventListener("click", () => {
         downloadFiles(state.files.filter((file) => state.selected.has(file.id)));
@@ -1105,7 +1366,10 @@
     });
 
     document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) fetchFiles(false);
+        if (!document.hidden) {
+            fetchFiles(false);
+            fetchClipboard(false);
+        }
     });
 
     /* ---------------- boot ---------------- */

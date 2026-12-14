@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "My Creations"
+rootProject.name = "Kineto"
 include(":app")

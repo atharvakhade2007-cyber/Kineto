@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#1D5AA6</color>
+    <!-- Kineto brand palette, shared by the launcher icon and the app windows. -->
+    <color name="kineto_navy">#0A1128</color>
+    <color name="kineto_navy_surface">#111C3D</color>
+    <color name="kineto_navy_accent">#172854</color>
+    <color name="kineto_cobalt">#2563EB</color>
+    <color name="kineto_cobalt_hover">#3B82F6</color>
+    <color name="kineto_slate">#94A3B8</color>
+    <color name="kineto_border">#1E293B</color>
+    <color name="kineto_ice">#FFFFFF</color>
 </resources>

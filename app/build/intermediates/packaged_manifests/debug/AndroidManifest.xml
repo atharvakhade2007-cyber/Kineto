@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.example.fileshare"
+    package="com.example.kineto"
     android:versionCode="2"
     android:versionName="1.1" >
 
@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Keeps the server and PC playback alive while the phone screen is off -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Phone-to-phone transfers (Nearby Connections) -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -54,10 +56,10 @@
         android:required="false" />
 
     <permission
-        android:name="com.example.fileshare.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        android:name="com.example.kineto.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
         android:protectionLevel="signature" />
 
-    <uses-permission android:name="com.example.fileshare.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <uses-permission android:name="com.example.kineto.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
     <!--
         Phone-to-phone transfers POST to the other phone's own server on the local
         network over plain HTTP, which Android blocks by default.
@@ -74,7 +76,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true" >
         <activity
-            android:name="com.example.fileshare.MainActivity"
+            android:name="com.example.kineto.MainActivity"
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTop" >
@@ -104,7 +106,7 @@
             transfer animation appears over whatever the user was doing.
         -->
         <activity
-            android:name="com.example.fileshare.nfc.TapShareActivity"
+            android:name="com.example.kineto.nfc.TapShareActivity"
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTop"
@@ -125,7 +127,7 @@
         -->
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.example.fileshare.files"
+            android:authorities="com.example.kineto.files"
             android:exported="false"
             android:grantUriPermissions="true" >
             <meta-data
@@ -135,24 +137,24 @@
 
         <!-- Draws the transfer HUD above other apps when the user allowed overlays -->
         <service
-            android:name="com.example.fileshare.transfer.OverlayHudService"
+            android:name="com.example.kineto.transfer.OverlayHudService"
             android:exported="false" />
 
         <!-- Foreground service hosting the Ktor file-transfer server -->
         <service
-            android:name="com.example.fileshare.service.FileShareServerService"
+            android:name="com.example.kineto.service.KinetoServerService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
         <!-- Keeps phone-to-phone transfers alive while the screen is off -->
         <service
-            android:name="com.example.fileshare.nearby.NearbyTransferService"
+            android:name="com.example.kineto.nearby.NearbyTransferService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
         <!-- Serve the tap beacon while another phone touches this one -->
         <service
-            android:name="com.example.fileshare.nfc.NfcTapHostApduService"
+            android:name="com.example.kineto.nfc.NfcTapHostApduService"
             android:exported="true"
             android:permission="android.permission.BIND_NFC_SERVICE" >
             <intent-filter>
@@ -166,10 +168,10 @@
 
         <!-- Quick Settings tile next to Bluetooth / Wi-Fi -->
         <service
-            android:name="com.example.fileshare.discovery.VisibilityTileService"
+            android:name="com.example.kineto.discovery.VisibilityTileService"
             android:exported="true"
-            android:icon="@drawable/ic_stat_fileshare"
-            android:label="FileShare receiving"
+            android:icon="@drawable/ic_stat_kineto"
+            android:label="Kineto receiving"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" >
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -195,7 +197,7 @@
 
         <provider
             android:name="androidx.startup.InitializationProvider"
-            android:authorities="com.example.fileshare.androidx-startup"
+            android:authorities="com.example.kineto.androidx-startup"
             android:exported="false" >
             <meta-data
                 android:name="androidx.emoji2.text.EmojiCompatInitializer"

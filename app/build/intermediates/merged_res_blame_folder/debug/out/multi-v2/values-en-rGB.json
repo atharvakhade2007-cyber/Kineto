@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.fileshare.app-mergeDebugResources-43:/values-en-rGB/values-en-rGB.xml",
+            "outputFile": "com.example.kineto.app-mergeDebugResources-43:/values-en-rGB/values-en-rGB.xml",
             "map": [
                 {
                     "source": "C:\\Users\\athar\\.gradle\\caches\\8.14.7\\transforms\\9c562ef6b3110257b8c395b84a9ddd94\\transformed\\play-services-basement-18.4.0\\res\\values-en-rGB\\values.xml",

@@ -1,0 +1,521 @@
+{
+  "schema_version": 1,
+  "stamp": {
+    "commit": "91e3e74936f821343eb3b09fb9c827667a3a5cfa",
+    "indexed_at": "2026-12-14T16:46:30.134081+00:00",
+    "created_at": "2026-12-14T17:39:27.894763+00:00",
+    "generator": "template",
+    "cost": null,
+    "schema_version": 1
+  },
+  "prose_source": {
+    "writer": "template",
+    "written_at": null,
+    "cost_usd": null
+  },
+  "repo": {
+    "name": "FileShare",
+    "branch": "main",
+    "files": 56,
+    "health": {
+      "score": 7.52,
+      "band": "good",
+      "band_label": "Good"
+    }
+  },
+  "top": [
+    "fl_0fe84eb6b816"
+  ],
+  "sections": [
+    {
+      "key": "security",
+      "source_layer": "security",
+      "items": [],
+      "facts": {
+        "history_only": 0
+      }
+    },
+    {
+      "key": "health",
+      "source_layer": "code_health",
+      "items": [
+        {
+          "id": "fl_0fe84eb6b816",
+          "section": "health",
+          "rule": "finding",
+          "rules": [
+            "finding"
+          ],
+          "title_facts": {
+            "symbol": "NearbyHome",
+            "title": "Break up NearbyHome (CCN 70, 904 lines)",
+            "facts": {
+              "finding": "Complex method",
+              "size": "CCN 70, 904 lines",
+              "severity": "high",
+              "files that import its file": "2",
+              "changes in 90 days": "5"
+            },
+            "verify": null,
+            "ccn": 70,
+            "nloc": 1445,
+            "importers": 2,
+            "changes_90d": 5
+          },
+          "locations": [
+            {
+              "path": "app/src/main/java/com/example/fileshare/ui/NearbyHome.kt",
+              "line": 157,
+              "symbol": "NearbyHome"
+            }
+          ],
+          "locations_total": 1,
+          "confidence": "medium",
+          "confidence_score": null,
+          "basis": "inferred",
+          "source_layer": "code_health",
+          "origin": "production",
+          "severity": "plan",
+          "effort": "M",
+          "priority": 1.3333,
+          "weight": 0.0,
+          "link": {
+            "route": "file",
+            "params": {
+              "path": "app/src/main/java/com/example/fileshare/ui/NearbyHome.kt",
+              "line": 157
+            }
+          },
+          "prompt": {
+            "renderer": "fix_item",
+            "payload_ref": "fix1_4d2e7588569ad95e955a"
+          },
+          "fingerprint": "c9d9410132e2",
+          "members": [
+            {
+              "store": "health_finding",
+              "ref": "finding_698b4e915a15132c686d",
+              "fingerprint": ""
+            }
+          ]
+        },
+        {
+          "id": "fl_9d709a85b512",
+          "section": "health",
+          "rule": "finding",
+          "rules": [
+            "finding"
+          ],
+          "title_facts": {
+            "symbol": "SettingsScreen",
+            "title": "Break up SettingsScreen (CCN 40, 541 lines)",
+            "facts": {
+              "finding": "Complex method",
+              "size": "CCN 40, 541 lines",
+              "severity": "high",
+              "files that import its file": "1",
+              "changes in 90 days": "1"
+            },
+            "verify": null,
+            "ccn": 40,
+            "nloc": 659,
+            "importers": 1,
+            "changes_90d": 1
+          },
+          "locations": [
+            {
+              "path": "app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt",
+              "line": 71,
+              "symbol": "SettingsScreen"
+            }
+          ],
+          "locations_total": 1,
+          "confidence": "medium",
+          "confidence_score": null,
+          "basis": "inferred",
+          "source_layer": "code_health",
+          "origin": "production",
+          "severity": "plan",
+          "effort": "M",
+          "priority": 1.0,
+          "weight": -1.0,
+          "link": {
+            "route": "file",
+            "params": {
+              "path": "app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt",
+              "line": 71
+            }
+          },
+          "prompt": {
+            "renderer": "fix_item",
+            "payload_ref": "fix1_c23bf390002bd6c678bd"
+          },
+          "fingerprint": "59ca8fa3842f",
+          "members": [
+            {
+              "store": "health_finding",
+              "ref": "finding_6b1f76ec539b69670d9a",
+              "fingerprint": ""
+            }
+          ]
+        },
+        {
+          "id": "fl_b42f6b1172a4",
+          "section": "health",
+          "rule": "finding",
+          "rules": [
+            "finding"
+          ],
+          "title_facts": {
+            "symbol": "configureRoutes",
+            "title": "Break up configureRoutes (CCN 46, 375 lines)",
+            "facts": {
+              "finding": "Complex method",
+              "size": "CCN 46, 375 lines",
+              "severity": "high",
+              "files that import its file": "3",
+              "changes in 90 days": "3"
+            },
+            "verify": null,
+            "ccn": 46,
+            "nloc": 1152,
+            "importers": 3,
+            "changes_90d": 3
+          },
+          "locations": [
+            {
+              "path": "app/src/main/java/com/example/fileshare/service/FileShareServerService.kt",
+              "line": 372,
+              "symbol": "configureRoutes"
+            }
+          ],
+          "locations_total": 1,
+          "confidence": "medium",
+          "confidence_score": null,
+          "basis": "inferred",
+          "source_layer": "code_health",
+          "origin": "production",
+          "severity": "plan",
+          "effort": "M",
+          "priority": 0.6667,
+          "weight": -2.0,
+          "link": {
+            "route": "file",
+            "params": {
+              "path": "app/src/main/java/com/example/fileshare/service/FileShareServerService.kt",
+              "line": 372
+            }
+          },
+          "prompt": {
+            "renderer": "fix_item",
+            "payload_ref": "fix1_902001b3cd4deb5a47e8"
+          },
+          "fingerprint": "60881b491f50",
+          "members": [
+            {
+              "store": "health_finding",
+              "ref": "finding_5f5832bc9ad25629134a",
+              "fingerprint": ""
+            }
+          ]
+        },
+        {
+          "id": "fl_7c39dd58ef1b",
+          "section": "health",
+          "rule": "finding",
+          "rules": [
+            "finding"
+          ],
+          "title_facts": {
+            "symbol": "QueuedItemsScreen",
+            "title": "Break up QueuedItemsScreen (CCN 20, 268 lines)",
+            "facts": {
+              "finding": "Complex method",
+              "size": "CCN 20, 268 lines, nests 4 deep",
+              "severity": "high",
+              "files that import its file": "2",
+              "changes in 90 days": "2"
+            },
+            "verify": null,
+            "ccn": 20,
+            "nloc": 815,
+            "importers": 2,
+            "changes_90d": 2
+          },
+          "locations": [
+            {
+              "path": "app/src/main/java/com/example/fileshare/ui/QueuedItemsScreen.kt",
+              "line": 100,
+              "symbol": "QueuedItemsScreen"
+            }
+          ],
+          "locations_total": 1,
+          "confidence": "medium",
+          "confidence_score": null,
+          "basis": "inferred",
+          "source_layer": "code_health",
+          "origin": "production",
+          "severity": "plan",
+          "effort": "M",
+          "priority": 0.6667,
+          "weight": -3.0,
+          "link": {
+            "route": "file",
+            "params": {
+              "path": "app/src/main/java/com/example/fileshare/ui/QueuedItemsScreen.kt",
+              "line": 100
+            }
+          },
+          "prompt": {
+            "renderer": "fix_item",
+            "payload_ref": "fix1_08fe036bf16ea3cc141c"
+          },
+          "fingerprint": "359d1b94500b",
+          "members": [
+            {
+              "store": "health_finding",
+              "ref": "finding_50aaeb85cc53847ca248",
+              "fingerprint": ""
+            }
+          ]
+        },
+        {
+          "id": "fl_59970f168efb",
+          "section": "health",
+          "rule": "lowest_health_file",
+          "rules": [
+            "lowest_health_file"
+          ],
+          "title_facts": {
+            "score": 4.1,
+            "band": "needs_work",
+            "ccn": 70,
+            "nloc": 1445,
+            "importers": 2,
+            "changes_90d": 5
+          },
+          "locations": [
+            {
+              "path": "app/src/main/java/com/example/fileshare/ui/NearbyHome.kt",
+              "line": null,
+              "symbol": null
+            }
+          ],
+          "locations_total": 1,
+          "confidence": "medium",
+          "confidence_score": null,
+          "basis": "inferred",
+          "source_layer": "code_health",
+          "origin": "production",
+          "severity": "plan",
+          "effort": "M",
+          "priority": 0.0,
+          "weight": 0.0,
+          "link": {
+            "route": "health_file",
+            "params": {
+              "path": "app/src/main/java/com/example/fileshare/ui/NearbyHome.kt"
+            }
+          },
+          "prompt": {
+            "renderer": "first_look_item",
+            "payload_ref": null
+          },
+          "fingerprint": "595ba2ba289e",
+          "members": []
+        },
+        {
+          "id": "fl_8cba7c64b02a",
+          "section": "health",
+          "rule": "lowest_health_file",
+          "rules": [
+            "lowest_health_file"
+          ],
+          "title_facts": {
+            "score": 4.3,
+            "band": "needs_work",
+            "ccn": 17,
+            "nloc": 1600,
+            "importers": 11,
+            "changes_90d": 4
+          },
+          "locations": [
+            {
+              "path": "app/src/main/java/com/example/fileshare/nearby/NearbyTransferManager.kt",
+              "line": null,
+              "symbol": null
+            }
+          ],
+          "locations_total": 1,
+          "confidence": "medium",
+          "confidence_score": null,
+          "basis": "inferred",
+          "source_layer": "code_health",
+          "origin": "production",
+          "severity": "plan",
+          "effort": "M",
+          "priority": 0.0,
+          "weight": 0.0,
+          "link": {
+            "route": "health_file",
+            "params": {
+              "path": "app/src/main/java/com/example/fileshare/nearby/NearbyTransferManager.kt"
+            }
+          },
+          "prompt": {
+            "renderer": "first_look_item",
+            "payload_ref": null
+          },
+          "fingerprint": "595ba2ba289e",
+          "members": []
+        },
+        {
+          "id": "fl_ed128c60b87f",
+          "section": "health",
+          "rule": "lowest_health_file",
+          "rules": [
+            "lowest_health_file"
+          ],
+          "title_facts": {
+            "score": 6.2,
+            "band": "fair",
+            "ccn": 40,
+            "nloc": 659,
+            "importers": 1,
+            "changes_90d": 1
+          },
+          "locations": [
+            {
+              "path": "app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt",
+              "line": null,
+              "symbol": null
+            }
+          ],
+          "locations_total": 1,
+          "confidence": "medium",
+          "confidence_score": null,
+          "basis": "inferred",
+          "source_layer": "code_health",
+          "origin": "production",
+          "severity": "plan",
+          "effort": "M",
+          "priority": 0.0,
+          "weight": 0.0,
+          "link": {
+            "route": "health_file",
+            "params": {
+              "path": "app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt"
+            }
+          },
+          "prompt": {
+            "renderer": "first_look_item",
+            "payload_ref": null
+          },
+          "fingerprint": "187770cf5af2",
+          "members": []
+        }
+      ],
+      "facts": {}
+    },
+    {
+      "key": "ownership",
+      "source_layer": "ownership",
+      "items": [
+        {
+          "id": "fl_4bdefd25eee6",
+          "section": "ownership",
+          "rule": "bus_factor",
+          "rules": [
+            "bus_factor"
+          ],
+          "title_facts": {
+            "components": 5,
+            "bus_factor_1": 5
+          },
+          "locations": [],
+          "locations_total": 0,
+          "confidence": "medium",
+          "confidence_score": null,
+          "basis": "measured",
+          "source_layer": "ownership",
+          "origin": null,
+          "severity": "plan",
+          "effort": "M",
+          "priority": 0.0,
+          "weight": 0.0,
+          "link": {
+            "route": "ownership",
+            "params": {}
+          },
+          "prompt": {
+            "renderer": "first_look_item",
+            "payload_ref": null
+          },
+          "fingerprint": "fc4a21ea4f8f",
+          "members": []
+        }
+      ],
+      "facts": {
+        "components": 5
+      }
+    }
+  ],
+  "setup": [
+    {
+      "action_id": "act_8794c420d1313899",
+      "rule": "sync_hook_missing",
+      "title": "Keep the index in sync on commit",
+      "command": "repowise hook install"
+    },
+    {
+      "action_id": "act_172614a7fa88c54f",
+      "rule": "provider_none",
+      "title": "Answers that explain how and why",
+      "command": "repowise config set provider <provider>"
+    },
+    {
+      "action_id": "act_d86f215f2b04492c",
+      "rule": "coverage_missing",
+      "title": "Add a test coverage report",
+      "command": "repowise coverage setup"
+    },
+    {
+      "action_id": "act_f875a87e9b17c9e5",
+      "rule": "plugin_suggested",
+      "title": "Connect GitHub or GitLab issues",
+      "command": "repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN"
+    }
+  ],
+  "unavailable": {},
+  "prose": {
+    "writer": "template",
+    "summary": "Health is 7.5 out of 10, Good. Start with `NearbyHome`, the first refactor to do.",
+    "headline": "",
+    "titles": {
+      "security": "Security",
+      "health": "Code health: refactor first",
+      "ownership": "Ownership"
+    },
+    "sections": {
+      "security": "No live secrets in tracked files.",
+      "health": "Start with the Fix-first items, then the lowest-scoring files.",
+      "ownership": "5 of 5 components rest on one person: a standing risk to plan around, not a task to finish. Owners are counted, never named."
+    },
+    "items": {
+      "fl_0fe84eb6b816": "Break up NearbyHome (CCN 70, 904 lines). Complex method; 2 files import it; 5 changes in 90 days.",
+      "fl_9d709a85b512": "Break up SettingsScreen (CCN 40, 541 lines). Complex method; 1 file imports it; 1 change in 90 days.",
+      "fl_b42f6b1172a4": "Break up configureRoutes (CCN 46, 375 lines). Complex method; 3 files import it; 3 changes in 90 days.",
+      "fl_7c39dd58ef1b": "Break up QueuedItemsScreen (CCN 20, 268 lines). Complex method; 2 files import it; 2 changes in 90 days.",
+      "fl_59970f168efb": "Health 4.1/10 over 1,445 lines, one of the lowest-scoring production files. Open its health page for the findings behind the score.",
+      "fl_8cba7c64b02a": "Health 4.3/10 over 1,600 lines, one of the lowest-scoring production files. Open its health page for the findings behind the score.",
+      "fl_ed128c60b87f": "Health 6.2/10 over 659 lines, one of the lowest-scoring production files. Open its health page for the findings behind the score.",
+      "fl_4bdefd25eee6": "5 of 5 components rest on one person. Pair a second reviewer on them."
+    },
+    "setup": {
+      "act_8794c420d1313899": "Keep the index in sync on commit",
+      "act_172614a7fa88c54f": "Answers that explain how and why",
+      "act_d86f215f2b04492c": "Add a test coverage report",
+      "act_f875a87e9b17c9e5": "Connect GitHub or GitLab issues"
+    }
+  }
+}

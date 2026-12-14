@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.fileshare.app-mergeDebugResources-43:/values-lt/values-lt.xml",
+            "outputFile": "com.example.kineto.app-mergeDebugResources-43:/values-lt/values-lt.xml",
             "map": [
                 {
                     "source": "C:\\Users\\athar\\.gradle\\caches\\8.14.7\\transforms\\89420c5797384d8402796caf4d9df432\\transformed\\play-services-nearby-19.3.0\\res\\values-lt\\values.xml",

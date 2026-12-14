@@ -13,6 +13,6 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:colorAccent">#FF38BDF8</item>
+        <item name="android:colorAccent">@color/kineto_cobalt</item>
     </style>
 </resources>

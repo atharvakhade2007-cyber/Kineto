@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Repo report: FileShare</title><style>:root { --bg: #fbf6f1; --surface: #ffffff; --inset: #f0ebe6;
+  --line: rgba(88, 67, 108, 0.12); --line-hover: rgba(88, 67, 108, 0.22);
+  --ink: #241b2c; --ink-2: #5e5360; --ink-3: #74676f; --inverse: #ffffff;
+  --accent: #a16215; --action: #241b2c; --soft: rgba(36, 27, 44, 0.06);
+  --error: #b23a2e; --warning: #856700; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0e0e0f; --surface: #141416; --inset: #0a0a0b;
+  --line: rgba(255, 255, 255, 0.07); --line-hover: rgba(255, 255, 255, 0.15);
+  --ink: #f2f2f3; --ink-2: #b4b4b9; --ink-3: #87878d; --inverse: #0e0e0f;
+  --accent: #f59520; --action: #f2f2f3; --soft: rgba(255, 255, 255, 0.08);
+  --error: #e06a5a; --warning: #e8b339; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-x: hidden; }
+a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+code, pre, .mono, .chip, .meta, .eyebrow, .badge, .tag {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.page { max-width: 880px; margin: 0 auto; padding: 32px 16px 80px; }
+.eyebrow, .badge, .tag, .sec { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
+.eyebrow, .sec { color: var(--ink-3); }
+h1 { font-size: 32px; line-height: 1.2; font-weight: 600; margin: 6px 0 8px; overflow-wrap: anywhere; }
+.meta { font-size: 12px; color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.writer { margin-top: 14px; font-size: 12px; color: var(--ink-2); display: flex; gap: 6px;
+  align-items: center; flex-wrap: wrap; }
+.tag { padding: 2px 6px; border-radius: 4px; background: var(--soft); color: var(--ink-2); }
+.summary { font-size: 16px; line-height: 1.65; margin: 22px 0 0; max-width: 68ch; }
+.headline { font-size: 12px; color: var(--ink-2); margin-top: 10px; }
+.first h2 { font-size: 18px; margin: 30px 0 6px; font-weight: 600; }
+.first ol { margin: 0; padding-left: 22px; }
+.first li { padding: 10px 0; border-top: 1px solid var(--line); }
+.first .sec { display: block; }
+section.s { margin-top: 44px; }
+.s-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.s-head h2 { font-size: 22px; font-weight: 600; margin: 0; }
+.s-head a { font-size: 12px; }
+.s-intro { margin: 12px 0 4px; color: var(--ink-2); max-width: 68ch; }
+.s-more { font-size: 12px; margin-top: 10px; color: var(--ink-3); }
+.item { padding: 16px 0; border-bottom: 1px solid var(--line); }
+.item:last-of-type { border-bottom: 0; }
+.item .t { font-weight: 500; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip { display: inline-flex; gap: 6px; max-width: 100%; font-size: 12px; padding: 3px 8px;
+  border-radius: 6px; background: var(--inset); color: var(--ink); border: 1px solid var(--line);
+  overflow-wrap: anywhere; word-break: break-all; }
+a.chip:hover { border-color: var(--line-hover); text-decoration: none; }
+.chip .ln { color: var(--accent); } .chip .note { color: var(--ink-3); word-break: normal; }
+.verify { font-size: 12px; color: var(--ink-3); margin-top: 8px; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; }
+.badge { padding: 2px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--ink-2); }
+.badge.now { color: var(--error); border-color: var(--error); }
+.btn { display: inline-block; border-radius: 8px; padding: 6px 11px; font-size: 12px;
+  background: var(--soft); color: var(--ink); cursor: pointer; }
+details.prompt { margin-top: 10px; }
+details.prompt > summary { list-style: none; display: inline-block; border-radius: 8px;
+  padding: 6px 11px; font-size: 12px; cursor: pointer; background: var(--action); color: var(--inverse); }
+details.prompt > summary::-webkit-details-marker { display: none; }
+details.prompt pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px;
+  line-height: 1.6; background: var(--inset); border-radius: 8px; padding: 12px; }
+.more-strip { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--line); }
+.more-strip h2 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
+.more-strip ul { margin: 6px 0 0; padding-left: 18px; color: var(--ink-2); }
+code { font-size: .85em; background: var(--inset); padding: 1px 5px; border-radius: 4px;
+  overflow-wrap: anywhere; }
+.note-line { font-size: 12px; color: var(--warning); margin-top: 24px; }
+footer { margin-top: 48px; font-size: 12px; color: var(--ink-3); display: flex; flex-wrap: wrap;
+  gap: 6px 16px; }
+@media (max-width: 640px) { h1 { font-size: 26px; } .s-head h2 { font-size: 20px; } }
+@media print { body { background: #fff; } details.prompt pre { display: none; } }
+</style></head><body>
+<div class="page"><header>
+<div class="eyebrow">Repo report</div>
+<h1>FileShare</h1>
+<div class="meta"><span>main @ 91e3e749</span><span>indexed 2026-12-14</span><span>56 files</span><span>health 7.5/10 (Good)</span></div>
+<div class="writer"><span class="tag">template</span><span>Written from the index by a template: no model, $0.</span></div>
+</header>
+<p class="summary">Health is 7.5 out of 10, Good. Start with <code>NearbyHome</code>, the first refactor to do.</p>
+<div class="first"><h2>Do these first</h2><ol>
+<li><span class="sec">Code health</span>Break up NearbyHome (CCN 70, 904 lines). Complex method; 2 files import it; 5 changes in 90 days. <a href="#fl_0fe84eb6b816">Go to item</a></li>
+</ol></div>
+<section class="s" id="sec-security"><div class="s-head"><h2>Security</h2></div>
+<p class="s-intro">No live secrets in tracked files.</p>
+</section>
+<section class="s" id="sec-health"><div class="s-head"><h2>Code health: refactor first</h2></div>
+<p class="s-intro">Start with the Fix-first items, then the lowest-scoring files.</p>
+<div class="item" id="fl_0fe84eb6b816"><div class="t">Break up NearbyHome (CCN 70, 904 lines). Complex method; 2 files import it; 5 changes in 90 days.</div><div class="chips"><span class="chip">app/src/main/java/com/example/fileshare/ui/NearbyHome.kt<span class="ln">:157</span><span class="note">NearbyHome</span></span></div><div class="row"><span class="badge">inferred</span><span class="badge">medium confidence</span></div><details class="prompt"><summary>Fix with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, ranked the change below first among the work it found. Its facts come from stored analysis; treat them as leads to confirm against the code, not as ground truth.
+## Fix first (`FileShare`)
+**Break up NearbyHome (CCN 70, 904 lines)**
+NearbyHome has many paths; easier to read and change once split; function changed in 5 commits; its file is imported by 2 files, changed 5 times in 90 days.
+## Facts
+- Target: `app/src/main/java/com/example/fileshare/ui/NearbyHome.kt:157` (`NearbyHome`)
+- Gain: up to +0.1 health on this file
+- Effort: M (not sized; no stored plan covers this finding)
+- Risk: Touches 1 file; its file is imported by 2 files.
+- Confidence: medium. Measured from the code; no stored plan has checked a fix.
+- finding: Complex method
+- size: CCN 70, 904 lines
+- severity: high
+- files that import its file: 2
+- changes in 90 days: 5
+## Verify
+No test reaches `NearbyHome`; add a characterization test before the edit.
+## Hard constraints
+- **Confirm before changing.** The analysis is stored, not live; the code may have moved since it ran.
+- **Keep behaviour.** This is a structural or performance change; what the code returns must not change.
+- **Run Verify before and after.** If no guarding test exists, write one that pins today&#x27;s behaviour first.
+- **Say when it is wrong.** If the problem does not hold, or the change costs more than it saves, report that and stop.
+## What I expect back
+1. Whether the problem held, and what you changed.
+2. The Verify run, before and after, with its result.
+3. Anything you left undone, and why.</pre></details></div>
+<div class="item" id="fl_9d709a85b512"><div class="t">Break up SettingsScreen (CCN 40, 541 lines). Complex method; 1 file imports it; 1 change in 90 days.</div><div class="chips"><span class="chip">app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt<span class="ln">:71</span><span class="note">SettingsScreen</span></span></div><div class="row"><span class="badge">inferred</span><span class="badge">medium confidence</span></div><details class="prompt"><summary>Fix with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, ranked the change below first among the work it found. Its facts come from stored analysis; treat them as leads to confirm against the code, not as ground truth.
+## Fix first (`FileShare`)
+**Break up SettingsScreen (CCN 40, 541 lines)**
+SettingsScreen has many paths; easier to read and change once split; its file is imported by 1 file, changed 1 time in 90 days.
+## Facts
+- Target: `app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt:71` (`SettingsScreen`)
+- Gain: up to +0.2 health on this file
+- Effort: M (not sized; no stored plan covers this finding)
+- Risk: Touches 1 file; its file is imported by 1 file.
+- Confidence: medium. Measured from the code; no stored plan has checked a fix.
+- finding: Complex method
+- size: CCN 40, 541 lines
+- severity: high
+- files that import its file: 1
+- changes in 90 days: 1
+## Verify
+No test reaches `SettingsScreen`; add a characterization test before the edit.
+## Hard constraints
+- **Confirm before changing.** The analysis is stored, not live; the code may have moved since it ran.
+- **Keep behaviour.** This is a structural or performance change; what the code returns must not change.
+- **Run Verify before and after.** If no guarding test exists, write one that pins today&#x27;s behaviour first.
+- **Say when it is wrong.** If the problem does not hold, or the change costs more than it saves, report that and stop.
+## What I expect back
+1. Whether the problem held, and what you changed.
+2. The Verify run, before and after, with its result.
+3. Anything you left undone, and why.</pre></details></div>
+<div class="item" id="fl_b42f6b1172a4"><div class="t">Break up configureRoutes (CCN 46, 375 lines). Complex method; 3 files import it; 3 changes in 90 days.</div><div class="chips"><span class="chip">app/src/main/java/com/example/fileshare/service/FileShareServerService.kt<span class="ln">:372</span><span class="note">configureRoutes</span></span></div><div class="row"><span class="badge">inferred</span><span class="badge">medium confidence</span></div><details class="prompt"><summary>Fix with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, ranked the change below first among the work it found. Its facts come from stored analysis; treat them as leads to confirm against the code, not as ground truth.
+## Fix first (`FileShare`)
+**Break up configureRoutes (CCN 46, 375 lines)**
+configureRoutes has many paths; easier to read and change once split; its file is imported by 3 files, changed 3 times in 90 days.
+## Facts
+- Target: `app/src/main/java/com/example/fileshare/service/FileShareServerService.kt:372` (`configureRoutes`)
+- Gain: up to +0.3 health on this file
+- Effort: M (not sized; no stored plan covers this finding)
+- Risk: Touches 1 file; its file is imported by 3 files.
+- Confidence: medium. Measured from the code; no stored plan has checked a fix.
+- finding: Complex method
+- size: CCN 46, 375 lines
+- severity: high
+- files that import its file: 3
+- changes in 90 days: 3
+## Verify
+No test reaches `configureRoutes`; add a characterization test before the edit.
+## Hard constraints
+- **Confirm before changing.** The analysis is stored, not live; the code may have moved since it ran.
+- **Keep behaviour.** This is a structural or performance change; what the code returns must not change.
+- **Run Verify before and after.** If no guarding test exists, write one that pins today&#x27;s behaviour first.
+- **Say when it is wrong.** If the problem does not hold, or the change costs more than it saves, report that and stop.
+## What I expect back
+1. Whether the problem held, and what you changed.
+2. The Verify run, before and after, with its result.
+3. Anything you left undone, and why.</pre></details></div>
+<div class="item" id="fl_7c39dd58ef1b"><div class="t">Break up QueuedItemsScreen (CCN 20, 268 lines). Complex method; 2 files import it; 2 changes in 90 days.</div><div class="chips"><span class="chip">app/src/main/java/com/example/fileshare/ui/QueuedItemsScreen.kt<span class="ln">:100</span><span class="note">QueuedItemsScreen</span></span></div><div class="row"><span class="badge">inferred</span><span class="badge">medium confidence</span></div><details class="prompt"><summary>Fix with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, ranked the change below first among the work it found. Its facts come from stored analysis; treat them as leads to confirm against the code, not as ground truth.
+## Fix first (`FileShare`)
+**Break up QueuedItemsScreen (CCN 20, 268 lines)**
+QueuedItemsScreen has many paths; easier to read and change once split; its file is imported by 2 files, changed 2 times in 90 days.
+## Facts
+- Target: `app/src/main/java/com/example/fileshare/ui/QueuedItemsScreen.kt:100` (`QueuedItemsScreen`)
+- Gain: up to +0.2 health on this file
+- Effort: M (not sized; no stored plan covers this finding)
+- Risk: Touches 1 file; its file is imported by 2 files.
+- Confidence: medium. Measured from the code; no stored plan has checked a fix.
+- finding: Complex method
+- size: CCN 20, 268 lines, nests 4 deep
+- severity: high
+- files that import its file: 2
+- changes in 90 days: 2
+## Verify
+No test reaches `QueuedItemsScreen`; add a characterization test before the edit.
+## Hard constraints
+- **Confirm before changing.** The analysis is stored, not live; the code may have moved since it ran.
+- **Keep behaviour.** This is a structural or performance change; what the code returns must not change.
+- **Run Verify before and after.** If no guarding test exists, write one that pins today&#x27;s behaviour first.
+- **Say when it is wrong.** If the problem does not hold, or the change costs more than it saves, report that and stop.
+## What I expect back
+1. Whether the problem held, and what you changed.
+2. The Verify run, before and after, with its result.
+3. Anything you left undone, and why.</pre></details></div>
+<div class="item" id="fl_59970f168efb"><div class="t">Health 4.1/10 over 1,445 lines, one of the lowest-scoring production files. Open its health page for the findings behind the score.</div><div class="chips"><span class="chip">app/src/main/java/com/example/fileshare/ui/NearbyHome.kt</span></div><div class="row"><span class="badge">inferred</span><span class="badge">medium confidence</span></div><details class="prompt"><summary>Fix with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, listed the item below in the repo report it wrote after indexing the repository. Its facts come from stored analysis; treat them as leads to confirm against the code, not as ground truth.
+## Repo report item (`FileShare`)
+**lowest health file** (health)
+## What the report knows
+- score: 4.1
+- band: needs_work
+- ccn: 70
+- nloc: 1445
+- importers: 2
+- changes 90d: 5
+- Basis: inferred; confidence: medium; effort estimate: M
+## Where
+- `app/src/main/java/com/example/fileshare/ui/NearbyHome.kt`
+## Done when
+The file&#x27;s worst findings are fixed and its tests still pass.
+## Hard constraints
+- **Confirm the item before changing anything.** The report is stored, not live; the code may have moved since it was written.
+- **Stay inside the files the item names.** If the right fix is elsewhere, stop and say where and why.
+- **Keep behaviour.** Run the tests that cover each file before and after.
+- **Say when the item is wrong.** Report it rather than forcing an edit.
+## What I expect back
+1. Whether the item held, and what you changed or why you left it.
+2. The tests you ran, before and after.</pre></details></div>
+<div class="item" id="fl_8cba7c64b02a"><div class="t">Health 4.3/10 over 1,600 lines, one of the lowest-scoring production files. Open its health page for the findings behind the score.</div><div class="chips"><span class="chip">app/src/main/java/com/example/fileshare/nearby/NearbyTransferManager.kt</span></div><div class="row"><span class="badge">inferred</span><span class="badge">medium confidence</span></div><details class="prompt"><summary>Fix with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, listed the item below in the repo report it wrote after indexing the repository. Its facts come from stored analysis; treat them as leads to confirm against the code, not as ground truth.
+## Repo report item (`FileShare`)
+**lowest health file** (health)
+## What the report knows
+- score: 4.3
+- band: needs_work
+- ccn: 17
+- nloc: 1600
+- importers: 11
+- changes 90d: 4
+- Basis: inferred; confidence: medium; effort estimate: M
+## Where
+- `app/src/main/java/com/example/fileshare/nearby/NearbyTransferManager.kt`
+## Done when
+The file&#x27;s worst findings are fixed and its tests still pass.
+## Hard constraints
+- **Confirm the item before changing anything.** The report is stored, not live; the code may have moved since it was written.
+- **Stay inside the files the item names.** If the right fix is elsewhere, stop and say where and why.
+- **Keep behaviour.** Run the tests that cover each file before and after.
+- **Say when the item is wrong.** Report it rather than forcing an edit.
+## What I expect back
+1. Whether the item held, and what you changed or why you left it.
+2. The tests you ran, before and after.</pre></details></div>
+<div class="item" id="fl_ed128c60b87f"><div class="t">Health 6.2/10 over 659 lines, one of the lowest-scoring production files. Open its health page for the findings behind the score.</div><div class="chips"><span class="chip">app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt</span></div><div class="row"><span class="badge">inferred</span><span class="badge">medium confidence</span></div><details class="prompt"><summary>Fix with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, listed the item below in the repo report it wrote after indexing the repository. Its facts come from stored analysis; treat them as leads to confirm against the code, not as ground truth.
+## Repo report item (`FileShare`)
+**lowest health file** (health)
+## What the report knows
+- score: 6.2
+- band: fair
+- ccn: 40
+- nloc: 659
+- importers: 1
+- changes 90d: 1
+- Basis: inferred; confidence: medium; effort estimate: M
+## Where
+- `app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt`
+## Done when
+The file&#x27;s worst findings are fixed and its tests still pass.
+## Hard constraints
+- **Confirm the item before changing anything.** The report is stored, not live; the code may have moved since it was written.
+- **Stay inside the files the item names.** If the right fix is elsewhere, stop and say where and why.
+- **Keep behaviour.** Run the tests that cover each file before and after.
+- **Say when the item is wrong.** Report it rather than forcing an edit.
+## What I expect back
+1. Whether the item held, and what you changed or why you left it.
+2. The tests you ran, before and after.</pre></details></div>
+</section>
+<section class="s" id="sec-ownership"><div class="s-head"><h2>Ownership</h2></div>
+<p class="s-intro">5 of 5 components rest on one person: a standing risk to plan around, not a task to finish. Owners are counted, never named.</p>
+<div class="item" id="fl_4bdefd25eee6"><div class="t">5 of 5 components rest on one person. Pair a second reviewer on them.</div><div class="row"><span class="badge">measured</span><span class="badge">medium confidence</span></div><details class="prompt"><summary>Fix with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, listed the item below in the repo report it wrote after indexing the repository. Its facts come from stored analysis; treat them as leads to confirm against the code, not as ground truth.
+## Repo report item (`FileShare`)
+**bus factor** (ownership)
+## What the report knows
+- components: 5
+- bus factor 1: 5
+- Basis: measured; confidence: medium; effort estimate: M
+## Done when
+A second person has reviewed or changed the files only one person knows.
+## Hard constraints
+- **Confirm the item before changing anything.** The report is stored, not live; the code may have moved since it was written.
+- **Stay inside the files the item names.** If the right fix is elsewhere, stop and say where and why.
+- **Keep behaviour.** Run the tests that cover each file before and after.
+- **Say when the item is wrong.** Report it rather than forcing an edit.
+## What I expect back
+1. Whether the item held, and what you changed or why you left it.
+2. The tests you ran, before and after.</pre></details></div>
+</section>
+<div class="more-strip"><h2>Turn on more</h2><ul>
+<li>Keep the index in sync on commit: <code>repowise hook install</code></li>
+<li>Answers that explain how and why: <code>repowise config set provider &lt;provider&gt;</code></li>
+<li>Add a test coverage report: <code>repowise coverage setup</code></li>
+<li>Connect GitHub or GitLab issues: <code>repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN</code></li>
+</ul></div>
+<details class="prompt"><summary>Work through this report with your agent</summary><pre>You are a senior engineer in this repository. Repowise, a code-intelligence index, wrote the repo report below after indexing the repository: what to fix, in order. Its facts come from stored analysis; treat each item as a lead to confirm against the code.
+## Repo report (`FileShare`)
+Work through the open items below in the order listed, one at a time. For each one: confirm it against the code, make the smallest change that resolves it, run the tests that cover the files you touched, then record it and move to the next. Rotate a leaked credential with its provider before you remove it from the file; deleting it does not remove it from git history. Do not spend money, and do not turn on anything that sends code to a model, without asking. Stop when the list is done, or when an item repeats one you already handled.
+## Record each item
+- Fixed: `repowise mark &lt;id&gt; done`
+- Holds, but stays as it is: `repowise mark &lt;id&gt; ack --reason &quot;why&quot;`
+- Wrong: `repowise mark &lt;id&gt; false-positive --reason &quot;why&quot;`. A security finding that is not a secret takes a `repowise-security-ignore` comment on its line instead.
+## Items (8)
+1. [health] finding `app/src/main/java/com/example/fileshare/ui/NearbyHome.kt:157` (`fl_0fe84eb6b816`)
+2. [health] finding `app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt:71` (`fl_9d709a85b512`)
+3. [health] finding `app/src/main/java/com/example/fileshare/service/FileShareServerService.kt:372` (`fl_b42f6b1172a4`)
+4. [health] finding `app/src/main/java/com/example/fileshare/ui/QueuedItemsScreen.kt:100` (`fl_7c39dd58ef1b`)
+5. [health] lowest health file `app/src/main/java/com/example/fileshare/ui/NearbyHome.kt` (`fl_59970f168efb`)
+6. [health] lowest health file `app/src/main/java/com/example/fileshare/nearby/NearbyTransferManager.kt` (`fl_8cba7c64b02a`)
+7. [health] lowest health file `app/src/main/java/com/example/fileshare/ui/SettingsScreen.kt` (`fl_ed128c60b87f`)
+8. [ownership] bus factor (`fl_4bdefd25eee6`)
+## Hard constraints
+- **Confirm the item before changing anything.** The report is stored, not live; the code may have moved since it was written.
+- **Stay inside the files the item names.** If the right fix is elsewhere, stop and say where and why.
+- **Keep behaviour.** Run the tests that cover each file before and after.
+- **Say when the item is wrong.** Report it rather than forcing an edit.
+## What I expect back
+1. Per item: held or not, what you changed, the tests you ran.
+2. The items you skipped, and why.</pre></details>
+<footer><span>Report at <code>91e3e749</code></span><span>Since then: <code>repowise report repo --since-last</code></span></footer>
+</div>
+</body></html>

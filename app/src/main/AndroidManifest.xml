@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Keeps the server and PC playback alive while the phone screen is off -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Phone-to-phone transfers (Nearby Connections) -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -108,7 +110,7 @@
 
         <!-- Foreground service hosting the Ktor file-transfer server -->
         <service
-            android:name=".service.FileShareServerService"
+            android:name=".service.KinetoServerService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
@@ -135,8 +137,8 @@
         <service
             android:name=".discovery.VisibilityTileService"
             android:exported="true"
-            android:icon="@drawable/ic_stat_fileshare"
-            android:label="FileShare receiving"
+            android:icon="@drawable/ic_stat_kineto"
+            android:label="Kineto receiving"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.fileshare.app-mergeDebugResources-43:/values-ko/values-ko.xml",
+            "outputFile": "com.example.kineto.app-mergeDebugResources-43:/values-ko/values-ko.xml",
             "map": [
                 {
                     "source": "C:\\Users\\athar\\.gradle\\caches\\8.14.7\\transforms\\dcde1046e3f6665da163041a41075214\\transformed\\ui-release\\res\\values-ko\\values-ko.xml",

@@ -1,20 +1,20 @@
 -- Merging decision tree log ---
 provider#androidx.core.content.FileProvider
-INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:94:9-102:20
+INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:96:9-104:20
 	android:grantUriPermissions
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:98:13-47
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:100:13-47
 	android:authorities
 		INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:96:13-57
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:98:13-57
 	android:exported
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:97:13-37
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:99:13-37
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:95:13-62
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:97:13-62
 manifest
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:2:1-150:12
-INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:2:1-150:12
-INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:2:1-150:12
-INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:2:1-150:12
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:2:1-152:12
+INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:2:1-152:12
+INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:2:1-152:12
+INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:2:1-152:12
 MERGED from [com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:2:1-12:12
 MERGED from [com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:2:1-7:12
 MERGED from [com.google.android.gms:play-services-tasks:18.2.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\ce6f3699dc2349277c98a5c7c306270a\transformed\play-services-tasks-18.2.0\AndroidManifest.xml:2:1-5:12
@@ -96,85 +96,89 @@ uses-permission#android.permission.POST_NOTIFICATIONS
 ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:8:5-77
 	android:name
 		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:8:22-74
+uses-permission#android.permission.WAKE_LOCK
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:10:5-68
+	android:name
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:10:22-65
 uses-permission#android.permission.ACCESS_WIFI_STATE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:11:5-76
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:13:5-76
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:11:22-73
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:13:22-73
 uses-permission#android.permission.CHANGE_WIFI_STATE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:12:5-76
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:14:5-76
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:12:22-73
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:14:22-73
 uses-permission#android.permission.BLUETOOTH
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:13:5-95
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:15:5-95
 	android:maxSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:13:66-92
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:15:66-92
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:13:22-65
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:15:22-65
 uses-permission#android.permission.BLUETOOTH_ADMIN
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:14:5-101
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:16:5-101
 	android:maxSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:14:72-98
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:16:72-98
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:14:22-71
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:16:22-71
 uses-permission#android.permission.ACCESS_COARSE_LOCATION
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:15:5-108
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:17:5-108
 	android:maxSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:15:79-105
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:17:79-105
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:15:22-78
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:17:22-78
 uses-permission#android.permission.ACCESS_FINE_LOCATION
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:16:5-19:38
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:18:5-21:38
 	android:maxSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:19:9-35
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:21:9-35
 	android:minSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:18:9-35
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:20:9-35
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:17:9-63
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:19:9-63
 uses-permission#android.permission.BLUETOOTH_ADVERTISE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:20:5-105
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:22:5-105
 	android:minSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:20:76-102
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:22:76-102
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:20:22-75
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:22:22-75
 uses-permission#android.permission.BLUETOOTH_CONNECT
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:21:5-103
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:23:5-103
 	android:minSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:21:74-100
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:23:74-100
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:21:22-73
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:23:22-73
 uses-permission#android.permission.BLUETOOTH_SCAN
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:22:5-25:58
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:24:5-27:58
 	android:usesPermissionFlags
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:25:9-55
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:27:9-55
 	android:minSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:24:9-35
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:26:9-35
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:23:9-57
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:25:9-57
 uses-permission#android.permission.NEARBY_WIFI_DEVICES
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:26:5-28:58
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:28:5-30:58
 	android:usesPermissionFlags
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:28:9-55
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:30:9-55
 	android:minSdkVersion
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:27:9-35
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:29:9-35
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:26:22-75
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:28:22-75
 uses-permission#android.permission.NFC
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:30:5-62
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:32:5-62
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:30:22-59
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:32:22-59
 uses-permission#android.permission.SYSTEM_ALERT_WINDOW
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:32:5-78
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:34:5-78
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:32:22-75
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:34:22-75
 uses-feature#android.hardware.nfc
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:33:5-35:36
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:35:5-37:36
 	android:required
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:35:9-33
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:37:9-33
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:34:9-44
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:36:9-44
 application
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:41:5-149:19
-INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:41:5-149:19
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:43:5-151:19
+INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:43:5-151:19
 MERGED from [com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:8:5-10:19
 MERGED from [com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:8:5-10:19
 MERGED from [com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:4:5-6:19
@@ -200,157 +204,157 @@ MERGED from [androidx.startup:startup-runtime:1.1.1] C:\Users\athar\.gradle\cach
 	android:appComponentFactory
 		ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:28:18-86
 	android:supportsRtl
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:47:9-35
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:49:9-35
 	android:label
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:46:9-41
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:48:9-41
 	android:roundIcon
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:45:9-54
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:47:9-54
 	android:icon
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:44:9-43
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:46:9-43
 	android:allowBackup
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:43:9-35
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:45:9-35
 	android:theme
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:48:9-72
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:50:9-72
 	android:usesCleartextTraffic
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:42:9-44
-activity#com.example.fileshare.MainActivity
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:50:9-69:20
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:44:9-44
+activity#com.example.kineto.MainActivity
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:52:9-71:20
 	android:label
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:53:13-45
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:55:13-45
 	android:launchMode
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:54:13-43
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:13-43
 	android:exported
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:52:13-36
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:54:13-36
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:51:13-41
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:53:13-41
 intent-filter#action:name:android.intent.action.MAIN+category:name:android.intent.category.LAUNCHER
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:55:13-58:29
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:57:13-60:29
 action#android.intent.action.MAIN
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:17-69
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:58:17-69
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:25-66
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:58:25-66
 category#android.intent.category.LAUNCHER
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:57:17-77
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:59:17-77
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:57:27-74
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:59:27-74
 intent-filter#action:name:android.intent.action.SEND+category:name:android.intent.category.DEFAULT+data:mimeType:*/*
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:59:13-63:29
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:61:13-65:29
 action#android.intent.action.SEND
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:60:17-69
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:62:17-69
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:60:25-66
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:62:25-66
 category#android.intent.category.DEFAULT
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:61:17-76
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:63:17-76
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:61:27-73
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:63:27-73
 data
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:62:17-48
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:64:17-48
 	android:mimeType
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:62:23-45
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:64:23-45
 intent-filter#action:name:android.intent.action.SEND_MULTIPLE+category:name:android.intent.category.DEFAULT+data:mimeType:*/*
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:64:13-68:29
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:66:13-70:29
 action#android.intent.action.SEND_MULTIPLE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:65:17-78
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:67:17-78
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:65:25-75
-activity#com.example.fileshare.nfc.TapShareActivity
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:75:9-88:20
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:67:25-75
+activity#com.example.kineto.nfc.TapShareActivity
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:77:9-90:20
 	android:excludeFromRecents
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:77:13-46
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:79:13-46
 	android:launchMode
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:79:13-43
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:81:13-43
 	android:noHistory
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:80:13-38
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:82:13-38
 	android:exported
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:78:13-36
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:80:13-36
 	android:theme
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:81:13-50
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:83:13-50
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:76:13-49
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:78:13-49
 intent-filter#action:name:android.nfc.action.TECH_DISCOVERED
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:82:13-84:29
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:84:13-86:29
 action#android.nfc.action.TECH_DISCOVERED
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:83:17-77
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:85:17-77
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:83:25-74
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:85:25-74
 meta-data#android.nfc.action.TECH_DISCOVERED
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:85:13-87:59
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:87:13-89:59
 	android:resource
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:87:17-56
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:89:17-56
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:86:17-66
-service#com.example.fileshare.transfer.OverlayHudService
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:105:9-107:40
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:88:17-66
+service#com.example.kineto.transfer.OverlayHudService
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:107:9-109:40
 	android:exported
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:107:13-37
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:109:13-37
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:106:13-55
-service#com.example.fileshare.service.FileShareServerService
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:110:9-113:56
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:108:13-55
+service#com.example.kineto.service.KinetoServerService
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:112:9-115:56
 	android:exported
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:112:13-37
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:114:13-37
 	android:foregroundServiceType
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:113:13-53
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:115:13-53
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:111:13-59
-service#com.example.fileshare.nearby.NearbyTransferService
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:116:9-119:56
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:113:13-56
+service#com.example.kineto.nearby.NearbyTransferService
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:118:9-121:56
 	android:exported
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:118:13-37
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:120:13-37
 	android:foregroundServiceType
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:119:13-53
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:121:13-53
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:117:13-57
-service#com.example.fileshare.nfc.NfcTapHostApduService
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:122:9-132:19
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:119:13-57
+service#com.example.kineto.nfc.NfcTapHostApduService
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:124:9-134:19
 	android:exported
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:124:13-36
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:126:13-36
 	android:permission
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:125:13-69
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:127:13-69
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:123:13-54
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:125:13-54
 intent-filter#action:name:android.nfc.cardemulation.action.HOST_APDU_SERVICE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:126:13-128:29
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:128:13-130:29
 action#android.nfc.cardemulation.action.HOST_APDU_SERVICE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:127:17-93
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:129:17-93
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:127:25-90
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:129:25-90
 meta-data#android.nfc.cardemulation.host_apdu_service
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:129:13-131:55
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:131:13-133:55
 	android:resource
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:131:17-52
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:133:17-52
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:130:17-75
-service#com.example.fileshare.discovery.VisibilityTileService
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:135:9-147:19
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:132:17-75
+service#com.example.kineto.discovery.VisibilityTileService
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:137:9-149:19
 	android:label
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:139:13-48
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:141:13-45
 	android:exported
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:137:13-36
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:139:13-36
 	android:permission
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:140:13-77
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:142:13-77
 	android:icon
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:138:13-55
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:140:13-52
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:136:13-60
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:138:13-60
 intent-filter#action:name:android.service.quicksettings.action.QS_TILE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:141:13-143:29
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:143:13-145:29
 action#android.service.quicksettings.action.QS_TILE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:142:17-87
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:144:17-87
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:142:25-84
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:144:25-84
 meta-data#android.service.quicksettings.TOGGLEABLE_TILE
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:144:13-146:40
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:146:13-148:40
 	android:value
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:146:17-37
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:148:17-37
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:145:17-77
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:147:17-77
 meta-data#android.support.FILE_PROVIDER_PATHS
-ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:99:13-101:54
+ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:101:13-103:54
 	android:resource
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:101:17-51
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:103:17-51
 	android:name
-		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:100:17-67
+		ADDED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:102:17-67
 uses-sdk
 INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml reason: use-sdk injection requested
 INJECTED from E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml
@@ -511,7 +515,7 @@ ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\tran
 		ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:24:9-44
 	android:name
 		ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:23:9-81
-permission#com.example.fileshare.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+permission#com.example.kineto.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:22:5-24:47
 	android:protectionLevel
 		ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:24:9-44
@@ -521,7 +525,7 @@ uses-permission#${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:26:5-97
 	android:name
 		ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:26:22-94
-uses-permission#com.example.fileshare.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission#com.example.kineto.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:26:5-97
 	android:name
 		ADDED from [androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:26:22-94

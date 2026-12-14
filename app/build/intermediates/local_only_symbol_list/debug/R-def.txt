@@ -1,9 +1,19 @@
 R_DEF: Internal format may change without notice
 local
-color ic_launcher_background
-drawable ic_stat_fileshare
+color kineto_border
+color kineto_cobalt
+color kineto_cobalt_hover
+color kineto_ice
+color kineto_navy
+color kineto_navy_accent
+color kineto_navy_surface
+color kineto_slate
+drawable ic_kineto_mark
+drawable ic_launcher_background
+drawable ic_launcher_foreground
+drawable ic_launcher_monochrome
+drawable ic_stat_kineto
 mipmap ic_launcher
-mipmap ic_launcher_foreground
 mipmap ic_launcher_round
 string app_name
 string hello_jetpack_compose

@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.fileshare"
+    namespace = "com.example.kineto"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.fileshare"
+        applicationId = "com.example.kineto"
         minSdk = 24
         targetSdk = 34
         versionCode = 2
