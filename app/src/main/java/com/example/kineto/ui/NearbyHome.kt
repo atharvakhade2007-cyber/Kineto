@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,6 +39,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -74,8 +76,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import com.example.kineto.clipboard.CaptureResult
-import com.example.kineto.clipboard.ClipboardHandoff
 import com.example.kineto.discovery.VisibilityTileService
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyFileStore
@@ -97,7 +97,6 @@ import com.example.kineto.ui.components.GlyphTile
 import com.example.kineto.ui.components.GroupedCard
 import com.example.kineto.ui.components.GroupedSurface
 import com.example.kineto.ui.components.QrPair
-import com.example.kineto.ui.components.SectionLabel
 import com.example.kineto.ui.components.TransferArrow
 import com.example.kineto.ui.theme.AppMotion
 import com.example.kineto.ui.theme.LocalGroupedColors
@@ -107,17 +106,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** Short age for the Clipboard card, e.g. "2 min ago". */
-private fun clipboardAge(at: Long): String {
-    val seconds = ((System.currentTimeMillis() - at) / 1000L).coerceAtLeast(0L)
-    return when {
-        seconds < 45 -> "just now"
-        seconds < 3600 -> "${(seconds / 60).coerceAtLeast(1)} min ago"
-        seconds < 86_400 -> "${seconds / 3600} hours ago"
-        else -> "${seconds / 86_400} days ago"
-    }
-}
 
 internal fun wifiOn(context: Context): Boolean {
     val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -181,12 +169,6 @@ fun NearbyHome(
     val skipIdentical by viewModel.skipIdenticalFiles.collectAsState()
     val recentPeers by viewModel.recentPeers.collectAsState()
     val offer by LanInbox.offer.collectAsState()
-    val clipboardText by ClipboardHandoff.text.collectAsState()
-    val clipboardAt by ClipboardHandoff.at.collectAsState()
-    val clipboardTruncated by ClipboardHandoff.truncated.collectAsState()
-    val serverRunning by viewModel.serverRunning.collectAsState()
-    // One-line answer after the user presses Send to PC.
-    var clipboardNote by remember { mutableStateOf<String?>(null) }
 
     val scope = rememberCoroutineScope()
     // Files picked for this send only. Saved so a rotation does not lose the list.
@@ -197,7 +179,10 @@ fun NearbyHome(
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var nfcListening by remember { mutableStateOf(false) }
     var previewFile by remember { mutableStateOf<PreviewTarget?>(null) }
-    var showPairQr by remember { mutableStateOf(false) }
+    // One sheet holds both pairing codes; one sheet explains the hotspot route.
+    var showPairSheet by remember { mutableStateOf(false) }
+    var pairTab by remember { mutableStateOf(0) }
+    var showHotspot by remember { mutableStateOf(false) }
     // One button opens the picker. The menu picks between files and a whole folder,
     // so there is no second row of buttons.
     var pickMenu by remember { mutableStateOf(false) }
@@ -226,7 +211,7 @@ fun NearbyHome(
     val listState = rememberLazyListState()
     LaunchedEffect(choosingDevice) {
         // Bring the radar into view instead of leaving it below the fold.
-        if (choosingDevice) listState.animateScrollToItem(2)
+        if (choosingDevice) listState.animateScrollToItem(1)
     }
 
     val direction = AppPreferences.flowDirection.value
@@ -448,32 +433,6 @@ fun NearbyHome(
     }
 
     Column(modifier = modifier) {
-        Text(
-            text = when {
-                connected != null -> "Connected to $connected"
-                visible -> "Receiving is on"
-                else -> "Not discoverable"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (visible) grouped.brand else grouped.onPill,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp)
-        )
-
-        Text(
-            text = if (wifiOn(context)) {
-                "Wi-Fi is on. Files travel over the local network; Bluetooth only finds the other phone."
-            } else if (bluetoothOn()) {
-                "Wi-Fi is off. Nearby can still work with Bluetooth, but turn on Wi-Fi for faster transfers."
-            } else {
-                "Turn on Wi-Fi to share. Bluetooth is needed to find the other phone."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = grouped.onPill,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-        )
-
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxWidth(),
@@ -481,300 +440,234 @@ fun NearbyHome(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                GroupedCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                GroupedSurface {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SectionLabel("This phone")
                             Text(
-                                text = localName(displayName),
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "Files",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                text = if (visible) {
-                                    "Other Kineto phones can find you"
-                                } else {
-                                    "Turn on so someone can send you files"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill
-                            )
-                        }
-                        VisibilityPill(
-                            visible = visible,
-                            onChange = { enabled ->
-                                if (enabled) {
-                                    withPermissions { viewModel.setVisible(context, true) }
-                                } else {
-                                    viewModel.setVisible(context, false)
+                            Box {
+                                TextButton(onClick = { pickMenu = true }) { Text("Choose") }
+                                DropdownMenu(
+                                    expanded = pickMenu,
+                                    onDismissRequest = { pickMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Files") },
+                                        onClick = {
+                                            pickMenu = false
+                                            pickLauncher.launch(arrayOf("*/*"))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Folder (sent as one .zip)") },
+                                        onClick = {
+                                            pickMenu = false
+                                            folderLauncher.launch(null)
+                                        }
+                                    )
                                 }
                             }
-                        )
-                    }
+                        }
 
-                    HorizontalDivider(color = grouped.hairline)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text("Share with a code", style = MaterialTheme.typography.bodyMedium)
+                        val fileCount = picked.size + sendableFiles.size
+                        val totalBytes = picked.sumOf { it.sizeBytes } +
+                            sendableFiles.sumOf { it.sizeBytes }
+
+                        if (fileCount == 0) {
                             Text(
-                                text = if (pairHost == null) {
-                                    "Join Wi-Fi to make your code"
-                                } else {
-                                    "Scan the other phone's code, or show your own"
-                                },
+                                text = "No files selected",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = grouped.onPill
                             )
-                        }
-                        TextButton(onClick = { scanPairCode() }) { Text("Scan QR") }
-                        TextButton(
-                            onClick = { showPairQr = true },
-                            enabled = pairHost != null
-                        ) { Text("My QR") }
-                    }
-
-                    HorizontalDivider(color = grouped.hairline)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text("No shared Wi-Fi?", style = MaterialTheme.typography.bodyMedium)
+                            Button(
+                                onClick = { pickLauncher.launch(arrayOf("*/*")) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                                shape = PillShape
+                            ) {
+                                Text(
+                                    text = "Choose files to share",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        } else {
                             Text(
-                                text = "Turn on a hotspot on one phone and join it on the other. " +
-                                    "Files then travel directly, with no router.",
+                                text = (if (fileCount == 1) "1 file" else "$fileCount files") +
+                                    " \u00b7 " + humanBytes(totalBytes),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = grouped.onPill
                             )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(picked, key = { it.uri.toString() }) { file ->
+                                    FileChip(
+                                        fileName = file.name,
+                                        mimeType = file.mimeType,
+                                        sizeBytes = file.sizeBytes,
+                                        uri = file.uri,
+                                        onPreview = {
+                                            previewFile = PreviewTarget(
+                                                file.uri,
+                                                file.mimeType,
+                                                file.name
+                                            )
+                                        },
+                                        onRemove = {
+                                            picked = picked.filterNot { it.uri == file.uri }
+                                        }
+                                    )
+                                }
+                                items(sendableFiles, key = { it.id }) { item ->
+                                    FileChip(
+                                        fileName = item.fileName,
+                                        mimeType = item.mimeType,
+                                        sizeBytes = item.sizeBytes,
+                                        uri = item.contentUri,
+                                        onPreview = {
+                                            previewFile = PreviewTarget(
+                                                item.contentUri,
+                                                item.mimeType,
+                                                item.fileName
+                                            )
+                                        },
+                                        onRemove = { onRemoveQueued(item.id) }
+                                    )
+                                }
+                                item { AddFileTile(onClick = { pickMenu = true }) }
+                            }
+                            Button(
+                                onClick = { beginShare() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp),
+                                shape = PillShape
+                            ) {
+                                Text(
+                                    text = if (shareUris.size == 1) {
+                                        "Share 1 file"
+                                    } else {
+                                        "Share ${shareUris.size} files"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
                         }
-                        TextButton(onClick = {
-                            NetworkMonitor(context.applicationContext).openTetheringSettings()
-                        }) { Text("Hotspot") }
                     }
+                }
+            }
 
-                    if (nfcAvailable) {
-                        HorizontalDivider(color = grouped.hairline)
+            item {
+                GroupedSurface {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text("Tap phones to share", style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    text = if (nfcListening) {
-                                        "Waiting for the other phone…"
+                                    text = localName(displayName),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        connected != null -> "Connected to $connected"
+                                        visible -> "Visible to nearby phones"
+                                        else -> "Tap to receive files"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                            VisibilityPill(
+                                visible = visible,
+                                onChange = { enabled ->
+                                    if (enabled) {
+                                        withPermissions { viewModel.setVisible(context, true) }
                                     } else {
-                                        "Hold them back to back — tap intro, then share over Wi-Fi or Nearby"
-                                    },
-                                    modifier = Modifier,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.onPill
-                                )
-                            }
-                            TextButton(onClick = { startNfcTap() }) {
-                                Text(if (nfcListening) "Waiting…" else "Arm")
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                GroupedCard {
-                    SectionLabel("Clipboard")
-                    Text(
-                        text = if (clipboardText.isBlank()) {
-                            "Nothing sent yet. Copy text in any app, then tap Send to PC."
-                        } else {
-                            clipboardText
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        color = if (clipboardText.isBlank()) grouped.onPill else Color.Unspecified
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    !serverRunning -> "Start the PC link first."
-                                    clipboardAt > 0L ->
-                                        "Ready on the PC page · ${clipboardAge(clipboardAt)}"
-                                    else -> "The PC page shows this text after you send it."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill
-                            )
-                            if (clipboardTruncated) {
-                                Text(
-                                    text = "Long text was cut to 64 KB.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.onPill
-                                )
-                            }
-                            clipboardNote?.let { note ->
-                                Text(
-                                    text = note,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.brand
-                                )
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                clipboardNote = when (
-                                    ClipboardHandoff.capture(context, explicit = true)
-                                ) {
-                                    CaptureResult.NEW -> "Ready on the PC page."
-                                    CaptureResult.UNCHANGED ->
-                                        "This text is already on the PC page."
-                                    CaptureResult.EMPTY -> "There is no text in the clipboard."
-                                    CaptureResult.SKIPPED ->
-                                        "This text is private. Copy it again, then send."
-                                    CaptureResult.UNAVAILABLE -> "The clipboard is not ready yet."
+                                        viewModel.setVisible(context, false)
+                                    }
                                 }
-                            },
-                            enabled = serverRunning
-                        ) { Text("Send to PC") }
-                    }
-                    Text(
-                        text = "Android lets Kineto read the clipboard only while the app is open.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = grouped.onPill
-                    )
-                }
-            }
-
-            item {
-                GroupedCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Files",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box {
-                            TextButton(onClick = { pickMenu = true }) { Text("Choose") }
-                            DropdownMenu(
-                                expanded = pickMenu,
-                                onDismissRequest = { pickMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Files") },
-                                    onClick = {
-                                        pickMenu = false
-                                        pickLauncher.launch(arrayOf("*/*"))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Folder (sent as one .zip)") },
-                                    onClick = {
-                                        pickMenu = false
-                                        folderLauncher.launch(null)
-                                    }
-                                )
-                            }
+                            )
                         }
-                    }
 
-                    if (picked.isEmpty() && sendableFiles.isEmpty()) {
-                        Text(
-                            text = "Nothing queued yet. Pick files or a whole folder.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = grouped.onPill
-                        )
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(picked, key = { it.uri.toString() }) { file ->
-                                FileChip(
-                                    fileName = file.name,
-                                    mimeType = file.mimeType,
-                                    sizeBytes = file.sizeBytes,
-                                    uri = file.uri,
-                                    onPreview = {
-                                        previewFile = PreviewTarget(file.uri, file.mimeType, file.name)
-                                    },
-                                    onRemove = {
-                                        picked = picked.filterNot { it.uri == file.uri }
-                                    }
-                                )
+                        // The radar takes no space until it is useful.
+                        if (choosingDevice ||
+                            (visible && (devices.isNotEmpty() || lanPeers.isNotEmpty()))
+                        ) {
+                            HorizontalDivider(color = grouped.hairline)
+                            if (choosingDevice) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Nearby phones",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = {
+                                        choosingDevice = false
+                                        viewModel.stopSearch()
+                                    }) { Text("Cancel") }
+                                }
                             }
-                            items(sendableFiles, key = { it.id }) { item ->
-                                FileChip(
-                                    fileName = item.fileName,
-                                    mimeType = item.mimeType,
-                                    sizeBytes = item.sizeBytes,
-                                    uri = item.contentUri,
-                                    onPreview = {
-                                        previewFile = PreviewTarget(
-                                            item.contentUri,
-                                            item.mimeType,
-                                            item.fileName
-                                        )
-                                    },
-                                    onRemove = { onRemoveQueued(item.id) }
-                                )
-                            }
-                            item { AddFileTile(onClick = { pickMenu = true }) }
+                            DeviceRadar(
+                                devices = devices,
+                                searching = searching,
+                                onPick = { device ->
+                                    viewModel.sendTo(context, device, shareUris, direction)
+                                    picked = emptyList()
+                                    choosingDevice = false
+                                },
+                                peers = lanPeers,
+                                onPickPeer = { peer ->
+                                    viewModel.sendToLan(context, peer, shareUris, direction)
+                                    picked = emptyList()
+                                    choosingDevice = false
+                                }
+                            )
                         }
-                    }
 
-                    Button(
-                        onClick = {
-                            // With no files the button is the way in: open the picker.
-                            if (shareUris.isEmpty()) {
-                                pickLauncher.launch(arrayOf("*/*"))
-                            } else {
-                                beginShare()
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .height(52.dp),
-                        shape = PillShape
-                    ) {
-                        Text(
-                            text = when {
-                                shareUris.isEmpty() -> "Choose files to share"
-                                shareUris.size == 1 -> "Share 1 file"
-                                else -> "Share ${shareUris.size} files"
-                            },
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        HorizontalDivider(color = grouped.hairline)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PairingPill(label = "QR Code", onClick = {
+                                pairTab = 0
+                                showPairSheet = true
+                            })
+                            PairingPill(
+                                label = if (nfcListening) "Waiting" else "NFC Tap",
+                                enabled = nfcAvailable,
+                                onClick = { startNfcTap() }
+                            )
+                            PairingPill(label = "Hotspot", onClick = { showHotspot = true })
+                        }
                     }
                 }
             }
@@ -829,45 +722,6 @@ fun NearbyHome(
                 }
             }
 
-            if (choosingDevice) {
-                item {
-                    GroupedCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Nearby phones", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = "Tap a phone to send",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.onPill
-                                )
-                            }
-                            TextButton(onClick = {
-                                choosingDevice = false
-                                viewModel.stopSearch()
-                            }) { Text("Cancel") }
-                        }
-                        DeviceRadar(
-                            devices = devices,
-                            searching = searching,
-                            onPick = { device ->
-                                viewModel.sendTo(context, device, shareUris, direction)
-                                picked = emptyList()
-                                choosingDevice = false
-                            },
-                            peers = lanPeers,
-                            onPickPeer = { peer ->
-                                viewModel.sendToLan(context, peer, shareUris, direction)
-                                picked = emptyList()
-                                choosingDevice = false
-                            }
-                        )
-                    }
-                }
-            }
-
             if (transfers.isNotEmpty()) {
                 item {
                     GroupedSurface {
@@ -915,48 +769,138 @@ fun NearbyHome(
         }
     }
 
-    if (showPairQr && pairHost != null) {
+    if (showPairSheet) {
         val code = remember(pairHost, displayName) {
-            QrPair.encode(
-                LanPeer(
-                    id = pairHost,
-                    name = localName(displayName),
-                    host = pairHost,
-                    port = LanDiscovery.LAN_PORT
-                )
-            )
-        }
-        val bitmap = remember(code) { runCatching { generateQrBitmap(code, 640) }.getOrNull() }
-        AlertDialog(
-            onDismissRequest = { showPairQr = false },
-            title = { Text("Your pairing code") },
-            text = {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = "Kineto pairing code",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp)
-                        )
-                    }
-                    Text(
-                        text = "On the other phone, tap Scan QR at the top. " +
-                            "Both phones must be on the same Wi-Fi.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = grouped.onPill,
-                        textAlign = TextAlign.Center
+            pairHost?.let { host ->
+                QrPair.encode(
+                    LanPeer(
+                        id = host,
+                        name = localName(displayName),
+                        host = host,
+                        port = LanDiscovery.LAN_PORT
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPairQr = false }) { Text("Close") }
+                )
             }
-        )
+        }
+        val bitmap = remember(code) {
+            code?.let { runCatching { generateQrBitmap(it, 720) }.getOrNull() }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showPairSheet = false },
+            containerColor = grouped.card
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "Pair with a code",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PairTab(label = "My QR", selected = pairTab == 0, onClick = { pairTab = 0 })
+                    PairTab(label = "Scan QR", selected = pairTab == 1, onClick = { pairTab = 1 })
+                }
+                if (pairTab == 0) {
+                    if (bitmap == null) {
+                        Text(
+                            text = "Join Wi-Fi to make your code.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = grouped.onPill
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.White)
+                                    .padding(10.dp)
+                            ) {
+                                Image(
+                                    bitmap = bitmap.asImageBitmap(),
+                                    contentDescription = "Kineto pairing code",
+                                    modifier = Modifier.size(220.dp)
+                                )
+                            }
+                            Text(
+                                text = "Both phones must be on the same Wi-Fi.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Take one photo of the other phone's code.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = grouped.onPill
+                    )
+                    Button(
+                        onClick = {
+                            showPairSheet = false
+                            scanPairCode()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = PillShape
+                    ) {
+                        Text("Scan with camera", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showHotspot) {
+        ModalBottomSheet(
+            onDismissRequest = { showHotspot = false },
+            containerColor = grouped.card
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "No shared Wi-Fi?",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Turn on a hotspot on one phone and join it on the other. " +
+                        "Files then travel directly, with no router.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = grouped.onPill
+                )
+                Button(
+                    onClick = {
+                        showHotspot = false
+                        NetworkMonitor(context.applicationContext).openTetheringSettings()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = PillShape
+                ) {
+                    Text("Open hotspot settings", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
     }
 
     val preview = previewFile
@@ -1347,6 +1291,54 @@ internal fun SetupStatusRow(
         if (actionLabel != null && onAction != null) {
             TextButton(onClick = onAction) { Text(actionLabel) }
         }
+    }
+}
+
+/** A compact action pill for the pairing strip. */
+@Composable
+private fun RowScope.PairingPill(
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val grouped = LocalGroupedColors.current
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .height(44.dp)
+            .clip(PillShape)
+            .background(grouped.pill)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) MaterialTheme.colorScheme.primary else grouped.onPill,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** One half of the QR sheet header: My QR or Scan QR. */
+@Composable
+private fun RowScope.PairTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    val grouped = LocalGroupedColors.current
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .height(42.dp)
+            .clip(PillShape)
+            .background(if (selected) grouped.brand else grouped.pill)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else grouped.onPill
+        )
     }
 }
 

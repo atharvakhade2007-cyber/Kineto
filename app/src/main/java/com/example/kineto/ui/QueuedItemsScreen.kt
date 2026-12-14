@@ -59,6 +59,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.kineto.BuildConfig
 import com.example.kineto.R
+import com.example.kineto.clipboard.ClipboardHandoff
+import com.example.kineto.clipboard.ClipboardSource
+import com.example.kineto.clipboard.ClipboardState
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.NetworkMonitor
@@ -134,6 +138,8 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val pin by viewModel.sessionPin.collectAsState()
     val running by viewModel.isServerRunning.collectAsState()
     val usbConnected by viewModel.usbConnected.collectAsState()
+    val clipState by ClipboardHandoff.state.collectAsState()
+    val autoSync by AppPreferences.clipboardHandoff.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -147,6 +153,12 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showNotifRationale by remember { mutableStateOf(false) }
+    // The text box follows the shared value, but never overwrites what is being typed.
+    var clipDraft by remember { mutableStateOf(clipState.text) }
+    var clipEditing by remember { mutableStateOf(false) }
+    LaunchedEffect(clipState.version) {
+        if (!clipEditing) clipDraft = clipState.text
+    }
     val pagerState = rememberPagerState(initialPage = MODE_PC) { 2 }
     val nearbyViewModel = remember { NearbyViewModel() }
 
@@ -474,6 +486,78 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                         }
                                     }
                                 }
+                            }
+
+                            item {
+                                ClipboardCard(
+                                    state = clipState,
+                                    serverRunning = running,
+                                    draft = clipDraft,
+                                    onDraftChange = {
+                                        clipDraft = it
+                                        clipEditing = true
+                                    },
+                                    onPaste = {
+                                        val text = ClipboardHandoff.readClipboard(context)
+                                        if (text != null) {
+                                            clipDraft = text
+                                            clipEditing = true
+                                            feedback()
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    "Pasted from your phone"
+                                                )
+                                            }
+                                        } else {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    "There is no text in the clipboard"
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onSend = {
+                                        val value = clipDraft.trim()
+                                            .ifBlank { ClipboardHandoff.readClipboard(context).orEmpty() }
+                                        if (value.isBlank()) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    "Type or copy some text first"
+                                                )
+                                            }
+                                        } else {
+                                            feedback()
+                                            ClipboardHandoff.updateFromPhone(value)
+                                            clipEditing = false
+                                            clipDraft = ClipboardHandoff.state.value.text
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    "Ready on the PC page"
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onCopyToPhone = {
+                                        val text = clipDraft.ifBlank { clipState.text }
+                                        if (text.isBlank()) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Nothing to copy")
+                                            }
+                                        } else {
+                                            feedback()
+                                            ClipboardHandoff.copyToPhone(context, text)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    "Copied to phone clipboard"
+                                                )
+                                            }
+                                        }
+                                    },
+                                    autoSync = autoSync,
+                                    onAutoSyncChange = {
+                                        AppPreferences.setClipboardHandoff(context, it)
+                                    }
+                                )
                             }
 
                             item { Spacer(modifier = Modifier.height(4.dp)) }
@@ -824,6 +908,139 @@ private fun ServerHeartbeat(running: Boolean) {
             radius = dot,
             center = center
         )
+    }
+}
+
+/** Short age for the clipboard status line, e.g. "just now" or "2 min ago". */
+private fun clipAge(at: Long): String {
+    if (at <= 0L) return "just now"
+    val seconds = ((System.currentTimeMillis() - at) / 1000L).coerceAtLeast(0L)
+    return when {
+        seconds < 45 -> "just now"
+        seconds < 3600 -> "${(seconds / 60).coerceAtLeast(1)} min ago"
+        seconds < 86_400 -> "${seconds / 3600} hours ago"
+        else -> "${seconds / 86_400} days ago"
+    }
+}
+
+/**
+ * Two-way clipboard on the PC tab: the same text the PC page shows. A tap sends the
+ * phone clipboard, a tap copies the PC text back, and both sides see the same value.
+ */
+@Composable
+private fun ClipboardCard(
+    state: ClipboardState,
+    serverRunning: Boolean,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onPaste: () -> Unit,
+    onSend: () -> Unit,
+    onCopyToPhone: () -> Unit,
+    autoSync: Boolean,
+    onAutoSyncChange: (Boolean) -> Unit
+) {
+    val status = when {
+        state.text.isBlank() ->
+            if (serverRunning) "Ready to send" else "Start the server first"
+        state.source == ClipboardSource.PC -> "From PC \u00b7 ${clipAge(state.updatedAtMillis)}"
+        else -> "Synced with PC \u00b7 ${clipAge(state.updatedAtMillis)}"
+    }
+
+    GroupedSurface(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Clipboard",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                StatusPill(text = status, active = state.text.isNotBlank())
+            }
+
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Type or paste text to share") },
+                minLines = 3,
+                maxLines = 5
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onPaste,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                ) { Text("Paste") }
+                OutlinedButton(
+                    onClick = onCopyToPhone,
+                    enabled = state.text.isNotBlank() || draft.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                ) { Text("Copy to Phone") }
+            }
+
+            Button(
+                onClick = onSend,
+                enabled = serverRunning,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp)
+            ) { Text("Send to PC") }
+
+            HorizontalDivider()
+
+            SettingRow(
+                title = "Auto-sync when app opens",
+                subtitle = "Reads the phone clipboard when Kineto comes to the front",
+                checked = autoSync,
+                onCheckedChange = onAutoSyncChange
+            )
+
+            Text(
+                text = "Android lets Kineto read your clipboard while the app is open; " +
+                    "text sent from PC copies straight to your phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = CoolSlate
+            )
+        }
+    }
+}
+
+/** A label, a one-line reason and a switch, used by the clipboard card. */
+@Composable
+private fun SettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

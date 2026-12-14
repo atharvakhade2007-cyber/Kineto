@@ -389,22 +389,32 @@
     .empty p { margin: 0; color: var(--muted); font-size: 13.5px; max-width: 380px; }
 
     /* ---------- clipboard ---------- */
-    .clipboard-text {
+    .clipboard-body { padding: 14px 18px 18px; display: grid; gap: 10px; }
+
+    .clipboard-input {
+        width: 100%;
+        min-height: 96px;
         margin: 0;
         padding: 12px 14px;
-        max-height: 220px;
-        overflow: auto;
+        resize: vertical;
+        color: var(--text);
         background: var(--panel-soft);
         border: 1px solid var(--line);
         border-radius: 12px;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
+        outline: none;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         font-size: 13.5px;
         line-height: 1.5;
     }
 
-    .clipboard-meta { margin: 8px 0 0; }
+    .clipboard-input:focus {
+        border-color: var(--brand);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 18%, transparent);
+    }
+
+    #clipboardStatus { white-space: nowrap; }
+
+    .clipboard-meta { margin: 0; }
 
     /* ---------- upload ---------- */
     .drop {
@@ -630,16 +640,23 @@
             <ul id="fileList" class="file-list" hidden></ul>
         </section>
 
-        <section class="card" id="clipboardCard" hidden>
+        <section class="card" id="clipboardCard">
             <div class="card-head">
-                <h2>Clipboard from phone</h2>
+                <h2>Clipboard</h2>
                 <div class="row-actions">
+                    <span class="pill" id="clipboardStatus">Ready</span>
                     <button id="clipboardCopyBtn" class="btn tiny accent" type="button">Copy</button>
                     <button id="clipboardClearBtn" class="btn ghost danger tiny" type="button">Clear</button>
                 </div>
             </div>
-            <p id="clipboardText" class="clipboard-text"></p>
-            <p id="clipboardMeta" class="hint clipboard-meta"></p>
+            <div class="clipboard-body">
+                <textarea id="clipboardInput" class="clipboard-input" rows="4"
+                          placeholder="Type or paste text to send to your phone"></textarea>
+                <div class="row-actions">
+                    <button id="clipboardSendBtn" class="btn accent" type="button">Send to Phone</button>
+                </div>
+                <p id="clipboardMeta" class="hint clipboard-meta">Ctrl+Enter also sends.</p>
+            </div>
         </section>
 
         <section class="card">
@@ -675,6 +692,8 @@
         downloading: false,
         uploading: false,
         clipboardAt: 0,
+        clipboardVersion: -1,
+        clipboardSource: "NONE",
         player: null,
         playingId: null
     };
@@ -711,9 +730,11 @@
     const progressText = el("progressText");
     const toasts = el("toasts");
     const clipboardCard = el("clipboardCard");
-    const clipboardText = el("clipboardText");
+    const clipboardInput = el("clipboardInput");
     const clipboardMeta = el("clipboardMeta");
+    const clipboardStatus = el("clipboardStatus");
     const clipboardCopyBtn = el("clipboardCopyBtn");
+    const clipboardSendBtn = el("clipboardSendBtn");
     const clipboardClearBtn = el("clipboardClearBtn");
     const playerCard = el("playerCard");
     const playerSlot = el("playerSlot");
@@ -813,7 +834,7 @@
         state.etag = null;
         state.files = [];
         state.selected.clear();
-        renderClipboard("", 0, false);
+        resetClipboard();
         if (state.pollTimer) {
             clearInterval(state.pollTimer);
             state.pollTimer = null;
@@ -922,12 +943,14 @@
 
     function startPolling() {
         if (state.pollTimer) clearInterval(state.pollTimer);
+        // Two seconds keeps the clipboard and the file list close to live without
+        // hammering the phone.
         state.pollTimer = setInterval(() => {
             if (!document.hidden) {
                 fetchFiles(false);
                 fetchClipboard(false);
             }
-        }, 2500);
+        }, 2000);
     }
 
     /* ---------------- rendering ---------------- */
@@ -1066,7 +1089,8 @@
 
     /* ---------------- clipboard ---------------- */
 
-    function ageText(at) {
+    function clipAge(at) {
+        if (!at) return "just now";
         const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
         if (seconds < 45) return "just now";
         const minutes = Math.max(1, Math.round(seconds / 60));
@@ -1077,51 +1101,69 @@
         return days + (days === 1 ? " day ago" : " days ago");
     }
 
-    function updateClipboardMeta(at, truncated) {
-        const value = clipboardText.textContent || "";
-        if (!value) {
-            clipboardMeta.textContent = "";
-            return;
+    function updateClipboardStatus() {
+        const hasText = !!clipboardInput.value.trim();
+        let label = "Ready";
+        if (hasText && state.clipboardSource === "PC") {
+            label = "Copied to Phone clipboard \u00b7 " + clipAge(state.clipboardAt);
+        } else if (hasText && state.clipboardSource === "PHONE") {
+            label = "From Phone \u00b7 " + clipAge(state.clipboardAt);
+        } else if (hasText) {
+            label = "Ready to send";
         }
-        const length = value.length === 1 ? "1 character" : value.length + " characters";
-        clipboardMeta.textContent =
-            ageText(at) + " \u00b7 " + length + (truncated ? " \u00b7 cut to 64 KB" : "");
+        clipboardStatus.textContent = label;
     }
 
-    function renderClipboard(text, at, truncated) {
-        const value = String(text || "");
-        state.clipboardAt = value ? Number(at) || 0 : 0;
-        clipboardCard.hidden = !value;
-        clipboardText.textContent = value;
-        updateClipboardMeta(state.clipboardAt, truncated);
+    function resetClipboard() {
+        clipboardInput.value = "";
+        state.clipboardAt = 0;
+        state.clipboardVersion = -1;
+        state.clipboardSource = "NONE";
+        updateClipboardStatus();
+    }
+
+    function applyClipboard(data) {
+        const text = String((data && data.text) || "");
+        const version = Number((data && data.version) || 0);
+        const source = (data && data.source) || "NONE";
+        const at = Number((data && data.updatedAt) || 0);
+        const grew = version !== state.clipboardVersion;
+        const focused = document.activeElement === clipboardInput;
+        state.clipboardVersion = version;
+        state.clipboardSource = source;
+        state.clipboardAt = at;
+        // Never overwrite a half-typed note on the PC.
+        if (grew && text && !focused) clipboardInput.value = text;
+        updateClipboardStatus();
+        return { grew, text, source };
     }
 
     async function fetchClipboard(force) {
         if (!state.pin) return;
         try {
             const response = await fetch("/api/clipboard?" + pinQuery(), { cache: "no-store" });
-            if (response.status === 204) {
-                if (state.clipboardAt !== 0) renderClipboard("", 0, false);
-                return;
-            }
             if (!response.ok) return;
             const data = await response.json();
-            const at = Number(data.at) || 0;
-            const value = String(data.text || "");
-            if (!force && at === state.clipboardAt && value === clipboardText.textContent) {
-                // Refresh only the age line; rewriting the box would lose the scroll.
-                if (value) updateClipboardMeta(at, !!data.truncated);
-                return;
+            const before = state.clipboardVersion;
+            const result = applyClipboard(data);
+            if (force && result.text && document.activeElement !== clipboardInput) {
+                clipboardInput.value = result.text;
             }
-            renderClipboard(value, at, !!data.truncated);
+            // Tell the user only when the phone sent something new.
+            if (before >= 0 && result.grew && result.source === "PHONE" && result.text) {
+                toast("New text from your phone. Press Copy to use it.", "ok");
+            }
         } catch (error) {
             // The file poll already shows the connection state.
         }
     }
 
     async function copyClipboard() {
-        const value = clipboardText.textContent || "";
-        if (!value) return;
+        const value = clipboardInput.value;
+        if (!value) {
+            toast("There is no text to copy.", "error");
+            return;
+        }
         try {
             if (navigator.clipboard && window.isSecureContext) {
                 await navigator.clipboard.writeText(value);
@@ -1143,6 +1185,38 @@
         }
     }
 
+    async function sendClipboard() {
+        const value = clipboardInput.value.trim();
+        if (!value) {
+            toast("Type or paste some text first.", "error");
+            return;
+        }
+        clipboardSendBtn.disabled = true;
+        try {
+            const response = await fetch("/api/clipboard?" + pinQuery(), {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ text: value })
+            });
+            if (response.status === 401) {
+                requirePin("The PIN changed. Enter the new PIN from the app.");
+                return;
+            }
+            if (response.status === 413) {
+                toast("That text is too long for the phone.", "error");
+                return;
+            }
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            applyClipboard(await response.json());
+            clipboardStatus.textContent = "Copied to Phone clipboard \u00b7 just now";
+            toast("Text sent to your phone clipboard.", "ok");
+        } catch (error) {
+            toast("Could not send the text: " + error.message, "error");
+        } finally {
+            clipboardSendBtn.disabled = false;
+        }
+    }
+
     async function clearClipboard() {
         try {
             const response = await fetch("/api/clipboard/clear?" + pinQuery(), { method: "POST" });
@@ -1154,7 +1228,7 @@
             toast("Could not clear the clipboard: " + error.message, "error");
             return;
         }
-        renderClipboard("", 0, false);
+        resetClipboard();
         toast("Clipboard cleared", "ok");
     }
 
@@ -1371,7 +1445,15 @@
     });
     clearBtn.addEventListener("click", clearQueue);
     clipboardCopyBtn.addEventListener("click", copyClipboard);
+    clipboardSendBtn.addEventListener("click", sendClipboard);
     clipboardClearBtn.addEventListener("click", clearClipboard);
+    clipboardInput.addEventListener("input", updateClipboardStatus);
+    clipboardInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            sendClipboard();
+        }
+    });
     playerCloseBtn.addEventListener("click", closePlayer);
     downloadAllBtn.addEventListener("click", () => downloadFiles(state.files.slice()));
     downloadSelectedBtn.addEventListener("click", () => {

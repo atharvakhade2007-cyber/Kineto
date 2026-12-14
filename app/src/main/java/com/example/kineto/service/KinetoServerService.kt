@@ -527,8 +527,18 @@ class KinetoServerService : Service() {
                 )
             }
 
-            // Text copied on the phone, for the PC page. It needs the same PIN as the
+            // The shared clipboard, in both directions. It needs the same PIN as the
             // file routes and never touches the disk.
+            fun clipboardJson(): String {
+                val state = ClipboardHandoff.state.value
+                return JSONObject()
+                    .put("text", state.text)
+                    .put("source", state.source.name)
+                    .put("updatedAt", state.updatedAtMillis)
+                    .put("version", state.version)
+                    .toString()
+            }
+
             get("/api/clipboard") {
                 if (!pcBrowserAllowed()) {
                     call.respond(HttpStatusCode.NotFound)
@@ -537,19 +547,49 @@ class KinetoServerService : Service() {
                 if (!authorize(call)) return@get
 
                 call.response.header(HttpHeaders.CacheControl, "no-store")
-                val text = ClipboardHandoff.text.value
-                if (text.isBlank()) {
-                    call.respond(HttpStatusCode.NoContent)
-                    return@get
+                call.respondText(clipboardJson(), ContentType.Application.Json)
+            }
+
+            // Text typed on the PC: store it and write it to the phone clipboard now,
+            // so the user can paste it in any app without opening Kineto.
+            post("/api/clipboard") {
+                if (!pcBrowserAllowed()) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@post
                 }
-                call.respondText(
-                    JSONObject()
-                        .put("text", text)
-                        .put("at", ClipboardHandoff.at.value)
-                        .put("truncated", ClipboardHandoff.truncated.value)
-                        .toString(),
-                    ContentType.Application.Json
-                )
+                if (!authorize(call)) return@post
+
+                val declared = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                if (declared != null && declared > ClipboardHandoff.MAX_CHARS) {
+                    call.respondText(
+                        "That text is too long.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+
+                val body = call.receiveText()
+                if (body.length > ClipboardHandoff.MAX_CHARS) {
+                    call.respondText(
+                        "That text is too long.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val text = runCatching { JSONObject(body).optString("text") }
+                    .getOrNull()
+                    .orEmpty()
+                if (text.isBlank()) {
+                    call.respondText(
+                        "There is no text to send.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+
+                ClipboardHandoff.updateFromPc(text, applicationContext)
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(clipboardJson(), ContentType.Application.Json)
             }
 
             post("/api/clipboard/clear") {
