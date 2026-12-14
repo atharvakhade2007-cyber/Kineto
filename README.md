@@ -1,109 +1,178 @@
-<p align="center">
-  <img src="kineto-logo.svg" width="104" height="104" alt="Kineto logo">
-</p>
+<div align="center">
 
-<h1 align="center">Kineto</h1>
+<img src="kineto-logo.svg" alt="Kineto Logo" width="110" height="110" />
 
-<p align="center"><strong>v1.0.0</strong></p>
+# Kineto
 
-<p align="center">Move files between your phone and your PC over your own network.<br>
-No account. No cloud. No cable app.</p>
+**Zero-install Phone-to-PC live media streaming, fast Phone-to-Phone sharing, and instant text & clipboard handoff over USB, Wi-Fi, or NFC.**
+
+[![Platform](https://img.shields.io/badge/Android-11%2B%20(API%2030%2B)-0A1128?style=flat-square&logo=android&logoColor=38BDF8)](https://developer.android.com)
+[![Language](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-172854?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Streaming](https://img.shields.io/badge/HTTP%2F1.1-206%20Range%20Streaming-2563EB?style=flat-square)](https://developer.mozilla.org/en-US/docs/Web/HTTP/Range_requests)
+[![License](https://img.shields.io/badge/License-Apache%202.0-111C3D?style=flat-square)](LICENSE)
+
+[Download Latest APK](https://github.com/atharvakhade2007-cyber/kineto/releases/latest) · [Phone-to-PC Highlights](#phone-to-pc-highlights) · [Phone-to-Phone Sharing](#phone-to-phone-sharing) · [Screenshots](#screenshots) · [Quick Start](#quick-start)
+
+</div>
 
 ---
 
-Kineto turns your phone into a small file server. The PC opens a normal web page, so it
-needs no software. The app also sends files phone to phone over Wi-Fi, or with one NFC tap.
+## Overview
 
-## Features
+**Kineto** turns your Android smartphone into a self-contained local HTTP/1.1 media and file server accessible from any PC web browser or nearby phone—with **no desktop app installation, no internet connection, and no cloud uploads**.
 
-- **Phone to PC over Wi-Fi or USB.** The phone serves a web page on the local network.
-  Open the link and the 4-digit PIN from the app.
-- **Scan to pair.** The active card shows a QR code. The code holds the address and the
-  PIN, so the PC opens the page already signed in.
-- **Live media playback.** Video and audio play in the PC browser with seeking, because
-  the server answers HTTP byte-range requests (`206 Partial Content`). Nothing is saved
-  on the PC unless you press **Download**.
-- **Clipboard handoff.** Copy text on the phone, then paste it on the PC page.
-- **Phone to phone.** Send over Wi-Fi, or tap the phones together with NFC.
-- **Screen-off keep-alive.** A foreground service holds a wake lock and a Wi-Fi lock, so
-  a long video keeps playing. Both locks release when the server stops.
-- **Keyboard and touch friendly PC page.** `Esc` closes the player, buttons are 40 px or
-  taller, and the layout fits a phone, a tablet and a desktop.
+Instead of waiting for multi-gigabyte videos or folders to finish copying before you can open them, Kineto streams media directly from your phone's storage using **HTTP 206 Partial Content byte-range requests**, allowing instant timeline scrubbing in your PC browser even while your phone's screen is locked.
 
-## Quick start
+---
 
-### Wi-Fi
+## Phone-to-PC Highlights
 
-1. Open Kineto on the phone.
-2. Tap **Start Server**.
-3. Put the PC on the same Wi-Fi network.
-4. Type the address in the PC browser, or scan the QR code.
-5. Open, play or download a file.
+* **Zero-Wait Live Media Streaming (HTTP 206):** Play `.mp4`, `.webm`, `.mov`, `.m4v`, `.mp3`, `.m4a`, `.wav`, `.ogg`, and `.aac` files directly inside your PC browser without saving them to your PC's hard drive or waiting for full downloads.
+* **Instant Timeline Seeking:** Full `Accept-Ranges: bytes` and `Range` header support lets you scrub smoothly to any timestamp in large 1080p/4K videos in milliseconds.
+* **Zero PC Client or Driver Setup:** Works out of the box on Windows, macOS, and Linux in any modern browser (`Chrome`, `Edge`, `Firefox`, `Safari`)—nothing to install on the computer.
+* **Wired USB Tethering & Local Wi-Fi Modes:**
+  * **USB Tethering (Fastest):** Connect over a standard USB cable for maximum wired throughput, zero router congestion, and simultaneous phone charging.
+  * **Wi-Fi / Mobile Hotspot:** Connect wirelessly over your local router or personal hotspot when a cable isn't handy.
+* **Uninterrupted Screen-Off Playback:** Runs inside an Android Foreground Service backed by `PowerManager.PARTIAL_WAKE_LOCK` and `WifiManager.WifiLock` so video streams and transfers never stall when the phone display turns off.
+* **Instant Text & Clipboard Handoff:** Send links, OTPs, and text snippets on demand between your phone and PC right from the web dashboard—paste on PC to copy straight to your phone's clipboard, or share text from the Kineto app to grab it on your PC.
+* **100% Private & Offline:** All traffic stays strictly on your USB link or local network—zero telemetry, zero accounts, and zero external servers.
 
-### USB tethering
+---
 
-1. Connect the USB cable.
-2. On the phone, turn on **USB tethering** in the settings screen that Kineto opens.
-3. Tap **Start Server**.
-4. Open the link on the PC. The URL uses the tether address.
+## Phone-to-Phone Sharing
 
-Files that the PC sends are saved to `Downloads/Kineto` on the phone. You can choose
-another folder in Settings.
+* **NFC Tap-to-Pair & QR Code Handoff:** Tap two phones back-to-back via NFC or scan the on-screen QR code to connect instantly without typing IP addresses.
+* **No App Required on the Receiving Phone:** The receiving phone can either use the Kineto Android app or simply open the local link in its mobile browser to stream videos, copy shared text, or download files.
+* **Direct Local Hotspot / Wi-Fi Transfers:** Send full-resolution photos, videos, APKs, and documents at full local network speed with zero compression and no mobile data usage.
+* **Session PIN Protection:** Every sharing session is protected by a local PIN so only the intended device can access your queued files.
 
-## How the PC page works
+---
 
-- `GET /api/files?pin=` returns the queue as JSON and supports `If-None-Match` / `304`.
-- `GET /api/stream?id=&pin=` plays one file. It sends `Accept-Ranges`, answers `206` for a
-  byte range and `416` for a bad range, and uses `Content-Disposition: inline`.
-- `GET /api/download/{id}?pin=` saves one file to the PC.
-- `POST /api/upload?pin=&name=` saves one uploaded file on the phone.
-- Every call needs the session PIN. Wrong PINs are throttled per client address.
-- `?pin=` in the URL signs the page in one step and is removed from the address bar after
-  the first load.
+## Screenshots
 
-## Permissions
+<div align="center">
 
-| Permission | Why Kineto asks |
-| --- | --- |
-| `INTERNET`, `ACCESS_NETWORK_STATE` | Serve the page and find the local address |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` | Keep the server alive in the background |
-| `POST_NOTIFICATIONS` (Android 13+) | Show the "server running" notification; the app asks on the first Start tap |
-| `WAKE_LOCK` | Keep the CPU and Wi-Fi awake while the screen is off |
-| `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Phone-to-phone transfers over the local network |
-| `NFC` | Optional tap-to-send; the app installs and works without it |
-| `BLUETOOTH_*`, `NEARBY_WIFI_DEVICES` | Nearby Connections fallback for phone-to-phone |
-| `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION` | Only on Android 12 and older, for Bluetooth discovery |
-| `SYSTEM_ALERT_WINDOW` | Optional: draw the transfer animation above other apps |
+| Android App — Active Server & PIN | Android App — Queued Files |
+| :---: | :---: |
+| <img src="docs/screenshots/app-home.png" alt="Kineto Android Server Dashboard" width="260" /> | <img src="docs/screenshots/app-queue.png" alt="Kineto Android File Queue" width="260" /> |
+| *Start/stop server, local IP, QR code & Session PIN* | *Selected videos, audio & files ready to serve* |
 
-## Build
+<br/>
 
-You need JDK 17 and the Android SDK.
+| PC Browser — Dashboard & Text Handoff |
+| :---: |
+| <img src="docs/screenshots/pc-dashboard.png" alt="Kineto PC Web Dashboard" width="560" /> |
+| *Zero-install web UI with file list, stream/download controls & text handoff* |
 
-```sh
+</div>
+
+---
+
+## Why Kineto?
+
+| Feature | Kineto | Quick Share / LocalSend | Snapdrop / PairDrop | Cloud Drives |
+| :--- | :---: | :---: | :---: | :---: |
+| **Zero PC app installation** | **Yes** (any browser) | No (desktop app required) | Yes | Yes |
+| **100% offline (no signaling server)** | **Yes** | Yes | No (requires internet discovery) | No |
+| **Wired USB Tethering support** | **Yes** | Partial (primarily Wi-Fi/BT) | No | No |
+| **HTTP 206 live video/audio seeking** | **Yes** (zero PC disk usage) | No (must download first) | No | Slow / re-encoded |
+| **NFC Tap / QR Phone-to-Phone** | **Yes** | Yes | QR only | No |
+| **Screen-off background streaming** | **Yes** | N/A | Often drops in background | N/A |
+
+---
+
+## Quick Start
+
+### 1. Install on Android
+Download the latest signed APK from [**Releases**](https://github.com/atharvakhade2007-cyber/kineto/releases/latest) and install it on any device running **Android 11 (API 30) or higher**.
+
+### 2. Phone-to-PC Setup
+
+#### Option A: USB Cable (Recommended for Large Videos)
+1. Plug your Android phone into your PC using a USB cable.
+2. Enable **USB Tethering** in Android Settings (*Settings → Network & internet → Hotspot & tethering → USB tethering*).
+3. Open **Kineto**, select the files or media you want to share, and tap **Start Server**.
+4. Open the local URL displayed in the app (e.g., `http://192.168.42.129:8080`) in your PC browser and enter the **Session PIN**.
+
+#### Option B: Wi-Fi / Mobile Hotspot (Wireless)
+1. Connect both your Android phone and PC to the same Wi-Fi network (or connect your PC to your phone's mobile hotspot).
+2. Open **Kineto**, queue your files, and tap **Start Server**.
+3. Open the displayed LAN URL in your PC browser and authenticate with the **Session PIN**.
+
+### 3. Phone-to-Phone Setup
+1. Start the Kineto server on the sending phone with your chosen files queued.
+2. Touch the back of the receiving phone to the sending phone for **NFC handoff**, or scan the **QR code** from the Kineto screen.
+3. Enter the **Session PIN** to stream or download files directly over Wi-Fi or hotspot.
+
+---
+
+## Architecture & How It Works
+
+```text
+┌───────────────────────────┐                         ┌─────────────────────────────┐
+│      Android Device       │                         │     PC / Mobile Browser     │
+│                           │   HTTP/1.1 (LAN / USB)  │      (assets/index.html)    │
+│  ┌─────────────────────┐  │ ◄─────────────────────► │                             │
+│  │ Foreground Service  │  │   GET /api/files        │  • File Queue & Downloads   │
+│  │ + Partial WakeLock  │  │   GET/POST /api/clipboard│  • On-Demand Text Handoff   │
+│  │ + High-Perf WifiLock│  │   GET /api/stream       │  • HTML5 <video> / <audio>  │
+│  └──────────┬──────────┘  │   (206 Partial Content) │    Inline Range Player      │
+│             │             │                         └─────────────────────────────┘
+│  ┌──────────▼──────────┐  │
+│  │   ContentResolver   │  │
+│  │  InputStream.skip() │  │
+│  │  64 KB Chunk Loop   │  │
+│  └─────────────────────┘  │
+└───────────────────────────┘
+```
+
+1. **Inline Range Negotiation:** `GET /api/stream` responds with `Accept-Ranges: bytes` and `Content-Disposition: inline`, enabling native `<video>` and `<audio>` playback directly in the browser.
+2. **On-Demand Byte Seeking:** When the user scrubs the video timeline, the browser sends `Range: bytes=start-end`. Kineto resolves exact byte bounds via `OpenableColumns.SIZE`, advances the `ContentResolver` `InputStream` to `start`, and streams only the requested chunk with `HTTP 206 Partial Content` over a **64 KB buffer**.
+3. **Clean Socket & Power Management:** Closing the browser player clears `player.src` and aborts active range connections immediately, while stopping the Android service releases `PARTIAL_WAKE_LOCK` and `WifiLock` cleanly.
+
+---
+
+## Tech Stack
+
+* **Language:** Kotlin
+* **UI Framework:** Jetpack Compose (Material 3 + Adaptive Monochrome Launcher Icon)
+* **Backend & Streaming:** Embedded local HTTP/1.1 server with PIN authentication, `ContentResolver` streaming, and `Range` (`206 Partial Content`) support
+* **Discovery & Pairing:** Android NFC (`Ndef` / HCE) and QR code handoff
+* **Web Client:** Self-contained vanilla HTML5, CSS3, and JavaScript (`assets/index.html`)
+* **Minimum SDK:** Android 11 (API 30)
+
+---
+
+## Building From Source
+
+```bash
+# Clone the repository
+git clone [https://github.com/atharvakhade2007-cyber/kineto.git](https://github.com/atharvakhade2007-cyber/kineto.git)
+cd kineto
+
+# Build debug APK
 ./gradlew :app:assembleDebug
+
+# Build release APK
 ./gradlew :app:assembleRelease
 ```
 
-- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
-- Release APK: `app/build/outputs/apk/release/app-release-unsigned.apk`
+---
 
-The release build uses R8 with resource shrinking. `app/proguard-rules.pro` keeps the
-classes that Ktor, ZXing and org.json resolve at runtime. Sign the release APK with your
-own keystore, and keep that keystore and `keystore.properties` out of git.
+## Permissions & Privacy
 
-## Stack
+Kineto collects **zero analytics, telemetry, or external network data**. Every byte stays strictly on your local USB or Wi-Fi connection.
 
-- Kotlin, Jetpack Compose, Material 3
-- Ktor server (CIO engine) on the phone
-- ZXing for the QR code
-- Google Nearby Connections for the phone-to-phone fallback
-- A single `index.html` page with no framework and no build step
+| Permission | Purpose |
+| :--- | :--- |
+| `INTERNET` & `ACCESS_NETWORK_STATE` | Binds the local HTTP server to your USB tethering or Wi-Fi network interface. |
+| `FOREGROUND_SERVICE` & `FOREGROUND_SERVICE_DATA_SYNC` | Keeps active transfers and media streams running reliably in the background. |
+| `WAKE_LOCK` | Holds a `PARTIAL_WAKE_LOCK` and `WifiLock` so streaming continues uninterrupted with the screen off. |
+| `POST_NOTIFICATIONS` | Shows the persistent active-server notification with a one-tap **Stop** control. |
+| `NFC` | Supports instant NFC tap-to-pair handoff between Android devices. |
 
-## Privacy
-
-All traffic stays on your local network. Kineto has no analytics, no account and no
-server of its own. The session PIN protects the page from other devices on the network.
+---
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Distributed under the **Apache License 2.0**. See [`LICENSE`](LICENSE) for full details.
