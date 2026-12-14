@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- One folder for the photo the system camera writes when it reads a pairing code. -->
-<paths>
-    <cache-path name="pair" path="pair/" />
-</paths>

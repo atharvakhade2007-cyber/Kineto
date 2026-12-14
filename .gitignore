@@ -1,0 +1,22 @@
+# Gradle & Android Build Outputs
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+
+# IDE & Editor Files
+.idea/
+*.iml
+.vscode/
+
+# Local AI / Indexing Caches
+.repowise/
+.claude/
+.mcp.json
+
+# Release Signing Keys (Never Commit)
+*.jks
+*.keystore
+keystore.properties
