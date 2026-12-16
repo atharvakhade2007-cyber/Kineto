@@ -1,6 +1,8 @@
 package com.example.kineto.transfer
 
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 
 /**
@@ -49,4 +51,45 @@ object AirDropStyle {
 
     /** Checkmark / badge pop. */
     val pop = spring<Float>(dampingRatio = 0.5f, stiffness = 620f)
+
+    // ------------------------------------------------------------ NFC portal warp
+
+    /** Total one-shot Portal Warp slingshot duration, then the portal canvas leaves. */
+    const val PORTAL_TOTAL_MS = 1200
+
+    /** Stage 1: the top portal slit opens. */
+    const val PORTAL_OPEN_MS = 250
+
+    /** Stage 2: files launch into (sender) or emerge from (receiver) the slit. */
+    const val PORTAL_FLIGHT_MS = 600
+
+    /** Stage 3: the portal flashes and snaps shut. */
+    const val PORTAL_COLLAPSE_MS = 350
+
+    /** Width of the glowing slit at full open. */
+    const val PORTAL_SLIT_MAX_DP = 220f
+
+    /** Delay before the second haptic, when files cross the portal. */
+    const val PORTAL_HAPTIC_CLICK_MS = 450L
+
+    /** The confirmation pill starts as the portal closes. */
+    const val PORTAL_PILL_START_MS = 1050L
+
+    /** The confirmation pill stays for exactly one second. */
+    const val PORTAL_PILL_HOLD_MS = 1000L
+
+    /** Upward slide + fade-out after the one-second hold. */
+    const val PORTAL_PILL_EXIT_MS = 200L
+
+    /** Stage 1 and Stage 3 curve: quick open, clean stop. */
+    val portalOpen = FastOutSlowInEasing
+
+    /** Stage 2 sender launch: accelerate up into the slit. */
+    val portalLaunch = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f)
+
+    /** Stage 2 receiver emergence: crisp spring settle into the screen centre. */
+    val portalEmerge = spring<Float>(
+        dampingRatio = 0.72f,
+        stiffness = Spring.StiffnessMediumLow
+    )
 }

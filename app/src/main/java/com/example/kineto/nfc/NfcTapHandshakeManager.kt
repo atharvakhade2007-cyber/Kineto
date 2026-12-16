@@ -57,8 +57,8 @@ object NfcTapHandshakeManager {
             }
         }
 
-        // Keep platform tap sounds on, and hold the tag a little longer so the
-        // HCE-to-reader role switch has time to settle.
+        // No platform tap sound: the NFC handshake uses only the silent Portal Warp
+        // haptics. Hold the tag a little longer so the HCE-to-reader role switch settles.
         val extras = Bundle().apply {
             putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 500)
         }
@@ -67,7 +67,8 @@ object NfcTapHandshakeManager {
                 activity,
                 callback,
                 NfcAdapter.FLAG_READER_NFC_A or
-                    NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK,
+                    NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
+                    NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
                 extras
             )
         }.onFailure { Log.w(TAG, "Could not start reader mode", it) }.isSuccess

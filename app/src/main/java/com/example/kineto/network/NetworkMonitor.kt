@@ -24,7 +24,7 @@ class NetworkMonitor(private val context: Context) {
     private companion object {
         const val TAG = "NetworkMonitor"
         val USB_INTERFACE_HINTS = listOf("rndis", "usb", "ncm")
-        val WIFI_INTERFACE_HINTS = listOf("wlan", "ap", "swlan", "p2p")
+        val WIFI_INTERFACE_HINTS = listOf("wlan", "ap", "swlan", "softap", "p2p")
         val ETHERNET_INTERFACE_HINTS = listOf("eth")
         val CELLULAR_INTERFACE_HINTS = listOf("rmnet", "ccmni", "pdp", "seth", "wwan")
         val VPN_INTERFACE_HINTS = listOf("tun", "tap", "ppp", "wg")
@@ -45,11 +45,14 @@ class NetworkMonitor(private val context: Context) {
             for (iface in NetworkInterface.getNetworkInterfaces()) {
                 if (!iface.isUp || iface.isLoopback) continue
                 val name = iface.name.lowercase()
-                val ipv4 = iface.inetAddresses.toList()
-                    .filterIsInstance<Inet4Address>()
-                    .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
-                    ?.hostAddress
-                    ?: continue
+                val addresses = iface.inetAddresses.toList().filterIsInstance<Inet4Address>()
+                // Prefer the private LAN ranges (192.168/16, 10/8, 172.16/12), the
+                // only ones a PC on the same Wi-Fi or hotspot can open.
+                val ipv4 = (addresses.firstOrNull {
+                    !it.isLoopbackAddress && !it.isLinkLocalAddress && it.isSiteLocalAddress
+                } ?: addresses.firstOrNull {
+                    !it.isLoopbackAddress && !it.isLinkLocalAddress
+                })?.hostAddress ?: continue
 
                 when {
                     USB_INTERFACE_HINTS.any { name.contains(it) } -> {

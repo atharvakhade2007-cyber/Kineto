@@ -3,6 +3,7 @@ package com.example.kineto.network
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.util.Log
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -28,8 +29,8 @@ object LanDiscovery {
     private const val TAG = "LanDiscovery"
     private const val SERVICE_TYPE = "_kineto._tcp."
 
-    /** Port of the embedded Ktor server, shared by the PC page and phone-to-phone. */
-    const val LAN_PORT = 8080
+    /** Active port of the embedded Ktor server, shared by PC and phone-to-phone. */
+    val LAN_PORT: Int get() = LanInbox.activePort
 
     /** Random ID for this app run. Each phone has its own ID, even with the same name. */
     val instanceId: String = UUID.randomUUID().toString()
@@ -56,13 +57,49 @@ object LanDiscovery {
         return result
     }
 
-    /** True when this peer record belongs to this phone. */
+    /**
+     * True when this peer record belongs to this phone.
+     *
+     * Only an exact instance-ID match or an exact local IPv4 match counts. Never filter
+     * by subnet, prefix or device model name, so every other Kineto phone stays visible.
+     */
     fun isSelfPeer(id: String?, host: String?): Boolean {
         if (id != null && id == instanceId) return true
         val address = host?.trim().orEmpty()
         if (address.isEmpty()) return false
-        if (address == "127.0.0.1" || address == "localhost") return true
         return getLocalIpAddresses().contains(address)
+    }
+
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    /** Android blocks mDNS multicast without this lock on many phones. */
+    private fun acquireMulticastLock(context: Context) {
+        if (multicastLock?.isHeld == true) return
+        try {
+            val wifi = context.applicationContext
+                .getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val lock = wifi.createMulticastLock("kineto_discovery").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            multicastLock = lock
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not acquire multicast lock", e)
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        val lock = multicastLock ?: return
+        multicastLock = null
+        try {
+            if (lock.isHeld) lock.release()
+        } catch (e: Exception) {
+            Log.d(TAG, "Could not release multicast lock", e)
+        }
+    }
+
+    private fun releaseLockIfIdle() {
+        if (advertiser == null && discoverer == null) releaseMulticastLock()
     }
 
     private var advertiser: NsdManager.RegistrationListener? = null
@@ -80,6 +117,7 @@ object LanDiscovery {
         val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
             ?: return
         stopAdvertising()
+        acquireMulticastLock(context)
         val info = NsdServiceInfo().apply {
             serviceName = "Kineto-" + deviceName.take(20).replace(Regex("[^A-Za-z0-9-]"), "-")
             serviceType = SERVICE_TYPE
@@ -109,7 +147,10 @@ object LanDiscovery {
     }
 
     fun stopAdvertising() {
-        val listener = advertiser ?: return
+        val listener = advertiser ?: run {
+            releaseLockIfIdle()
+            return
+        }
         advertiser = null
         try {
             advertiserNsd?.unregisterService(listener)
@@ -117,6 +158,7 @@ object LanDiscovery {
             Log.d(TAG, "Could not stop advertising", e)
         }
         advertiserNsd = null
+        releaseLockIfIdle()
     }
 
     fun discover(
@@ -127,6 +169,7 @@ object LanDiscovery {
         val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
             ?: return
         if (discoverer != null) return
+        acquireMulticastLock(context)
         discovererNsd = nsd
         onPeerRef = onPeer
         onLostRef = onLost
@@ -160,7 +203,10 @@ object LanDiscovery {
     }
 
     fun stopDiscovery(context: Context) {
-        val listener = discoverer ?: return
+        val listener = discoverer ?: run {
+            releaseLockIfIdle()
+            return
+        }
         discoverer = null
         resolving = false
         resolveQueue.clear()
@@ -172,6 +218,7 @@ object LanDiscovery {
             Log.d(TAG, "Could not stop discovery", e)
         }
         discovererNsd = null
+        releaseLockIfIdle()
     }
 
     /** NsdManager resolves one service at a time, so finds are taken from a queue. */

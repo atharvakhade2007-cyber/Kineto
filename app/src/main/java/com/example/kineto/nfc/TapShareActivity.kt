@@ -46,6 +46,7 @@ import com.example.kineto.nearby.NearbyTransferService
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.transfer.DirectionalTransferOverlay
+import com.example.kineto.transfer.PortalWarp
 import com.example.kineto.transfer.TransferSession
 import com.example.kineto.ui.theme.KinetoTheme
 import com.example.kineto.ui.theme.LocalGroupedColors
@@ -110,7 +111,9 @@ class TapShareActivity : ComponentActivity() {
                 }
 
                 Box(Modifier.fillMaxSize()) {
-                    DirectionalTransferOverlay()
+                    DirectionalTransferOverlay(
+                        onPortalFinished = { if (started) finish() }
+                    )
                     // READING draws nothing at all: a tag that is not a Kineto phone
                     // must never put a window on the sender's screen.
                     if (phase.value != TapPhase.SENDING && phase.value != TapPhase.READING) {
@@ -136,12 +139,16 @@ class TapShareActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // This window draws the tap animation itself, so the background overlay service
+        // must not draw a second copy.
+        NearbyTransferManager.setAppVisible(true)
         // Prefer Kineto's HCE service while this tap window is in front.
         NfcTapHandshakeManager.setPreferredService(this)
     }
 
     override fun onPause() {
         NfcTapHandshakeManager.clearPreferredService(this)
+        NearbyTransferManager.setAppVisible(false)
         super.onPause()
     }
 
@@ -203,6 +210,8 @@ class TapShareActivity : ComponentActivity() {
     private fun dispatch(uris: List<Uri>) {
         val offer = targetOffer ?: return
         val host = offer.host ?: return
+        // NFC tap handshake completed: mark the next session for the Portal Warp.
+        PortalWarp.markNfcTap(outgoing = true)
         NearbyTransferService.startIfPermitted(this)
         val accepted = NearbyTransferManager.startTapSendLan(
             context = this,
@@ -211,6 +220,7 @@ class TapShareActivity : ComponentActivity() {
             direction = AppPreferences.flowDirection.value
         )
         if (!accepted) {
+            PortalWarp.cancelPending()
             fail("Choose at least one file.")
             return
         }

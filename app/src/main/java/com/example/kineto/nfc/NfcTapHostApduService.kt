@@ -4,6 +4,7 @@ import android.nfc.cardemulation.HostApduService
 import android.os.Bundle
 import android.util.Log
 import com.example.kineto.nearby.NearbyTransferManager
+import com.example.kineto.transfer.PortalWarp
 
 /**
  * Receiving side of the NFC tap handshake.
@@ -35,6 +36,8 @@ class NfcTapHostApduService : HostApduService() {
                     .toString()
             }
             offer = json.toByteArray(Charsets.UTF_8)
+            // NFC tap received: the incoming LAN session gets the Portal Warp.
+            PortalWarp.markNfcTap(outgoing = false)
             return byteArrayOf(
                 (offer.size shr 8).toByte(),
                 offer.size.toByte(),

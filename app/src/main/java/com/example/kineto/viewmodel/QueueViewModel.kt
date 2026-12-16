@@ -237,6 +237,10 @@ class QueueViewModel : ViewModel() {
 
     fun setAutoStartServer(context: Context, enabled: Boolean) {
         AppPreferences.setAutoStartServer(context, enabled)
+        if (!enabled) return
+        // Turning the server switch on brings the server up right away.
+        if (AppPreferences.usbOnlyServer.value && !UsbLink.isConnected(context)) return
+        if (!TransferQueueRepository.serverRunning.value) startServer(context)
     }
 
     fun setKeepAfterDownload(context: Context, enabled: Boolean) {
@@ -250,6 +254,7 @@ class QueueViewModel : ViewModel() {
     fun startServer(context: Context) {
         val intent = Intent(context, KinetoServerService::class.java)
             .setAction(KinetoServerService.ACTION_START)
+            .putExtra(KinetoServerService.EXTRA_ALLOW_PC, true)
         ContextCompat.startForegroundService(context.applicationContext, intent)
     }
 

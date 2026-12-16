@@ -83,6 +83,15 @@ class OverlayHudService : Service() {
         super.onDestroy()
     }
 
+    /** Removes the overlay window at once and stops the service. */
+    private fun closeOverlay() {
+        hudView?.let { view ->
+            runCatching { windowManager?.removeView(view) }
+            hudView = null
+        }
+        stopSelf()
+    }
+
     private fun showHud() {
         val manager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         val view = ComposeView(this).apply {
@@ -92,7 +101,10 @@ class OverlayHudService : Service() {
             setContent {
                 val forceDark by AppPreferences.forceDark.collectAsState()
                 KinetoTheme(darkTheme = forceDark || isSystemInDarkTheme()) {
-                    DirectionalTransferOverlay(Modifier.fillMaxSize())
+                    DirectionalTransferOverlay(
+                        modifier = Modifier.fillMaxSize(),
+                        onPortalFinished = { closeOverlay() }
+                    )
                 }
             }
         }

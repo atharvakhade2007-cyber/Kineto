@@ -92,6 +92,7 @@ import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.nfc.NfcTapHandshakeManager
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.FolderZip
+import com.example.kineto.transfer.PortalWarp
 import com.example.kineto.transfer.TransferFlowDirection
 import com.example.kineto.ui.components.AddFileTile
 import com.example.kineto.ui.components.FilePreviewDialog
@@ -256,6 +257,10 @@ fun NearbyHome(
             qrCode = null
             return@LaunchedEffect
         }
+        // My QR needs the receiver server on 0.0.0.0 before the code is shown.
+        LanInbox.ensureServer(context.applicationContext)
+        // QR never plays the NFC Portal Warp: drop any stale tap marker first.
+        PortalWarp.cancelPending()
         while (true) {
             val json = runCatching {
                 NearbyTransferManager.prepareTapOffer(context.applicationContext)
@@ -416,6 +421,8 @@ fun NearbyHome(
             viewModel.showMessage("Connect both phones to Wi-Fi or Hotspot first")
             return
         }
+        // An NFC tap needs the receiver server on 0.0.0.0 before the beacon is read.
+        LanInbox.ensureServer(context.applicationContext)
         // Prefer Kineto's HCE service while the tap UI is in front, so wallet apps do
         // not take the tap first.
         NfcTapHandshakeManager.setPreferredService(activity)
@@ -426,6 +433,8 @@ fun NearbyHome(
                 NfcTapHandshakeManager.stopReader(activity)
                 NfcTapHandshakeManager.clearPreferredService(activity)
                 val host = offer.host
+                // NFC tap handshake completed: mark the next session for the Portal Warp.
+                PortalWarp.markNfcTap(outgoing = true)
                 if (!host.isNullOrBlank() && offer.port > 0) {
                     viewModel.sendToLan(
                         context,
@@ -441,7 +450,15 @@ fun NearbyHome(
                 // Not a Kineto phone. Keep the reader armed and show nothing.
             },
             onFailed = { text ->
-                viewModel.showMessage(text)
+                // Only a real tap attempt may show the hold-steady hint. Clear it
+                // shortly after, so it never sits on the idle Phone tab.
+                if (nfcListening) {
+                    viewModel.showMessage(text)
+                    scope.launch {
+                        delay(4000)
+                        if (viewModel.message.value == text) viewModel.clearMessage()
+                    }
+                }
             }
         )
         nfcListening = started
@@ -469,7 +486,9 @@ fun NearbyHome(
         pendingQrPeer = null
         if (uris.isNotEmpty()) {
             if (qrPeer != null) {
-                // A QR scan already connected to this phone: send at once, like NFC.
+                // A QR scan already connected to this phone: send at once, but never
+                // play the NFC-only Portal Warp.
+                PortalWarp.cancelPending()
                 viewModel.showMessage("Sending to ${qrPeer.name} over Wi-Fi…")
                 viewModel.sendToLan(context, qrPeer, uris, direction)
             } else {
@@ -555,6 +574,7 @@ fun NearbyHome(
             port = qrOffer.port
         )
         showPairSheet = false
+        PortalWarp.cancelPending()
         if (shareUris.isEmpty()) {
             // Same as an NFC tap with nothing queued: connect now, then pick files.
             pendingQrPeer = peer
@@ -788,12 +808,14 @@ fun NearbyHome(
                                 devices = devices,
                                 searching = searching,
                                 onPick = { device ->
+                                    PortalWarp.cancelPending()
                                     viewModel.sendTo(context, device, shareUris, direction)
                                     picked = emptyList()
                                     choosingDevice = false
                                 },
                                 peers = lanPeers,
                                 onPickPeer = { peer ->
+                                    PortalWarp.cancelPending()
                                     viewModel.sendToLan(context, peer, shareUris, direction)
                                     picked = emptyList()
                                     choosingDevice = false
@@ -860,6 +882,7 @@ fun NearbyHome(
                                         if (shareUris.isEmpty()) {
                                             viewModel.showMessage("Choose files first.")
                                         } else {
+                                            PortalWarp.cancelPending()
                                             viewModel.sendToLan(context, peer, shareUris, direction)
                                             picked = emptyList()
                                         }

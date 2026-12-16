@@ -108,6 +108,7 @@ class KinetoServerService : Service() {
 
         const val ACTION_START = "com.example.kineto.service.action.START"
         const val ACTION_STOP = "com.example.kineto.service.action.STOP"
+        const val EXTRA_ALLOW_PC = "com.example.kineto.service.extra.ALLOW_PC"
 
         private const val ASSET_INDEX_HTML = "index.html"
 
@@ -181,6 +182,10 @@ class KinetoServerService : Service() {
     @Volatile
     private var lastProgressNotify = 0L
 
+    /** Set when the user opened the PC tab or started the server by hand. */
+    @Volatile
+    private var pcAllowedManually = false
+
     private var sslContext: SSLContext? = null
     private var certificateFingerprint: String? = null
     private var keyStore: KeyStore? = null
@@ -201,6 +206,9 @@ class KinetoServerService : Service() {
                 START_NOT_STICKY
             }
             else -> {
+                if (intent?.getBooleanExtra(EXTRA_ALLOW_PC, false) == true) {
+                    pcAllowedManually = true
+                }
                 startServer()
                 START_STICKY
             }
@@ -216,10 +224,13 @@ class KinetoServerService : Service() {
         failedAttempts.clear()
 
         try {
-            val httpServer = embeddedServer(CIO, host = "0.0.0.0", port = PORT) {
+            // Bind every interface (0.0.0.0), never localhost, so a PC on the same
+            // Wi-Fi or hotspot can reach the page.
+            val httpServer = embeddedServer(CIO, host = LanInbox.LISTEN_HOST, port = PORT) {
                 configureRoutes()
             }
             httpServer.start(wait = false)
+            LanInbox.noteServerStarted(PORT)
             stopServerAction = { httpServer.stop(500, 1500) }
 
             // Both listeners stay up: the switch only chooses which link the PC
@@ -230,11 +241,12 @@ class KinetoServerService : Service() {
 
             acquireLocks()
             TransferQueueRepository.setServerRunning(true)
-            Log.d(TAG, "Server started on port $PORT")
+            Log.d(TAG, "Server started on ${LanInbox.LISTEN_HOST}:$PORT")
             observePin()
             observeNetwork()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start server", e)
+            LanInbox.noteServerStopped()
             TransferQueueRepository.setServerRunning(false)
             stopForeground(true)
             stopSelf()
@@ -442,6 +454,7 @@ class KinetoServerService : Service() {
         stopObservingNetwork()
         activeTransfer = null
         releaseLocks()
+        LanInbox.noteServerStopped()
         ClipboardHandoff.clear()
         TransferQueueRepository.setServerRunning(false)
         stopForeground(true)
@@ -1043,6 +1056,9 @@ class KinetoServerService : Service() {
      */
     private fun pcBrowserAllowed(): Boolean {
         AppPreferences.ensureLoaded(this)
+        // Opening the PC tab or pressing Start is an explicit LAN request, so it also
+        // serves the page when the old "Only when USB is connected" rule is on.
+        if (pcAllowedManually) return true
         if (!AppPreferences.usbOnlyServer.value) return true
         return UsbLink.isConnected(this)
     }
@@ -1671,6 +1687,7 @@ class KinetoServerService : Service() {
         stopObservingNetwork()
         activeTransfer = null
         releaseLocks()
+        LanInbox.noteServerStopped()
         serviceScope.cancel()
         TransferQueueRepository.setServerRunning(false)
         super.onDestroy()

@@ -1,13 +1,11 @@
 package com.example.kineto.nearby
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
+import com.example.kineto.network.LanInbox
 import com.example.kineto.network.LanPeer
 import com.example.kineto.network.NetworkMonitor
-import com.example.kineto.service.KinetoServerService
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.transfer.TransferFlowDirection
@@ -44,18 +42,14 @@ class NearbyViewModel : ViewModel() {
         NearbyTransferManager.setVisible(context, visible)
         if (visible) {
             NearbyTransferService.start(context)
-            // The phone's own server is what the other phone uploads into, so it must
-            // listen while receiving is on.
-            runCatching {
-                ContextCompat.startForegroundService(
-                    context.applicationContext,
-                    Intent(context.applicationContext, KinetoServerService::class.java)
-                        .setAction(KinetoServerService.ACTION_START)
-                )
-            }
+            // The phone's own server listens on 0.0.0.0 while receiving is on.
+            LanInbox.ensureServer(context)
             NearbyTransferManager.startLanAdvertising(context)
         } else {
             NearbyTransferManager.stopLanAdvertising()
+            // Discovery was started with visibility, so stop it too and let the
+            // multicast lock go. The PC server stays up.
+            NearbyTransferManager.stopLanDiscovery()
             if (NearbyTransferManager.transfers.value.none {
                     it.state == NearbyTransferManager.State.ACTIVE
                 }
@@ -68,15 +62,8 @@ class NearbyViewModel : ViewModel() {
     /** Wi-Fi-first visibility: receive over the local network, with no Bluetooth check. */
     fun setVisibleOnLan(context: Context) {
         NearbyTransferService.start(context)
-        // The phone's own server is what the other phone uploads into, so it must
-        // listen while receiving is on.
-        runCatching {
-            ContextCompat.startForegroundService(
-                context.applicationContext,
-                Intent(context.applicationContext, KinetoServerService::class.java)
-                    .setAction(KinetoServerService.ACTION_START)
-            )
-        }
+        // The phone's own server listens on 0.0.0.0 while receiving is on.
+        LanInbox.ensureServer(context)
         NearbyTransferManager.startLanVisibility(context)
     }
 

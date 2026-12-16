@@ -162,6 +162,17 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val pagerState = rememberPagerState(initialPage = MODE_PC) { 2 }
     val nearbyViewModel = remember { NearbyViewModel() }
 
+    // Opening the PC browser tab always brings the local server up and refreshes the
+    // LAN address, so the shown URL works right away.
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage == MODE_PC) {
+            viewModel.refreshConnection(context)
+            // Send START even when already running, so the service records that the
+            // PC page was requested and serves it over Wi-Fi or hotspot.
+            viewModel.startServer(context)
+        }
+    }
+
     val serverUrl = viewModel.serverUrl(status)
     val pairUrl = serverUrl?.let { "$it/?pin=$pin" }
 

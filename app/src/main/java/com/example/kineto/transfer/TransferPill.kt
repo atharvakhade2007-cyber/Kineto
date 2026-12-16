@@ -1,5 +1,11 @@
 package com.example.kineto.transfer
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,11 +22,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,14 +40,90 @@ import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.components.FileTypeMark
 import com.example.kineto.ui.components.TransferArrow
 import com.example.kineto.ui.theme.LocalTransferGlowColors
+import kotlinx.coroutines.delay
+
+private val PortalNavy = Color(0xFF0A1128)
+private val PortalCobalt = Color(0xFF2563EB)
+private val PortalCyan = Color(0xFF38BDF8)
 
 /**
- * The small chip that takes over once the sheet has left: glyph, name, percent and the
- * rail. It sits at the top of the screen and leaves the app usable. A tap opens the full
- * view again.
+ * The compact NFC portal confirmation pill.
+ *
+ * Midnight navy capsule with a cobalt-to-cyan border, a direction arrow and the peer name.
+ * It stays for exactly one second, then slides up and fades out. Long transfers keep
+ * running in the foreground notification after the pill has gone.
  */
 @Composable
 fun TransferPill(
+    sessionId: Long,
+    outgoing: Boolean,
+    peerName: String?,
+    modifier: Modifier = Modifier,
+    onDismissed: () -> Unit = {}
+) {
+    var visible by remember(sessionId) { mutableStateOf(true) }
+    val shape = RoundedCornerShape(50)
+    val peer = peerName?.trim()?.takeIf { it.isNotEmpty() } ?: "nearby phone"
+    val label = if (outgoing) "Sending to $peer" else "Receiving from $peer"
+
+    LaunchedEffect(sessionId) {
+        delay(AirDropStyle.PORTAL_PILL_HOLD_MS)
+        visible = false
+    }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            delay(AirDropStyle.PORTAL_PILL_EXIT_MS + 30L)
+            onDismissed()
+        }
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(140)) +
+            slideInVertically(tween(180)) { -it / 4 },
+        exit = fadeOut(tween(AirDropStyle.PORTAL_PILL_EXIT_MS.toInt())) +
+            slideOutVertically(tween(AirDropStyle.PORTAL_PILL_EXIT_MS.toInt())) { -it },
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(shape)
+                .background(PortalNavy)
+                .border(
+                    width = 1.5.dp,
+                    brush = Brush.horizontalGradient(listOf(PortalCobalt, PortalCyan)),
+                    shape = shape
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = if (outgoing) "\u2191" else "\u2193",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = PortalCyan
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFFF8FAFC),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 240.dp)
+            )
+        }
+    }
+}
+
+/**
+ * The progress chip used by non-NFC phone transfers: glyph, name, percent and the rail.
+ * It sits at the top of the screen and leaves the app usable. A tap opens the full view
+ * again.
+ */
+@Composable
+fun ProgressTransferPill(
     session: TransferSession,
     progress: Float,
     accent: Color,
