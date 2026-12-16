@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import com.example.kineto.network.LanPeer
+import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.service.KinetoServerService
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
@@ -24,6 +25,8 @@ class NearbyViewModel : ViewModel() {
     val transfers: StateFlow<List<NearbyTransferManager.Transfer>> = NearbyTransferManager.transfers
     val incoming: StateFlow<NearbyTransferManager.IncomingRequest?> = NearbyTransferManager.incoming
     val isAdvertising: StateFlow<Boolean> = NearbyTransferManager.isAdvertising
+    /** True while this phone receives over Wi-Fi or hotspot. */
+    val lanVisible: StateFlow<Boolean> = NearbyTransferManager.lanVisible
     val isDiscovering: StateFlow<Boolean> = NearbyTransferManager.isDiscovering
     val connectedDevice: StateFlow<String?> = NearbyTransferManager.connectedDevice
     val message: StateFlow<String?> = NearbyTransferManager.message
@@ -62,9 +65,32 @@ class NearbyViewModel : ViewModel() {
         }
     }
 
+    /** Wi-Fi-first visibility: receive over the local network, with no Bluetooth check. */
+    fun setVisibleOnLan(context: Context) {
+        NearbyTransferService.start(context)
+        // The phone's own server is what the other phone uploads into, so it must
+        // listen while receiving is on.
+        runCatching {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context.applicationContext, KinetoServerService::class.java)
+                    .setAction(KinetoServerService.ACTION_START)
+            )
+        }
+        NearbyTransferManager.startLanVisibility(context)
+    }
+
     fun startSearch(context: Context) {
-        NearbyTransferManager.startDiscovery(context)
-        NearbyTransferManager.startLanDiscovery(context)
+        val lan = runCatching {
+            NetworkMonitor(context.applicationContext).hasLanAddress()
+        }.getOrDefault(false)
+        if (lan) {
+            // Wi-Fi peers only: no Bluetooth involvement.
+            NearbyTransferManager.startLanDiscovery(context)
+        } else {
+            NearbyTransferManager.startDiscovery(context)
+            NearbyTransferManager.startLanDiscovery(context)
+        }
     }
 
     fun stopSearch() {

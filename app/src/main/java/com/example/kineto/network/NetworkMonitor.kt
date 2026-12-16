@@ -105,6 +105,28 @@ class NetworkMonitor(private val context: Context) {
         )
     }
 
+    /** True when Wi-Fi, hotspot or USB tethering gives this phone a LAN address. */
+    fun hasLanAddress(): Boolean {
+        val status = currentStatus()
+        if (status.ipAddress == null) return false
+        val name = status.interfaceName?.lowercase().orEmpty()
+        return status.isUsbTethering ||
+            WIFI_INTERFACE_HINTS.any { name.contains(it) } ||
+            ETHERNET_INTERFACE_HINTS.any { name.contains(it) }
+    }
+
+    /** True when the LAN address comes from a hotspot or USB tethering. */
+    fun isHotspot(): Boolean {
+        val status = currentStatus()
+        if (status.ipAddress == null) return false
+        val name = status.interfaceName?.lowercase().orEmpty()
+        return status.isUsbTethering ||
+            name.startsWith("ap") ||
+            name.contains("swlan") ||
+            name.contains("softap") ||
+            name == "wlan1"
+    }
+
     /** Opens the tethering / wireless settings screen, with fallbacks. */
     fun openTetheringSettings() {
         val candidates = listOf(

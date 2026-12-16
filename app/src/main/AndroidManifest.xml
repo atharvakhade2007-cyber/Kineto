@@ -30,6 +30,8 @@
         android:usesPermissionFlags="neverForLocation" />
     <!-- NFC tap-to-share. Optional: phones without NFC still install and use the list flow -->
     <uses-permission android:name="android.permission.NFC" />
+    <!-- In-app QR scanner -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- Optional: draw the transfer animation above other apps while receiving -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature

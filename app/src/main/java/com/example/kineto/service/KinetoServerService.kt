@@ -909,10 +909,12 @@ class KinetoServerService : Service() {
                 val id = UUID.randomUUID().toString()
                 LanInbox.clearStale()
                 AppPreferences.ensureLoaded(this@KinetoServerService)
-                // "Always accept" only skips the prompt for a phone this one already
-                // accepted. A new phone always asks first.
-                val accepted = AppPreferences.nearbyAutoAccept.value &&
-                    AppPreferences.isTrustedPeer(this@KinetoServerService, deviceName)
+                // A valid Kineto NFC tap arms a short trust window, so the receiving
+                // session is accepted without a prompt. Otherwise "Always accept" only
+                // skips the prompt for a phone this one already accepted.
+                val accepted = NearbyTransferManager.isTapTrustOpen() ||
+                    (AppPreferences.nearbyAutoAccept.value &&
+                        AppPreferences.isTrustedPeer(this@KinetoServerService, deviceName))
                 if (accepted) {
                     LanInbox.decide(id, true)
                     NearbyTransferManager.beginLanReceive(deviceName, count, total)

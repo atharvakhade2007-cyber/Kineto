@@ -1,6 +1,7 @@
 package com.example.kineto.nearby
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -9,13 +10,16 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.kineto.discovery.VisibilityTileService
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.network.LanDiscovery
 import com.example.kineto.network.LanPeer
 import com.example.kineto.network.LanSender
+import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
+import com.example.kineto.service.KinetoServerService
 import com.example.kineto.transfer.OverlayHudService
 import com.example.kineto.transfer.TransferFlowDirection
 import com.example.kineto.transfer.TransferSession
@@ -191,6 +195,17 @@ object NearbyTransferManager {
     private val _isAdvertising = MutableStateFlow(false)
     val isAdvertising: StateFlow<Boolean> = _isAdvertising.asStateFlow()
 
+    /** True while this phone receives over Wi-Fi or hotspot (no Bluetooth needed). */
+    private val _lanAdvertising = MutableStateFlow(false)
+    val lanVisible: StateFlow<Boolean> = _lanAdvertising.asStateFlow()
+
+    /** True while Google Nearby (Bluetooth / BLE) is advertising. */
+    private val _nearbyAdvertising = MutableStateFlow(false)
+
+    private fun refreshAdvertising() {
+        _isAdvertising.value = _nearbyAdvertising.value || _lanAdvertising.value
+    }
+
     private val _connectedDevice = MutableStateFlow<String?>(null)
     val connectedDevice: StateFlow<String?> = _connectedDevice.asStateFlow()
 
@@ -235,6 +250,10 @@ object NearbyTransferManager {
     @Volatile
     private var pendingTapTarget: String? = null
 
+    /** True when a tap started Wi-Fi receiving that was off before the tap. */
+    @Volatile
+    private var lanStartedForTap = false
+
     /**
      * Turns visibility off after a few idle minutes so the phone does not stay
      * discoverable (and its name exposed) indefinitely. Rescheduled while busy.
@@ -256,6 +275,7 @@ object NearbyTransferManager {
             return
         }
         stopAdvertising()
+        stopLanAdvertising()
         _message.value = "Receiving turned off after 5 minutes. Tap Visible when you are ready."
     }
 
@@ -316,18 +336,24 @@ object NearbyTransferManager {
     // ---------------------------------------------------------------- discovery
 
     fun setVisible(context: Context, visible: Boolean) {
-        if (visible) startAdvertising(context) else stopAdvertising()
+        if (visible) {
+            startAdvertising(context)
+        } else {
+            stopAdvertising()
+            stopLanAdvertising()
+        }
     }
 
     fun startAdvertising(context: Context) {
         val client = client(context) ?: return
-        if (_isAdvertising.value) return
+        if (_nearbyAdvertising.value) return
         val options = AdvertisingOptions.Builder()
             .setStrategy(Strategy.P2P_POINT_TO_POINT)
             .build()
         client.startAdvertising(deviceName(), SERVICE_ID, lifecycleCallback, options)
             .addOnSuccessListener {
-                _isAdvertising.value = true
+                _nearbyAdvertising.value = true
+                refreshAdvertising()
                 _message.value = "This phone is visible to nearby Kineto devices."
                 VisibilityTileService.requestRefresh(appContext)
                 scheduleVisibilityAutoOff()
@@ -336,23 +362,25 @@ object NearbyTransferManager {
                 // A registration that is still live makes the next start fail with 8001.
                 // That phone is already visible, so this is success, not an error.
                 if (statusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING) {
-                    _isAdvertising.value = true
+                    _nearbyAdvertising.value = true
+                    refreshAdvertising()
                     _message.value = "This phone is visible to nearby Kineto devices."
                     VisibilityTileService.requestRefresh(appContext)
                     scheduleVisibilityAutoOff()
                     return@addOnFailureListener
                 }
                 Log.w(TAG, "Could not advertise", error)
-                _isAdvertising.value = false
+                _nearbyAdvertising.value = false
+                refreshAdvertising()
                 _message.value = "Could not become visible: ${describe(error)}"
             }
     }
 
     fun stopAdvertising() {
-        val client = clientRef ?: return
         mainHandler.removeCallbacks(visibilityAutoOff)
-        runCatching { client.stopAdvertising() }
-        _isAdvertising.value = false
+        clientRef?.let { runCatching { it.stopAdvertising() } }
+        _nearbyAdvertising.value = false
+        refreshAdvertising()
         VisibilityTileService.requestRefresh(appContext)
     }
 
@@ -366,7 +394,8 @@ object NearbyTransferManager {
 
     /** Re-advertises under the new name after the user renames this phone. */
     fun onLocalNameChanged(context: Context) {
-        if (_isAdvertising.value) restartAdvertising(context)
+        if (_nearbyAdvertising.value) restartAdvertising(context)
+        if (_lanAdvertising.value) startLanAdvertising(context)
     }
 
     fun startDiscovery(context: Context) {
@@ -412,18 +441,39 @@ object NearbyTransferManager {
 
     /** Makes this phone visible on Wi-Fi with mDNS, so no Bluetooth is needed. */
     fun startLanAdvertising(context: Context) {
+        appContext = context.applicationContext
+        _lanAdvertising.value = true
+        refreshAdvertising()
         LanDiscovery.advertise(context, localBaseName(), LanDiscovery.LAN_PORT)
+        VisibilityTileService.requestRefresh(appContext)
     }
 
     fun stopLanAdvertising() {
+        _lanAdvertising.value = false
+        refreshAdvertising()
         LanDiscovery.stopAdvertising()
+        VisibilityTileService.requestRefresh(appContext)
+    }
+
+    /**
+     * Wi-Fi-first visibility: receive over the local network with mDNS and the embedded
+     * server. No Bluetooth check and no Nearby BLE advertising.
+     */
+    fun startLanVisibility(context: Context) {
+        appContext = context.applicationContext
+        startLanAdvertising(context)
+        startLanDiscovery(context)
+        _message.value = "Visible on Wi-Fi."
+        scheduleVisibilityAutoOff()
     }
 
     fun startLanDiscovery(context: Context) {
         LanDiscovery.discover(
             context,
             onPeer = { peer ->
-                _lanPeers.value = _lanPeers.value.filterNot { it.id == peer.id } + peer
+                if (!LanDiscovery.isSelfPeer(peer.id, peer.host)) {
+                    _lanPeers.value = _lanPeers.value.filterNot { it.id == peer.id } + peer
+                }
             },
             onLost = { id ->
                 _lanPeers.value = _lanPeers.value.filterNot { it.id == id }
@@ -653,7 +703,9 @@ object NearbyTransferManager {
         connections.clear()
         pendingConnectEndpoint = null
         _connectedDevice.value = null
-        _isAdvertising.value = false
+        _nearbyAdvertising.value = false
+        _lanAdvertising.value = false
+        refreshAdvertising()
         _isDiscovering.value = false
         if (_session.value?.phase == TransferSession.Phase.HANDSHAKING) {
             failSession("The connection was closed.")
@@ -1456,24 +1508,54 @@ object NearbyTransferManager {
      */
     @Synchronized
     fun prepareTapOffer(context: Context): String {
+        val app = context.applicationContext
+        appContext = app
         val suffix = (1000 + (Math.random() * 9000).toInt()).toString()
         val name = "${localBaseName()} $suffix"
         tapAdvertisedName = name
         tapWindowUntil = System.currentTimeMillis() + TAP_TRUST_WINDOW_MS
         // This runs inside an NFC callback, where Android 12+ refuses a fresh foreground
         // service; start quietly and rely on the tile/app for a long-lived service.
-        NearbyTransferService.startIfPermitted(context)
-        restartAdvertising(context)
+        NearbyTransferService.startIfPermitted(app)
+
+        // Arm the Wi-Fi receiver right now when a local address exists, even if
+        // visibility was off before the tap. Otherwise fall back to Nearby advertising.
+        val monitor = NetworkMonitor(app)
+        val host = runCatching { monitor.currentStatus() }.getOrNull()?.ipAddress
+            ?.takeIf { monitor.hasLanAddress() }
+        if (host != null) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    app,
+                    Intent(app, KinetoServerService::class.java)
+                        .setAction(KinetoServerService.ACTION_START)
+                )
+            }
+            if (!_lanAdvertising.value) lanStartedForTap = true
+            startLanVisibility(app)
+        } else {
+            restartAdvertising(app)
+        }
         _message.value = "Tap received — ready to receive a Kineto transfer."
-        VisibilityTileService.requestRefresh(context)
+        VisibilityTileService.requestRefresh(app)
         mainHandler.postDelayed({
             if (tapAdvertisedName == name && System.currentTimeMillis() >= tapWindowUntil) {
                 tapAdvertisedName = null
-                if (_isAdvertising.value) restartAdvertising(context.applicationContext)
+                if (_nearbyAdvertising.value) restartAdvertising(app)
+                if (lanStartedForTap) {
+                    lanStartedForTap = false
+                    stopLanAdvertising()
+                }
                 VisibilityTileService.requestRefresh(appContext)
             }
         }, TAP_TRUST_WINDOW_MS + 1_000L)
-        return JSONObject().put("d", name).toString()
+        val payload = JSONObject().put("d", name)
+        if (host != null) {
+            payload.put("ip", host)
+            payload.put("port", LanDiscovery.LAN_PORT)
+            payload.put("pin", TransferQueueRepository.sessionPin.value)
+        }
+        return payload.toString()
     }
 
     /**
@@ -1544,6 +1626,21 @@ object NearbyTransferManager {
         )
         _message.value = "Phone tapped — connecting…"
         startDiscovery(context)
+        return true
+    }
+
+    /** Sending side of a tap over Wi-Fi: the beacon already carried the receiver's address. */
+    fun startTapSendLan(
+        context: Context,
+        peer: LanPeer,
+        uris: List<Uri>,
+        direction: TransferFlowDirection
+    ): Boolean {
+        if (uris.isEmpty()) {
+            _message.value = "Nothing to send."
+            return false
+        }
+        sendOverLan(context, peer, uris, direction)
         return true
     }
 

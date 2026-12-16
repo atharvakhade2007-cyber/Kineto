@@ -26,7 +26,13 @@ class NfcTapHostApduService : HostApduService() {
                 NearbyTransferManager.prepareTapOffer(applicationContext)
             }.getOrElse {
                 Log.w("NfcTap", "Could not prepare tap offer", it)
-                "{}"
+                org.json.JSONObject()
+                    .put("d", NearbyTransferManager.localDeviceName())
+                    .toString()
+            }.ifBlank {
+                org.json.JSONObject()
+                    .put("d", NearbyTransferManager.localDeviceName())
+                    .toString()
             }
             offer = json.toByteArray(Charsets.UTF_8)
             return byteArrayOf(

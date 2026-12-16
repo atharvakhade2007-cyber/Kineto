@@ -72,6 +72,12 @@ dependencies {
     // QR code generation for the pairing link
     implementation("com.google.zxing:core:3.5.2")
 
+    // In-app QR scanner: CameraX preview + ML Kit barcode reading
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("androidx.camera:camera-view:1.4.1")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+
     // Phone-to-phone transfers over Google's Nearby Connections API
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
 

@@ -40,6 +40,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyTransferManager
+import com.example.kineto.network.LanPeer
+import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.nearby.NearbyTransferService
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
@@ -68,7 +70,7 @@ class TapShareActivity : ComponentActivity() {
     private val reader = Executors.newSingleThreadExecutor()
     private val phase = mutableStateOf(TapPhase.READING)
     private val failure = mutableStateOf<String?>(null)
-    private var targetName: String? = null
+    private var targetOffer: TapOffer? = null
     private var started = false
 
     private val filePicker = registerForActivityResult(
@@ -132,6 +134,17 @@ class TapShareActivity : ComponentActivity() {
         if (!started) readTap(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Prefer Kineto's HCE service while this tap window is in front.
+        NfcTapHandshakeManager.setPreferredService(this)
+    }
+
+    override fun onPause() {
+        NfcTapHandshakeManager.clearPreferredService(this)
+        super.onPause()
+    }
+
     override fun onDestroy() {
         reader.shutdownNow()
         super.onDestroy()
@@ -151,37 +164,49 @@ class TapShareActivity : ComponentActivity() {
         }
 
         reader.execute {
-            val name = TapBeaconReader.readOffer(tag)
+            val result = TapBeaconReader.read(tag)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (name.isNullOrBlank()) {
-                    // The tag is not a Kineto phone, or that phone is not receiving.
-                    // Show nothing: no panel, no message, no sound.
-                    finish()
-                    return@runOnUiThread
-                }
-                targetName = name
-                // A tap sends only files that still need to go out. SENT and RECEIVED
-                // entries stay in the queue for the PC list but must not be re-sent
-                // without the user choosing them.
-                val queued = TransferQueueRepository.queue.value
-                    .filter { it.status == QueuedItem.STATUS_QUEUED }
-                    .map { it.contentUri }
-                if (queued.isEmpty()) {
-                    phase.value = TapPhase.CHOOSE
-                } else {
-                    dispatch(queued)
+                when (result) {
+                    TapReadResult.NotKineto -> {
+                        // The tag is not a Kineto phone. Show nothing.
+                        finish()
+                    }
+                    is TapReadResult.Failed -> fail(result.message)
+                    is TapReadResult.Ok -> {
+                        val offer = result.offer
+                        if (!NetworkMonitor(applicationContext).hasLanAddress() ||
+                            offer.host.isNullOrBlank() ||
+                            offer.port <= 0
+                        ) {
+                            fail("Connect both phones to Wi-Fi or Hotspot first")
+                            return@runOnUiThread
+                        }
+                        targetOffer = offer
+                        // A tap sends only files that still need to go out. SENT and RECEIVED
+                        // entries stay in the queue for the PC list but must not be re-sent
+                        // without the user choosing them.
+                        val queued = TransferQueueRepository.queue.value
+                            .filter { it.status == QueuedItem.STATUS_QUEUED }
+                            .map { it.contentUri }
+                        if (queued.isEmpty()) {
+                            phase.value = TapPhase.CHOOSE
+                        } else {
+                            dispatch(queued)
+                        }
+                    }
                 }
             }
         }
     }
 
     private fun dispatch(uris: List<Uri>) {
-        val name = targetName ?: return
+        val offer = targetOffer ?: return
+        val host = offer.host ?: return
         NearbyTransferService.startIfPermitted(this)
-        val accepted = NearbyTransferManager.startTapSend(
+        val accepted = NearbyTransferManager.startTapSendLan(
             context = this,
-            advertisedName = name,
+            peer = LanPeer(id = host, name = offer.name, host = host, port = offer.port),
             uris = uris,
             direction = AppPreferences.flowDirection.value
         )

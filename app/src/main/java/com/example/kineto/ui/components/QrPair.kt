@@ -1,56 +1,300 @@
 package com.example.kineto.ui.components
 
-import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.camera.core.CameraControl
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.example.kineto.network.LanDiscovery
 import com.example.kineto.network.LanPeer
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.HybridBinarizer
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.common.InputImage
+import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** What a Kineto pairing code carries: the same handshake fields as an NFC tap. */
+data class QrOffer(
+    val name: String,
+    val host: String,
+    val port: Int,
+    val pin: String = "",
+    val instanceId: String = ""
+)
 
 /**
- * Phone-to-phone pairing without Bluetooth discovery: the receiving phone shows a code,
- * the sender takes one photo of it, and the normal Wi-Fi send starts.
+ * Phone-to-phone pairing with a QR code.
  *
- * A photo through the system camera app keeps this free of a camera library. It is not a
- * live scanner, so the phone and the code must both stand still for a moment.
+ * The code carries the same handshake fields as an NFC tap: address, port, PIN, name and
+ * the app instance ID. The scanner reads the full camera frame with ML Kit, so any
+ * Kineto code in view connects at once.
  */
 object QrPair {
 
     /** What the receiving phone puts in its code. */
-    fun encode(peer: LanPeer): String =
-        "kineto://pair?name=" + Uri.encode(peer.name) +
-            "&host=" + Uri.encode(peer.host) +
-            "&port=" + peer.port
+    fun encode(
+        peer: LanPeer,
+        pin: String = "",
+        instanceId: String = LanDiscovery.instanceId
+    ): String =
+        "kineto://pair?ip=" + Uri.encode(peer.host) +
+            "&port=" + peer.port +
+            "&pin=" + Uri.encode(pin) +
+            "&name=" + Uri.encode(peer.name) +
+            "&id=" + Uri.encode(instanceId)
 
-    /** Reads a pairing code from a photo, or null when the photo has no valid code. */
-    fun decode(context: Context, photo: Uri): LanPeer? = runCatching {
-        val bitmap = context.contentResolver.openInputStream(photo)?.use { input ->
-            BitmapFactory.decodeStream(input)
-        } ?: return@runCatching null
-        val width = bitmap.width
-        val height = bitmap.height
-        if (width <= 0 || height <= 0) return@runCatching null
-        val pixels = IntArray(width * height)
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        val source = RGBLuminanceSource(width, height, pixels)
-        val hints = mapOf(DecodeHintType.TRY_HARDER to true)
-        val text = MultiFormatReader()
-            .decode(BinaryBitmap(HybridBinarizer(source)), hints)
-            .text
-        parse(text)
+    /**
+     * Reads a Kineto pairing code. Accepts kineto://pair links, plain
+     * http://<ip>:<port>?pin=... links, and the JSON beacon used by NFC taps.
+     */
+    fun parse(text: String): QrOffer? {
+        val raw = text.trim()
+        if (raw.isEmpty()) return null
+        if (raw.startsWith("{")) return parseJson(raw)
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        return when {
+            scheme == "kineto" && uri.host.equals("pair", ignoreCase = true) -> {
+                val host = (uri.getQueryParameter("ip")
+                    ?: uri.getQueryParameter("host"))
+                    ?.trim()?.takeIf { it.isNotBlank() } ?: return null
+                val port = uri.getQueryParameter("port")?.toIntOrNull()
+                    ?.takeIf { it in 1..65535 } ?: LanDiscovery.LAN_PORT
+                val name = (uri.getQueryParameter("name")
+                    ?: uri.getQueryParameter("d"))
+                    ?.trim()?.takeIf { it.isNotBlank() } ?: "Kineto phone"
+                QrOffer(
+                    name = name,
+                    host = host,
+                    port = port,
+                    pin = uri.getQueryParameter("pin").orEmpty(),
+                    instanceId = (uri.getQueryParameter("id")
+                        ?: uri.getQueryParameter("instanceId")).orEmpty()
+                )
+            }
+
+            scheme == "http" || scheme == "https" -> {
+                val host = uri.host?.trim()?.takeIf { it.isNotBlank() } ?: return null
+                val port = uri.port.takeIf { it in 1..65535 } ?: LanDiscovery.LAN_PORT
+                val name = uri.getQueryParameter("name")?.trim()
+                    ?.takeIf { it.isNotBlank() } ?: "Kineto phone"
+                QrOffer(
+                    name = name,
+                    host = host,
+                    port = port,
+                    pin = uri.getQueryParameter("pin").orEmpty(),
+                    instanceId = uri.getQueryParameter("id").orEmpty()
+                )
+            }
+
+            else -> null
+        }
+    }
+
+    private fun parseJson(raw: String): QrOffer? = runCatching {
+        val obj = JSONObject(raw)
+        val host = (obj.optString("ip").ifBlank { obj.optString("host") })
+            .trim().takeIf { it.isNotBlank() } ?: return null
+        val port = obj.optInt("port", LanDiscovery.LAN_PORT)
+            .takeIf { it in 1..65535 } ?: LanDiscovery.LAN_PORT
+        val name = (obj.optString("d").ifBlank { obj.optString("name") })
+            .trim().takeIf { it.isNotBlank() } ?: "Kineto phone"
+        QrOffer(
+            name = name,
+            host = host,
+            port = port,
+            pin = obj.optString("pin"),
+            instanceId = obj.optString("id").ifBlank { obj.optString("instanceId") }
+        )
     }.getOrNull()
+}
 
-    fun parse(text: String): LanPeer? {
-        val uri = runCatching { Uri.parse(text.trim()) }.getOrNull() ?: return null
-        if (!uri.scheme.equals("kineto", ignoreCase = true)) return null
-        if (!uri.host.equals("pair", ignoreCase = true)) return null
-        val host = uri.getQueryParameter("host")?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        val port = uri.getQueryParameter("port")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 8080
-        val name = uri.getQueryParameter("name")?.trim()?.takeIf { it.isNotBlank() }
-            ?: "Kineto phone"
-        return LanPeer(id = host, name = name, host = host, port = port)
+/**
+ * Full-frame camera scanner. The whole uncropped frame goes to ML Kit, so a code near
+ * the edge still locks on. The dark overlay and blue brackets are only a visual guide.
+ */
+@Composable
+fun QrScannerView(
+    modifier: Modifier = Modifier,
+    onCode: (String) -> Unit,
+    onError: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val fired = remember { AtomicBoolean(false) }
+    val scanner = remember {
+        val options = BarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        BarcodeScanning.getClient(options)
+    }
+    val previewView = remember {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+    var torchOn by remember { mutableStateOf(false) }
+    var hasTorch by remember { mutableStateOf(false) }
+    var cameraControl by remember { mutableStateOf<CameraControl?>(null) }
+
+    DisposableEffect(Unit) {
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        providerFuture.addListener({
+            try {
+                val provider = providerFuture.get()
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                    val mediaImage = imageProxy.image
+                    if (mediaImage == null) {
+                        imageProxy.close()
+                        return@setAnalyzer
+                    }
+                    val input = InputImage.fromMediaImage(
+                        mediaImage,
+                        imageProxy.imageInfo.rotationDegrees
+                    )
+                    scanner.process(input)
+                        .addOnSuccessListener { barcodes ->
+                            if (fired.get()) return@addOnSuccessListener
+                            val raw = barcodes.firstNotNullOfOrNull { it.rawValue }
+                                ?: return@addOnSuccessListener
+                            // Only a valid Kineto code fires, so a random QR never stops
+                            // the scanner with a false error.
+                            if (QrPair.parse(raw) != null && fired.compareAndSet(false, true)) {
+                                mainExecutor.execute { onCode(raw) }
+                            }
+                        }
+                        .addOnCompleteListener { imageProxy.close() }
+                }
+                provider.unbindAll()
+                val camera = provider.bindToLifecycle(
+                    lifecycleOwner,
+                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    preview,
+                    analysis
+                )
+                hasTorch = camera.cameraInfo.hasFlashUnit()
+                cameraControl = camera.cameraControl
+            } catch (e: Exception) {
+                mainExecutor.execute { onError("Could not open the camera.") }
+            }
+        }, mainExecutor)
+        onDispose {
+            runCatching {
+                if (providerFuture.isDone) providerFuture.get().unbindAll()
+            }
+            analysisExecutor.shutdown()
+            scanner.close()
+        }
+    }
+
+    Box(modifier = modifier) {
+        AndroidView(
+            factory = { previewView },
+            modifier = Modifier.fillMaxSize()
+        )
+        // Dark scrim with a clear center window, plus blue corner brackets.
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val window = minOf(size.width, size.height) * 0.68f
+            val left = (size.width - window) / 2f
+            val top = (size.height - window) / 2f
+            val path = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(0f, 0f, size.width, size.height))
+                addRoundRect(
+                    RoundRect(
+                        left = left,
+                        top = top,
+                        right = left + window,
+                        bottom = top + window,
+                        cornerRadius = CornerRadius(24.dp.toPx())
+                    )
+                )
+            }
+            drawPath(path, Color(0xFF0A1128).copy(alpha = 0.55f))
+
+            val bracket = 30.dp.toPx()
+            val stroke = 4.dp.toPx()
+            val color = Color(0xFF38BDF8)
+            val right = left + window
+            val bottom = top + window
+            fun line(start: Offset, end: Offset) {
+                drawLine(color, start, end, strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+            // Top-left
+            line(Offset(left, top + bracket), Offset(left, top))
+            line(Offset(left, top), Offset(left + bracket, top))
+            // Top-right
+            line(Offset(right - bracket, top), Offset(right, top))
+            line(Offset(right, top), Offset(right, top + bracket))
+            // Bottom-left
+            line(Offset(left, bottom - bracket), Offset(left, bottom))
+            line(Offset(left, bottom), Offset(left + bracket, bottom))
+            // Bottom-right
+            line(Offset(right - bracket, bottom), Offset(right, bottom))
+            line(Offset(right, bottom), Offset(right, bottom - bracket))
+        }
+        TextButton(
+            onClick = {
+                val control = cameraControl ?: return@TextButton
+                torchOn = !torchOn
+                control.enableTorch(torchOn)
+            },
+            enabled = hasTorch,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 40.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xCC0A1128))
+        ) {
+            Text(
+                text = if (torchOn) "Torch off" else "Torch on",
+                color = Color.White
+            )
+        }
     }
 }

@@ -5,7 +5,9 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
 import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.ArrayDeque
+import java.util.UUID
 
 /** One Kineto phone found on the local network. */
 data class LanPeer(
@@ -29,6 +31,40 @@ object LanDiscovery {
     /** Port of the embedded Ktor server, shared by the PC page and phone-to-phone. */
     const val LAN_PORT = 8080
 
+    /** Random ID for this app run. Each phone has its own ID, even with the same name. */
+    val instanceId: String = UUID.randomUUID().toString()
+
+    /**
+     * IPv4 addresses of every local interface (Wi-Fi, hotspot, USB).
+     * Used to drop our own discovery records before they show as peers.
+     */
+    fun getLocalIpAddresses(): Set<String> {
+        val result = HashSet<String>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return result
+            for (iface in interfaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                for (address in iface.inetAddresses) {
+                    if (address is Inet4Address && !address.isLoopbackAddress) {
+                        address.hostAddress?.let { result.add(it) }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Could not read local addresses", e)
+        }
+        return result
+    }
+
+    /** True when this peer record belongs to this phone. */
+    fun isSelfPeer(id: String?, host: String?): Boolean {
+        if (id != null && id == instanceId) return true
+        val address = host?.trim().orEmpty()
+        if (address.isEmpty()) return false
+        if (address == "127.0.0.1" || address == "localhost") return true
+        return getLocalIpAddresses().contains(address)
+    }
+
     private var advertiser: NsdManager.RegistrationListener? = null
     private var advertiserNsd: NsdManager? = null
 
@@ -49,6 +85,7 @@ object LanDiscovery {
             serviceType = SERVICE_TYPE
             setPort(port)
             runCatching { setAttribute("name", deviceName) }
+            runCatching { setAttribute("id", instanceId) }
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
@@ -155,11 +192,22 @@ object LanDiscovery {
                     val advertised = runCatching {
                         info.attributes?.get("name")?.toString(Charsets.UTF_8)
                     }.getOrNull()?.takeIf { it.isNotBlank() }
+                    val remoteInstanceId = runCatching {
+                        info.attributes?.get("id")?.toString(Charsets.UTF_8)
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    val host = address.hostAddress.orEmpty()
+                    // Drop our own record: same instance ID or one of our own IP addresses.
+                    if (isSelfPeer(remoteInstanceId, host)) {
+                        Log.d(TAG, "Skipped self record ${info.serviceName}")
+                        resolving = false
+                        pump()
+                        return
+                    }
                     val peer = LanPeer(
-                        id = info.serviceName,
+                        id = remoteInstanceId ?: info.serviceName,
                         name = advertised
                             ?: info.serviceName.removePrefix("Kineto-").ifBlank { "Kineto phone" },
-                        host = address.hostAddress.orEmpty(),
+                        host = host,
                         port = info.port
                     )
                     if (peer.host.isNotBlank()) onPeerRef?.invoke(peer)

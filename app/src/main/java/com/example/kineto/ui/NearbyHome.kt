@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -69,13 +70,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import com.example.kineto.discovery.VisibilityTileService
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyFileStore
@@ -97,6 +101,7 @@ import com.example.kineto.ui.components.GlyphTile
 import com.example.kineto.ui.components.GroupedCard
 import com.example.kineto.ui.components.GroupedSurface
 import com.example.kineto.ui.components.QrPair
+import com.example.kineto.ui.components.QrScannerView
 import com.example.kineto.ui.components.TransferArrow
 import com.example.kineto.ui.theme.AppMotion
 import com.example.kineto.ui.theme.LocalGroupedColors
@@ -106,6 +111,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 internal fun wifiOn(context: Context): Boolean {
     val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -137,6 +143,14 @@ internal fun missingNearbyPermissions(context: Context): List<String> =
         ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
     }
 
+/** Wi-Fi discovery needs only the nearby Wi-Fi permission, never Bluetooth. */
+internal fun missingLanPermissions(context: Context): List<String> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return emptyList()
+    return listOf(Manifest.permission.NEARBY_WIFI_DEVICES).filter {
+        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+    }
+}
+
 /**
  * One surface for phone-to-phone sharing, in the AirDrop shape: who you are, where the
  * other phone is, what you are sending, and who is nearby. The old Send/Receive tabs are
@@ -158,6 +172,7 @@ fun NearbyHome(
     val lanPeers by viewModel.lanPeers.collectAsState()
     val transfers by viewModel.transfers.collectAsState()
     val visible by viewModel.isAdvertising.collectAsState()
+    val lanVisible by viewModel.lanVisible.collectAsState()
     val connected by viewModel.connectedDevice.collectAsState()
     val searching by viewModel.isDiscovering.collectAsState()
     val message by viewModel.message.collectAsState()
@@ -169,6 +184,18 @@ fun NearbyHome(
     val skipIdentical by viewModel.skipIdenticalFiles.collectAsState()
     val recentPeers by viewModel.recentPeers.collectAsState()
     val offer by LanInbox.offer.collectAsState()
+
+    // Hotspot vs Wi-Fi only changes the status label, so a slow poll is enough.
+    var hotspotActive by remember { mutableStateOf(false) }
+    LaunchedEffect(visible, lanVisible) {
+        while (visible && lanVisible) {
+            hotspotActive = runCatching {
+                NetworkMonitor(context.applicationContext).isHotspot()
+            }.getOrDefault(false)
+            delay(2000)
+        }
+        if (!visible || !lanVisible) hotspotActive = false
+    }
 
     val scope = rememberCoroutineScope()
     // Files picked for this send only. Saved so a rotation does not lose the list.
@@ -186,13 +213,10 @@ fun NearbyHome(
     // One button opens the picker. The menu picks between files and a whole folder,
     // so there is no second row of buttons.
     var pickMenu by remember { mutableStateOf(false) }
-    var captureUri by remember { mutableStateOf<Uri?>(null) }
-    // The address this phone answers on, shown inside its own pairing code.
-    val pairHost = remember(context) {
-        runCatching {
-            NetworkMonitor(context.applicationContext).currentStatus().ipAddress
-        }.getOrNull()
-    }
+    // In-app QR scanner and the peer it connected to when no files were ready yet.
+    var showScanner by remember { mutableStateOf(false) }
+    var pendingQrPeer by remember { mutableStateOf<LanPeer?>(null) }
+    var qrCode by remember { mutableStateOf<String?>(null) }
     var showSetup by remember { mutableStateOf(false) }
     var showNameEditor by remember { mutableStateOf(false) }
     var nameDraft by remember { mutableStateOf("") }
@@ -224,6 +248,40 @@ fun NearbyHome(
         sendableFiles.map { it.contentUri }
     }
     val nfcAvailable = NfcTapHandshakeManager.isAvailable(context)
+
+    // My QR arms the receiver right away, exactly like an NFC tap does, and keeps the
+    // auto-accept window open while the code is on screen.
+    LaunchedEffect(showPairSheet, pairTab) {
+        if (!showPairSheet || pairTab != 0) {
+            qrCode = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            val json = runCatching {
+                NearbyTransferManager.prepareTapOffer(context.applicationContext)
+            }.getOrNull()
+            val obj = runCatching { JSONObject(json ?: "") }.getOrNull()
+            val host = obj?.optString("ip")?.trim()?.takeIf { it.isNotBlank() }
+            if (host != null) {
+                val port = obj.optInt("port", LanDiscovery.LAN_PORT)
+                    .takeIf { it in 1..65535 } ?: LanDiscovery.LAN_PORT
+                val name = obj.optString("d").ifBlank { localName(displayName) }
+                qrCode = QrPair.encode(
+                    LanPeer(
+                        id = LanDiscovery.instanceId,
+                        name = name,
+                        host = host,
+                        port = port
+                    ),
+                    pin = obj.optString("pin"),
+                    instanceId = LanDiscovery.instanceId
+                )
+            } else {
+                qrCode = null
+            }
+            delay(15_000)
+        }
+    }
 
     // BluetoothAdapter.isEnabled() throws SecurityException on Android 12+ until
     // BLUETOOTH_CONNECT is granted, so this must never be called unguarded from
@@ -258,19 +316,27 @@ fun NearbyHome(
         }
     }
 
+    val lanPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val action = pendingAction
+        pendingAction = null
+        if (grants.isNotEmpty() && grants.values.all { it }) {
+            action?.invoke()
+        } else {
+            viewModel.showMessage("Wi-Fi permission is required to find phones on Wi-Fi.")
+        }
+    }
+
     /**
-     * Wi-Fi is the default radio for phone-to-phone sharing. If Wi-Fi is on, Nearby
-     * may use it too, so this path is allowed first. Only when Wi-Fi is off do we ask
-     * the user to either turn Wi-Fi on or enable Bluetooth + Location so Nearby can take
-     * over as the fallback transport.
+     * Wi-Fi is the default radio for phone-to-phone sharing. When a Wi-Fi or hotspot
+     * address exists, start right away and never ask for Bluetooth. Bluetooth + Nearby
+     * is only the fallback when no local network is available.
      */
     fun withRadio(action: () -> Unit) {
-        // Wi-Fi is preferred, but Nearby still needs Bluetooth to advertise and find the
-        // other phone. Wi-Fi alone is not enough, so never skip the Bluetooth prompt.
-        if (!wifiOn(context)) {
-            viewModel.showMessage(
-                "Wi-Fi is off. Nearby still works, but turn on Wi-Fi for the fastest phone-to-phone link."
-            )
+        if (NetworkMonitor(context.applicationContext).hasLanAddress()) {
+            action()
+            return
         }
         if (bluetoothOn()) {
             action()
@@ -314,8 +380,18 @@ fun NearbyHome(
             return
         }
         choosingDevice = true
-        withPermissions {
-            viewModel.startSearch(context)
+        if (NetworkMonitor(context.applicationContext).hasLanAddress()) {
+            val missing = missingLanPermissions(context)
+            if (missing.isEmpty()) {
+                viewModel.startSearch(context)
+            } else {
+                pendingAction = { viewModel.startSearch(context) }
+                lanPermissionLauncher.launch(missing.toTypedArray())
+            }
+        } else {
+            withPermissions {
+                viewModel.startSearch(context)
+            }
         }
         // Keep the selection until a device is picked. Clearing it here made the
         // device list send an empty URI list.
@@ -336,44 +412,76 @@ fun NearbyHome(
             viewModel.showMessage("Choose files first, then tap the phones together.")
             return
         }
-        if (!wifiOn(context) && !bluetoothOn()) {
-            viewModel.showMessage("Turn on Wi-Fi, or enable Bluetooth, before tapping to share.")
+        if (!NetworkMonitor(context.applicationContext).hasLanAddress()) {
+            viewModel.showMessage("Connect both phones to Wi-Fi or Hotspot first")
             return
         }
+        // Prefer Kineto's HCE service while the tap UI is in front, so wallet apps do
+        // not take the tap first.
+        NfcTapHandshakeManager.setPreferredService(activity)
         val started = NfcTapHandshakeManager.startReader(
             activity = activity,
-            onName = { name ->
+            onOffer = { offer ->
                 nfcListening = false
                 NfcTapHandshakeManager.stopReader(activity)
-                viewModel.connectFromTap(context, name, direction, shareUris)
+                NfcTapHandshakeManager.clearPreferredService(activity)
+                val host = offer.host
+                if (!host.isNullOrBlank() && offer.port > 0) {
+                    viewModel.sendToLan(
+                        context,
+                        LanPeer(id = host, name = offer.name, host = host, port = offer.port),
+                        shareUris,
+                        direction
+                    )
+                } else {
+                    viewModel.connectFromTap(context, offer.name, direction, shareUris)
+                }
             },
             onNothing = {
-                // Not a Kineto phone, or that phone is not receiving. Keep the reader
-                // armed and show nothing: a stray tag must not disturb the sender.
+                // Not a Kineto phone. Keep the reader armed and show nothing.
+            },
+            onFailed = { text ->
+                viewModel.showMessage(text)
             }
         )
         nfcListening = started
-        viewModel.showMessage(
-            if (started) "Hold the two phones back to back." else "Could not start NFC reading."
-        )
+        if (started) {
+            viewModel.showMessage("Hold the two phones back to back.")
+        } else {
+            NfcTapHandshakeManager.clearPreferredService(activity)
+            viewModel.showMessage("Could not start NFC reading.")
+        }
     }
 
     DisposableEffect(Unit) {
-        onDispose { (context as? Activity)?.let { NfcTapHandshakeManager.stopReader(it) } }
+        onDispose {
+            (context as? Activity)?.let {
+                NfcTapHandshakeManager.stopReader(it)
+                NfcTapHandshakeManager.clearPreferredService(it)
+            }
+        }
     }
 
     val pickLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
+        val qrPeer = pendingQrPeer
+        pendingQrPeer = null
         if (uris.isNotEmpty()) {
-            // Add to the rail and stay here, so the list can be checked and edited
-            // before any phone is chosen.
-            scope.launch {
-                val described = withContext(Dispatchers.IO) {
-                    uris.map { describePickedFile(context, it) }
+            if (qrPeer != null) {
+                // A QR scan already connected to this phone: send at once, like NFC.
+                viewModel.showMessage("Sending to ${qrPeer.name} over Wi-Fi…")
+                viewModel.sendToLan(context, qrPeer, uris, direction)
+            } else {
+                // Add to the rail and stay here, so the list can be checked and edited
+                // before any phone is chosen.
+                scope.launch {
+                    val described = withContext(Dispatchers.IO) {
+                        uris.map { describePickedFile(context, it) }
+                    }
+                    val known = picked.map { it.uri }.toSet()
+                    picked = picked + described.filterNot { it.uri in known }
                 }
-                val known = picked.map { it.uri }.toSet()
-                picked = picked + described.filterNot { it.uri in known }
             }
         }
     }
@@ -395,41 +503,68 @@ fun NearbyHome(
         }
     }
 
-    // Reading a pairing code takes one photo with the system camera app.
-    val scanLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicture()
-    ) { ok ->
-        val photo = captureUri
-        captureUri = null
-        if (!ok || photo == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val peer = withContext(Dispatchers.IO) { QrPair.decode(context, photo) }
-            when {
-                peer == null -> viewModel.showMessage("That photo has no Kineto pairing code.")
-                shareUris.isEmpty() -> viewModel.showMessage("Choose files first, then scan.")
-                else -> {
-                    viewModel.showMessage("Sending to ${peer.name} over Wi-Fi…")
-                    viewModel.sendToLan(context, peer, shareUris, direction)
-                    picked = emptyList()
-                }
-            }
+    // In-app scanner: ask for the camera permission, then show the live preview.
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showScanner = true
+        } else {
+            viewModel.showMessage("Camera permission is needed to scan a QR code.")
         }
     }
 
-    fun scanPairCode() {
-        val dir = java.io.File(context.cacheDir, "pair")
-        if (!dir.exists()) dir.mkdirs()
-        val file = java.io.File(dir, "scan.jpg")
-        file.delete()
-        val uri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-        }.getOrNull()
-        if (uri == null) {
-            viewModel.showMessage("Could not open the camera.")
+    fun openQrScanner() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            showScanner = true
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val haptic = LocalHapticFeedback.current
+
+    fun onQrScanned(raw: String) {
+        val qrOffer = QrPair.parse(raw)
+        if (qrOffer == null) {
+            viewModel.showMessage("That is not a Kineto pairing code.")
             return
         }
-        captureUri = uri
-        scanLauncher.launch(uri)
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        showScanner = false
+        if (LanDiscovery.isSelfPeer(
+                qrOffer.instanceId.takeIf { it.isNotBlank() },
+                qrOffer.host
+            )
+        ) {
+            viewModel.showMessage("That is this phone's own code.")
+            return
+        }
+        if (!NetworkMonitor(context.applicationContext).hasLanAddress()) {
+            viewModel.showMessage("Connect both phones to Wi-Fi or Hotspot first")
+            return
+        }
+        val peer = LanPeer(
+            id = qrOffer.instanceId.ifBlank { qrOffer.host },
+            name = qrOffer.name,
+            host = qrOffer.host,
+            port = qrOffer.port
+        )
+        showPairSheet = false
+        if (shareUris.isEmpty()) {
+            // Same as an NFC tap with nothing queued: connect now, then pick files.
+            pendingQrPeer = peer
+            viewModel.showMessage("Connected to ${peer.name}. Pick what to send.")
+            pickLauncher.launch(arrayOf("*/*"))
+        } else {
+            viewModel.showMessage("Sending to ${peer.name} over Wi-Fi…")
+            viewModel.sendToLan(context, peer, shareUris, direction)
+            picked = emptyList()
+        }
     }
 
     Column(modifier = modifier) {
@@ -594,6 +729,8 @@ fun NearbyHome(
                                 Text(
                                     text = when {
                                         connected != null -> "Connected to $connected"
+                                        visible && lanVisible ->
+                                            if (hotspotActive) "Visible on Hotspot" else "Visible on Wi-Fi"
                                         visible -> "Visible to nearby phones"
                                         else -> "Tap to receive files"
                                     },
@@ -605,7 +742,20 @@ fun NearbyHome(
                                 visible = visible,
                                 onChange = { enabled ->
                                     if (enabled) {
-                                        withPermissions { viewModel.setVisible(context, true) }
+                                        val monitor = NetworkMonitor(context.applicationContext)
+                                        if (monitor.hasLanAddress()) {
+                                            // Wi-Fi first: no Bluetooth check and no prompt.
+                                            val missing = missingLanPermissions(context)
+                                            if (missing.isEmpty()) {
+                                                viewModel.setVisibleOnLan(context)
+                                            } else {
+                                                pendingAction = { viewModel.setVisibleOnLan(context) }
+                                                lanPermissionLauncher.launch(missing.toTypedArray())
+                                            }
+                                        } else {
+                                            // Offline fallback: Bluetooth + Nearby.
+                                            withPermissions { viewModel.setVisible(context, true) }
+                                        }
                                     } else {
                                         viewModel.setVisible(context, false)
                                     }
@@ -770,20 +920,8 @@ fun NearbyHome(
     }
 
     if (showPairSheet) {
-        val code = remember(pairHost, displayName) {
-            pairHost?.let { host ->
-                QrPair.encode(
-                    LanPeer(
-                        id = host,
-                        name = localName(displayName),
-                        host = host,
-                        port = LanDiscovery.LAN_PORT
-                    )
-                )
-            }
-        }
-        val bitmap = remember(code) {
-            code?.let { runCatching { generateQrBitmap(it, 720) }.getOrNull() }
+        val bitmap = remember(qrCode) {
+            qrCode?.let { runCatching { generateQrBitmap(it, 720) }.getOrNull() }
         }
         ModalBottomSheet(
             onDismissRequest = { showPairSheet = false },
@@ -806,7 +944,14 @@ fun NearbyHome(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PairTab(label = "My QR", selected = pairTab == 0, onClick = { pairTab = 0 })
-                    PairTab(label = "Scan QR", selected = pairTab == 1, onClick = { pairTab = 1 })
+                    PairTab(
+                        label = "Scan QR",
+                        selected = pairTab == 1,
+                        onClick = {
+                            pairTab = 1
+                            openQrScanner()
+                        }
+                    )
                 }
                 if (pairTab == 0) {
                     if (bitmap == null) {
@@ -843,21 +988,58 @@ fun NearbyHome(
                     }
                 } else {
                     Text(
-                        text = "Take one photo of the other phone's code.",
+                        text = "Point the camera at the other phone's QR code.",
                         style = MaterialTheme.typography.bodySmall,
                         color = grouped.onPill
                     )
                     Button(
-                        onClick = {
-                            showPairSheet = false
-                            scanPairCode()
-                        },
+                        onClick = { openQrScanner() },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp),
                         shape = PillShape
                     ) {
-                        Text("Scan with camera", style = MaterialTheme.typography.labelLarge)
+                        Text("Open scanner", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showScanner) {
+        Dialog(
+            onDismissRequest = { showScanner = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A1128))
+            ) {
+                QrScannerView(
+                    modifier = Modifier.fillMaxSize(),
+                    onCode = { raw -> onQrScanned(raw) },
+                    onError = { text ->
+                        viewModel.showMessage(text)
+                        showScanner = false
+                    }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Scan QR code",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showScanner = false }) {
+                        Text("Close", color = Color.White)
                     }
                 }
             }
@@ -1002,7 +1184,10 @@ fun NearbyHome(
                         detail = if (diagnostics.bluetoothOk) "On" else "Off",
                         ok = diagnostics.bluetoothOk,
                         actionLabel = if (diagnostics.bluetoothOk) null else "Turn on",
-                        onAction = if (diagnostics.bluetoothOk) null else ({ withRadio { } })
+                        onAction = if (diagnostics.bluetoothOk) null else ({
+                            pendingAction = {}
+                            bluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                        })
                     )
                     SetupStatusRow(
                         title = "Location services",
