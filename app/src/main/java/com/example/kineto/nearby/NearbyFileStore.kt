@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.MimeTypeMap
+import com.example.kineto.prefs.AppPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
@@ -35,6 +36,67 @@ object NearbyFileStore {
     private const val MAX_NAME_RETRIES = 20
     private const val INDEX_FILE = "received_index.json"
     private const val INDEX_LIMIT = 300
+    private const val BASE_FOLDER = "Kineto"
+
+    private val PHOTO_EXTENSIONS = setOf(
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff",
+        "raw", "dng", "svg"
+    )
+    private val VIDEO_EXTENSIONS = setOf(
+        "mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "wmv", "flv", "mpeg", "mpg", "ts"
+    )
+    private val AUDIO_EXTENSIONS = setOf(
+        "mp3", "wav", "m4a", "aac", "flac", "ogg", "oga", "opus", "wma", "amr", "mid", "midi"
+    )
+    private val ARCHIVE_EXTENSIONS = setOf(
+        "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso", "cab", "jar"
+    )
+    private val DOCUMENT_EXTENSIONS = setOf(
+        "pdf", "doc", "docx", "odt", "rtf", "txt", "md", "markdown", "csv", "tsv", "xls",
+        "xlsx", "ods", "ppt", "pptx", "odp", "epub", "mobi", "json", "xml", "html", "htm",
+        "log", "yaml", "yml", "ini", "conf", "srt", "vtt", "tex"
+    )
+
+    /**
+     * The subfolder of Download/Kineto that a file belongs in when auto-organize is on.
+     * Shared by phone-to-phone receives and PC browser uploads so both sort the same way.
+     */
+    fun resolveReceiveSubfolder(fileName: String, mimeType: String): String {
+        val name = fileName.trim().lowercase()
+        val ext = name.substringAfterLast('.', "")
+        val mime = mimeType.trim().lowercase()
+        return when {
+            ext == "apk" || mime == "application/vnd.android.package-archive" ||
+                mime == "application/vnd.android.package-archive+zip" -> "APKs"
+            mime.startsWith("image/") || ext in PHOTO_EXTENSIONS -> "Photos"
+            mime.startsWith("video/") || ext in VIDEO_EXTENSIONS -> "Videos"
+            mime.startsWith("audio/") || ext in AUDIO_EXTENSIONS -> "Audio"
+            mime == "application/zip" || mime == "application/x-zip-compressed" ||
+                mime == "application/x-rar-compressed" || mime == "application/x-7z-compressed" ||
+                mime == "application/x-tar" || mime == "application/gzip" ||
+                mime == "application/x-gzip" || mime == "application/x-bzip2" ||
+                mime == "application/x-xz" || mime == "application/vnd.rar" ||
+                ext in ARCHIVE_EXTENSIONS -> "Archives"
+            mime.startsWith("text/") || mime == "application/pdf" ||
+                mime == "application/rtf" || mime == "application/json" ||
+                mime == "application/xml" || ext in DOCUMENT_EXTENSIONS ||
+                mime.startsWith("application/msword") ||
+                mime.startsWith("application/vnd.ms-") ||
+                mime.startsWith("application/vnd.openxmlformats-officedocument.") ||
+                mime.startsWith("application/vnd.oasis.opendocument.") -> "Documents"
+            else -> "Other"
+        }
+    }
+
+    /** Relative folder under Downloads for [name]: Kineto[/Subfolder] when organizing. */
+    fun receiveRelativePath(context: Context, name: String, mimeType: String): String {
+        val base = Environment.DIRECTORY_DOWNLOADS + "/" + BASE_FOLDER
+        return if (AppPreferences.autoOrganizeFiles(context)) {
+            base + "/" + resolveReceiveSubfolder(name, mimeType)
+        } else {
+            base
+        }
+    }
 
     /** Outcome of a save: a saved URI, or the name of the identical file already here. */
     class SaveResult(
@@ -67,12 +129,21 @@ object NearbyFileStore {
         val needHash = skipIdentical
         val knownSize = needHash && expectedSize > 0L &&
             readIndex(context).any { it.size == expectedSize }
+        val subfolder = if (treeUri == null && AppPreferences.autoOrganizeFiles(context)) {
+            resolveReceiveSubfolder(name, mimeFor(name))
+        } else {
+            null
+        }
         return try {
             when {
                 treeUri != null -> saveToTree(context, treeUri, name, input, needHash, knownSize, expectedSize)
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-                    saveToMediaStore(context, name, input, needHash, knownSize, expectedSize)
-                else -> saveToAppFolder(context, name, input, needHash, knownSize, expectedSize)
+                    saveToMediaStore(
+                        context, name, input, needHash, knownSize, expectedSize, subfolder
+                    )
+                else -> saveToAppFolder(
+                    context, name, input, needHash, knownSize, expectedSize, subfolder
+                )
             }
         } catch (e: Exception) {
             Log.e(TAG, "Could not save $name", e)
@@ -92,22 +163,25 @@ object NearbyFileStore {
         input: InputStream,
         needHash: Boolean,
         knownSize: Boolean,
-        expectedSize: Long
+        expectedSize: Long,
+        subfolder: String?
     ): SaveResult {
         val resolver = context.contentResolver
-        // A file with this name may already be in Downloads/Kineto, and MediaStore
-        // then refuses the insert (duplicate path). Retry under a numbered name.
+        val relativePath = buildString {
+            append(Environment.DIRECTORY_DOWNLOADS).append('/').append(BASE_FOLDER)
+            if (!subfolder.isNullOrBlank()) append('/').append(subfolder)
+        }
+        // Pick the first free "name (n).ext" in the target folder up front, then keep
+        // the insert retry as a safety net for providers that still report a clash.
+        val firstChoice = uniqueMediaStoreName(resolver, relativePath, name)
         var uri: Uri? = null
         var attempt = 0
         while (uri == null && attempt <= MAX_NAME_RETRIES) {
-            val displayName = if (attempt == 0) name else indexedName(name, attempt)
+            val displayName = if (attempt == 0) firstChoice else indexedName(name, attempt)
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(displayName))
-                put(
-                    MediaStore.MediaColumns.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS + "/Kineto"
-                )
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             uri = try {
@@ -233,10 +307,12 @@ object NearbyFileStore {
         input: InputStream,
         needHash: Boolean,
         knownSize: Boolean,
-        expectedSize: Long
+        expectedSize: Long,
+        subfolder: String?
     ): SaveResult {
-        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: context.filesDir
+        val dir = if (subfolder.isNullOrBlank()) baseDir else File(baseDir, subfolder)
         dir.mkdirs()
 
         // Name collisions are decided before writing, so an identical repeat does not
@@ -339,6 +415,8 @@ object NearbyFileStore {
     }
 
     private fun remember(context: Context, name: String, size: Long, sha: String) {
+        // Incognito leaves no received-file index behind either.
+        if (AppPreferences.isIncognito(context)) return
         val entries = readIndex(context)
             .filterNot { it.size == size && it.sha == sha }
             .toMutableList()
@@ -408,6 +486,46 @@ object NearbyFileStore {
         val base = if (dot > 0) name.substring(0, dot) else name
         val extension = if (dot > 0) name.substring(dot) else ""
         return "$base ($index)$extension"
+    }
+
+    /**
+     * First free display name in [relativePath] for MediaStore.Downloads, so a second
+     * copy of "report.pdf" lands as "report (1).pdf" instead of overwriting or failing.
+     * If the provider refuses the query, [name] is returned and the insert retry handles it.
+     */
+    private fun uniqueMediaStoreName(
+        resolver: android.content.ContentResolver,
+        relativePath: String,
+        name: String
+    ): String {
+        val taken = HashSet<String>()
+        try {
+            // MediaStore stores RELATIVE_PATH with a trailing slash for some providers.
+            val candidates = arrayOf(relativePath, "$relativePath/")
+            for (path in candidates) {
+                val cursor = resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+                    arrayOf(path),
+                    null
+                ) ?: continue
+                cursor.use {
+                    while (it.moveToNext()) {
+                        val existing = it.getString(0)
+                        if (!existing.isNullOrBlank()) taken.add(existing)
+                    }
+                }
+                if (taken.isNotEmpty()) break
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Could not list $relativePath for duplicate names", e)
+            return name
+        }
+        if (name !in taken) return name
+        var index = 1
+        while (indexedName(name, index) in taken) index++
+        return indexedName(name, index)
     }
 
     private fun uniqueFile(dir: File, name: String): File {

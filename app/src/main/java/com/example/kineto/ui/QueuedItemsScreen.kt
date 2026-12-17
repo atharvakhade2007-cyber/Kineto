@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -71,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -119,6 +121,7 @@ import com.example.kineto.viewmodel.QueueViewModel
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val MODE_PC = 0
@@ -141,6 +144,8 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val usbConnected by viewModel.usbConnected.collectAsState()
     val clipState by ClipboardHandoff.state.collectAsState()
     val autoSync by AppPreferences.clipboardHandoff.collectAsState()
+    val incognito by AppPreferences.incognitoMode.collectAsState()
+    val scratchpad by AppPreferences.scratchpad.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -157,8 +162,28 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     // The text box follows the shared value, but never overwrites what is being typed.
     var clipDraft by remember { mutableStateOf(clipState.text) }
     var clipEditing by remember { mutableStateOf(false) }
+    var savingLink by remember { mutableStateOf(false) }
     LaunchedEffect(clipState.version) {
         if (!clipEditing) clipDraft = clipState.text
+    }
+    var scratchDraft by remember { mutableStateOf(scratchpad.text) }
+    var scratchFocused by remember { mutableStateOf(false) }
+    var scratchDirty by remember { mutableStateOf(false) }
+    LaunchedEffect(scratchpad.version) {
+        if (!scratchFocused && !scratchDirty) scratchDraft = scratchpad.text
+    }
+    LaunchedEffect(scratchDraft, scratchDirty) {
+        if (scratchDirty && scratchDraft != scratchpad.text) {
+            delay(350)
+            AppPreferences.updateScratchpad(
+                context,
+                scratchDraft,
+                AppPreferences.SCRATCHPAD_SOURCE_PHONE
+            )
+            scratchDirty = false
+        } else if (scratchDirty && scratchDraft == scratchpad.text) {
+            scratchDirty = false
+        }
     }
     val pagerState = rememberPagerState(initialPage = MODE_PC) { 2 }
     val nearbyViewModel = remember { NearbyViewModel() }
@@ -182,7 +207,9 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     }
 
     val serverUrl = viewModel.serverUrl(status, httpPort = activePort)
-    val pairUrl = serverUrl?.let { "$it/?pin=$pin" }
+    // One-tap trust: open the plain page so the phone shows the approve prompt.
+    // Old ?pin= links still work when someone shares one.
+    val pairUrl = serverUrl
 
     /** The permission is asked only when the user starts the server, never on launch. */
     val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -283,6 +310,40 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    // Quick Incognito chip: tap to toggle the same switch as Settings.
+                    Surface(
+                        color = if (incognito) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            grouped.cardSoft
+                        },
+                        contentColor = if (incognito) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            CoolSlate
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                feedback()
+                                AppPreferences.setIncognitoMode(context, !incognito)
+                            }
+                            .semantics {
+                                contentDescription = if (incognito) {
+                                    "Incognito mode on"
+                                } else {
+                                    "Incognito mode off"
+                                }
+                            }
+                    ) {
+                        Text(
+                            text = "Incognito",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                     Spacer(modifier = Modifier.weight(1f))
                     Box(
                         modifier = Modifier
@@ -344,7 +405,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                     pin = pin,
                                     onStart = startServer,
                                     onStop = stopServer,
-                                    onCopyUrl = { pairUrl?.let { copy(it, "Link with PIN") } },
+                                    onCopyUrl = { pairUrl?.let { copy(it, "Link") } },
                                     onShareLink = {
                                         if (pairUrl != null) {
                                             feedback()
@@ -508,40 +569,36 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                             }
 
                             item {
+                                val link = ClipboardHandoff.normalizeLink(
+                                    clipDraft.trim().ifBlank { clipState.text }
+                                )
+                                val canSaveLink = link != null &&
+                                    ClipboardHandoff.isDownloadableLink(link)
                                 ClipboardCard(
                                     state = clipState,
                                     serverRunning = running,
                                     draft = clipDraft,
+                                    link = link,
+                                    canSaveLink = canSaveLink,
+                                    savingLink = savingLink,
                                     onDraftChange = {
                                         clipDraft = it
                                         clipEditing = true
                                     },
-                                    onPaste = {
-                                        val text = ClipboardHandoff.readClipboard(context)
-                                        if (text != null) {
-                                            clipDraft = text
-                                            clipEditing = true
-                                            feedback()
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(
-                                                    "Pasted from your phone"
-                                                )
-                                            }
-                                        } else {
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(
-                                                    "There is no text in the clipboard"
-                                                )
-                                            }
+                                    onSendClipboard = {
+                                        // Single smart action: read the phone clipboard
+                                        // and hand off text, code or a link to the PC.
+                                        val fromClipboard = ClipboardHandoff
+                                            .readClipboard(context)
+                                            ?.trim()
+                                            .orEmpty()
+                                        val value = fromClipboard.ifBlank {
+                                            clipDraft.trim()
                                         }
-                                    },
-                                    onSend = {
-                                        val value = clipDraft.trim()
-                                            .ifBlank { ClipboardHandoff.readClipboard(context).orEmpty() }
                                         if (value.isBlank()) {
                                             scope.launch {
                                                 snackbarHostState.showSnackbar(
-                                                    "Type or copy some text first"
+                                                    "Copy some text or a link first"
                                                 )
                                             }
                                         } else {
@@ -549,32 +606,110 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                             ClipboardHandoff.updateFromPhone(value)
                                             clipEditing = false
                                             clipDraft = ClipboardHandoff.state.value.text
+                                            val sentLink = ClipboardHandoff.normalizeLink(value)
                                             scope.launch {
                                                 snackbarHostState.showSnackbar(
-                                                    "Ready on the PC page"
+                                                    if (sentLink != null) {
+                                                        "Link sent to the PC page"
+                                                    } else {
+                                                        "Sent to the PC page"
+                                                    }
                                                 )
                                             }
                                         }
                                     },
-                                    onCopyToPhone = {
-                                        val text = clipDraft.ifBlank { clipState.text }
-                                        if (text.isBlank()) {
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Nothing to copy")
-                                            }
-                                        } else {
-                                            feedback()
-                                            ClipboardHandoff.copyToPhone(context, text)
+                                    onOpenLink = { url ->
+                                        feedback()
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse(url)
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        runCatching {
+                                            context.startActivity(intent)
+                                        }.onFailure {
                                             scope.launch {
                                                 snackbarHostState.showSnackbar(
-                                                    "Copied to phone clipboard"
+                                                    "No browser can open that link"
                                                 )
+                                            }
+                                        }
+                                    },
+                                    onSaveLink = { url ->
+                                        if (!savingLink) {
+                                            feedback()
+                                            savingLink = true
+                                            scope.launch {
+                                                val result = ClipboardHandoff.saveLink(
+                                                    context.applicationContext,
+                                                    url
+                                                )
+                                                savingLink = false
+                                                result.onSuccess { saved ->
+                                                    viewModel.enqueueCreated(
+                                                        saved.uri,
+                                                        saved.fileName,
+                                                        saved.sizeBytes,
+                                                        saved.mimeType
+                                                    )
+                                                    snackbarHostState.showSnackbar(
+                                                        "Saved ${saved.fileName} and added it to the queue"
+                                                    )
+                                                }.onFailure { error ->
+                                                    snackbarHostState.showSnackbar(
+                                                        "Could not save the link: " +
+                                                            (error.message ?: "download failed")
+                                                    )
+                                                }
                                             }
                                         }
                                     },
                                     autoSync = autoSync,
                                     onAutoSyncChange = {
                                         AppPreferences.setClipboardHandoff(context, it)
+                                    }
+                                )
+                            }
+
+                            item {
+                                ScratchpadCard(
+                                    state = scratchpad,
+                                    draft = scratchDraft,
+                                    incognito = incognito,
+                                    serverRunning = running,
+                                    onDraftChange = { value ->
+                                        scratchDraft = value
+                                        scratchDirty = true
+                                    },
+                                    onFocusChange = { focused ->
+                                        scratchFocused = focused
+                                        if (!focused && !scratchDirty) {
+                                            scratchDraft = scratchpad.text
+                                        }
+                                    },
+                                    onCopy = {
+                                        val text = scratchDraft.ifBlank {
+                                            scratchpad.text
+                                        }
+                                        if (text.isBlank()) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    "Scratchpad is empty"
+                                                )
+                                            }
+                                        } else {
+                                            copy(text, "Scratchpad")
+                                        }
+                                    },
+                                    onClear = {
+                                        feedback()
+                                        scratchDirty = false
+                                        scratchDraft = ""
+                                        AppPreferences.clearScratchpad(context)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                "Scratchpad cleared"
+                                            )
+                                        }
                                     }
                                 )
                             }
@@ -642,6 +777,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         )
     }
 
+    TrustPromptDialog()
     NearbyIncomingDialog(nearbyViewModel)
 }
 
@@ -664,9 +800,8 @@ private fun StatusHeroCard(
     onOpenTethering: () -> Unit
 ) {
     val grouped = LocalGroupedColors.current
-    val pairUrl = serverUrl?.let { "$it/?pin=$pin" }
-    val qrBitmap = remember(pairUrl) {
-        pairUrl?.let { runCatching { generateQrBitmap(it, 720) }.getOrNull() }
+    val qrBitmap = remember(serverUrl) {
+        serverUrl?.let { runCatching { generateQrBitmap(it, 720) }.getOrNull() }
     }
     val interfaceLabel = when {
         status.isUsbTethering -> "USB Tethering"
@@ -844,14 +979,14 @@ private fun StatusHeroCard(
                         Surface(color = Color.White, shape = RoundedCornerShape(16.dp)) {
                             Image(
                                 bitmap = qrBitmap.asImageBitmap(),
-                                contentDescription = "QR code that opens the page with the PIN",
+                                contentDescription = "QR code that opens the Kineto PC page",
                                 modifier = Modifier
                                     .padding(10.dp)
                                     .size(180.dp)
                             )
                         }
                         Text(
-                            text = "Scan the code to open the page with the PIN already filled in.",
+                            text = "Scan the code, then approve this PC on your phone in one tap. No PIN to type.",
                             style = MaterialTheme.typography.bodySmall,
                             color = CoolSlate,
                             textAlign = TextAlign.Center
@@ -943,18 +1078,22 @@ private fun clipAge(at: Long): String {
 }
 
 /**
- * Two-way clipboard on the PC tab: the same text the PC page shows. A tap sends the
- * phone clipboard, a tap copies the PC text back, and both sides see the same value.
+ * Two-way clipboard on the PC tab: one "Send clipboard" action reads the phone
+ * clipboard and hands text, code or a link to the PC page. Links get smart actions
+ * ("Open link" and, when the URL points at a file or image, "Save" to the queue).
  */
 @Composable
 private fun ClipboardCard(
     state: ClipboardState,
     serverRunning: Boolean,
     draft: String,
+    link: String?,
+    canSaveLink: Boolean,
+    savingLink: Boolean,
     onDraftChange: (String) -> Unit,
-    onPaste: () -> Unit,
-    onSend: () -> Unit,
-    onCopyToPhone: () -> Unit,
+    onSendClipboard: () -> Unit,
+    onOpenLink: (String) -> Unit,
+    onSaveLink: (String) -> Unit,
     autoSync: Boolean,
     onAutoSyncChange: (Boolean) -> Unit
 ) {
@@ -962,9 +1101,8 @@ private fun ClipboardCard(
         state.text.isBlank() ->
             if (serverRunning) "Ready to send" else "Start the server first"
         state.source == ClipboardSource.PC -> "From PC \u00b7 ${clipAge(state.updatedAtMillis)}"
-        else -> "Synced with PC \u00b7 ${clipAge(state.updatedAtMillis)}"
+        else -> "Sent to PC \u00b7 ${clipAge(state.updatedAtMillis)}"
     }
-
     GroupedSurface(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -990,34 +1128,38 @@ private fun ClipboardCard(
                 value = draft,
                 onValueChange = onDraftChange,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Type or paste text to share") },
+                placeholder = { Text("Type, paste or copy text or a link") },
                 minLines = 3,
                 maxLines = 5
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onPaste,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                ) { Text("Paste") }
-                OutlinedButton(
-                    onClick = onCopyToPhone,
-                    enabled = state.text.isNotBlank() || draft.isNotBlank(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                ) { Text("Copy to Phone") }
+            if (link != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onOpenLink(link) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                    ) { Text("Open link") }
+                    if (canSaveLink) {
+                        OutlinedButton(
+                            onClick = { onSaveLink(link) },
+                            enabled = !savingLink,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                        ) { Text(if (savingLink) "Saving..." else "Save") }
+                    }
+                }
             }
 
             Button(
-                onClick = onSend,
+                onClick = onSendClipboard,
                 enabled = serverRunning,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 46.dp)
-            ) { Text("Send to PC") }
+            ) { Text("Send clipboard") }
 
             HorizontalDivider()
 
@@ -1029,8 +1171,104 @@ private fun ClipboardCard(
             )
 
             Text(
-                text = "Android lets Kineto read your clipboard while the app is open; " +
-                    "text sent from PC copies straight to your phone.",
+                text = "Plain text and code go to the PC clipboard box; links get Open link " +
+                    "and Save when they point at a file or image. Text sent from the PC " +
+                    "copies straight to your phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = CoolSlate
+            )
+        }
+    }
+}
+
+/**
+ * Live text/link scratchpad shared with the PC page. Typing syncs with a short pause,
+ * Copy puts the note on the phone clipboard, and Clear empties both sides.
+ */
+@Composable
+private fun ScratchpadCard(
+    state: AppPreferences.ScratchpadState,
+    draft: String,
+    incognito: Boolean,
+    serverRunning: Boolean,
+    onDraftChange: (String) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
+    onCopy: () -> Unit,
+    onClear: () -> Unit
+) {
+    val status = when {
+        incognito && (state.text.isNotBlank() || draft.isNotBlank()) ->
+            "Incognito \u00b7 not saved"
+        incognito -> "Incognito"
+        state.text.isBlank() && draft.isBlank() ->
+            if (serverRunning) "Empty" else "Server off"
+        state.source == AppPreferences.SCRATCHPAD_SOURCE_PC ->
+            "From PC \u00b7 ${clipAge(state.updatedAtMillis)}"
+        state.source == AppPreferences.SCRATCHPAD_SOURCE_PHONE ->
+            "On phone \u00b7 ${clipAge(state.updatedAtMillis)}"
+        else -> "Synced"
+    }
+
+    GroupedSurface(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Scratchpad",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                StatusPill(
+                    text = status,
+                    active = state.text.isNotBlank() || draft.isNotBlank()
+                )
+            }
+
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { onFocusChange(it.isFocused) },
+                placeholder = { Text("Notes and links shared live between phone and PC") },
+                minLines = 3,
+                maxLines = 6
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onCopy,
+                    enabled = state.text.isNotBlank() || draft.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                ) { Text("Copy") }
+                OutlinedButton(
+                    onClick = onClear,
+                    enabled = state.text.isNotBlank() || draft.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                ) { Text("Clear") }
+            }
+
+            Text(
+                text = if (incognito) {
+                    "Incognito mode is on: the scratchpad stays in memory only and is " +
+                        "cleared when Incognito turns off."
+                } else {
+                    "Changes sync live with the Scratchpad on the PC page and are saved " +
+                        "on this phone."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = CoolSlate
             )
@@ -1287,7 +1525,7 @@ internal fun QrDialog(url: String, pin: String, onDismiss: () -> Unit) {
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "PIN $pin is included in the link.",
+                    text = "Approve this PC on the phone in one tap. PIN $pin is only a backup.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.theme.LocalGroupedColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -58,7 +59,14 @@ private val thumbCache = LruCache<String, Bitmap>(64)
 
 private fun loadThumb(context: Context, uri: Uri, mimeType: String, fileName: String, px: Int): Bitmap? {
     val key = "$uri|$px"
-    thumbCache.get(key)?.let { return it }
+    // Incognito leaves no decoded thumbnails in memory: drop what is cached and do not
+    // add the picture being decoded now.
+    val incognito = runCatching { AppPreferences.isIncognito(context) }.getOrDefault(false)
+    if (incognito) {
+        thumbCache.evictAll()
+    } else {
+        thumbCache.get(key)?.let { return it }
+    }
     val kind = fileKindFor(mimeType, fileName)
     val bitmap = runCatching {
         when (kind) {
@@ -68,7 +76,7 @@ private fun loadThumb(context: Context, uri: Uri, mimeType: String, fileName: St
             else -> null
         }
     }.getOrNull()
-    if (bitmap != null) thumbCache.put(key, bitmap)
+    if (bitmap != null && !incognito) thumbCache.put(key, bitmap)
     return bitmap
 }
 

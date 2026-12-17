@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import com.example.kineto.model.QueuedItem
+import com.example.kineto.prefs.AppPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +46,12 @@ object TransferQueueRepository {
 
     @Volatile
     private var appContext: Context? = null
+
+    /**
+     * Queue entries added while Incognito mode was on. They still work for the current
+     * session, but are never written to queue.json, so a restart leaves no trace.
+     */
+    private val incognitoIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
     /**
      * All disk work (permissions, queue JSON, readability checks) runs here so the main
@@ -88,7 +95,12 @@ object TransferQueueRepository {
         }
         if (duplicate) return false
 
-        ioExecutor.execute { persistPermission(item.contentUri) }
+        val incognito = appContext?.let { AppPreferences.isIncognito(it) } ?: false
+        if (incognito) {
+            incognitoIds.add(item.id)
+        } else {
+            ioExecutor.execute { persistPermission(item.contentUri) }
+        }
         _queue.value = _queue.value + item
         bump()
         return true
@@ -99,6 +111,7 @@ object TransferQueueRepository {
     fun remove(id: String) {
         val removed = _queue.value.firstOrNull { it.id == id } ?: return
         _queue.value = _queue.value.filterNot { it.id == id }
+        incognitoIds.remove(id)
         bump()
         releaseResourcesIfUnused(removed.contentUri)
     }
@@ -109,6 +122,7 @@ object TransferQueueRepository {
         if (_queue.value.isEmpty()) return
         val removed = _queue.value
         _queue.value = emptyList()
+        incognitoIds.clear()
         bump()
         removed.map { it.contentUri }.distinct().forEach { uri ->
             releaseResourcesIfUnused(uri)
@@ -197,7 +211,13 @@ object TransferQueueRepository {
         val ctx = appContext ?: return
         try {
             val array = JSONArray()
-            for (item in items) {
+            // Incognito entries stay in memory only and never reach disk history.
+            val persisted = if (incognitoIds.isEmpty()) {
+                items
+            } else {
+                items.filterNot { it.id in incognitoIds }
+            }
+            for (item in persisted) {
                 array.put(
                     JSONObject()
                         .put("id", item.id)

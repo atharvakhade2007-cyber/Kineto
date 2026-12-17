@@ -4,12 +4,23 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import com.example.kineto.nearby.NearbyFileStore
+import com.example.kineto.prefs.AppPreferences
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLDecoder
 import java.security.MessageDigest
 
 /** What [ClipboardHandoff.capture] found on the clipboard. */
@@ -17,6 +28,17 @@ enum class CaptureResult { NEW, UNCHANGED, EMPTY, SKIPPED, UNAVAILABLE }
 
 /** Where the current shared text came from. */
 enum class ClipboardSource { PHONE, PC, NONE }
+
+/** Whether shared clipboard text is empty, ordinary text/code, or an HTTP(S) link. */
+enum class ClipboardKind { NONE, TEXT, LINK }
+
+/** A file downloaded from a link shared through the clipboard. */
+data class SavedLinkFile(
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val uri: Uri
+)
 
 /**
  * The one clipboard value the phone and the PC share.
@@ -41,6 +63,24 @@ object ClipboardHandoff {
 
     /** The PC page can send a longer note; 256 KB is enough and keeps memory small. */
     const val MAX_CHARS = 256 * 1024
+
+    /** Extensions that point at a downloadable file or image, not just a web page. */
+    private val DOWNLOADABLE_EXTENSIONS = setOf(
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "avif", "ico",
+        "tif", "tiff", "mp4", "mov", "webm", "mkv", "avi", "m4v", "3gp",
+        "mp3", "m4a", "wav", "flac", "ogg", "oga", "opus", "aac",
+        "pdf", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso",
+        "apk", "exe", "msi", "dmg", "deb", "rpm",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+        "txt", "md", "csv", "json", "xml", "epub", "mobi", "ics", "vcf",
+        "mpg", "mpeg", "wmv", "flv", "psd", "ai", "eps", "ttf", "otf", "woff", "woff2"
+    )
+
+    /** Hosts whose media links are direct files even when the path has no extension. */
+    private val DIRECT_MEDIA_HOSTS = setOf(
+        "i.imgur.com", "imgur.com", "images.unsplash.com", "media.tenor.com",
+        "i.redd.it", "pbs.twimg.com", "cdn.discordapp.com", "media.giphy.com"
+    )
 
     private val _state = MutableStateFlow(ClipboardState())
     val state: StateFlow<ClipboardState> = _state.asStateFlow()
@@ -140,6 +180,212 @@ object ClipboardHandoff {
     fun clear() {
         lastHash = ""
         _state.value = ClipboardState(version = _state.value.version + 1)
+    }
+
+    /** Classifies shared text so both the phone and the PC page can offer smart actions. */
+    fun kindOf(text: String): ClipboardKind = when {
+        text.isBlank() -> ClipboardKind.NONE
+        normalizeLink(text) != null -> ClipboardKind.LINK
+        else -> ClipboardKind.TEXT
+    }
+
+    /**
+     * Returns the trimmed HTTP/HTTPS URL when [raw] is one single link, or null for
+     * ordinary text, code snippets and anything with whitespace in the middle.
+     */
+    fun normalizeLink(raw: String): String? {
+        val value = raw.trim()
+        if (value.isEmpty() || value.length > 2048) return null
+        if (value.any { it.isWhitespace() }) return null
+        val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.trim().orEmpty()
+        if (host.isEmpty() || host.any { it.isWhitespace() }) return null
+        return value
+    }
+
+    /** True when [raw] is an HTTP(S) link that looks like a direct file or image. */
+    fun isDownloadableLink(raw: String): Boolean {
+        val value = normalizeLink(raw) ?: return false
+        val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        if (host in DIRECT_MEDIA_HOSTS) return true
+        val segment = uri.path.orEmpty().substringAfterLast('/').lowercase()
+        val dot = segment.lastIndexOf('.')
+        if (dot > 0 && dot < segment.length - 1) {
+            val extension = segment.substring(dot + 1)
+            if (extension in DOWNLOADABLE_EXTENSIONS) return true
+        }
+        // Query links such as ?file=photo.png or ?filename=report.pdf.
+        val query = uri.query.orEmpty().lowercase()
+        if (query.isNotEmpty()) {
+            query.split('&').forEach { pair ->
+                val key = pair.substringBefore('=')
+                val rawValue = pair.substringAfter('=', "")
+                if (key in setOf("file", "filename", "download", "name", "format")) {
+                    val ext = rawValue.substringAfterLast('.', "")
+                    if (ext in DOWNLOADABLE_EXTENSIONS) return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Downloads an HTTP(S) link shared through the clipboard into Downloads/Kineto
+     * (or the user's chosen folder), following redirects. Runs on an IO thread.
+     */
+    suspend fun saveLink(context: Context, rawUrl: String): Result<SavedLinkFile> =
+        withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            try {
+                val value = normalizeLink(rawUrl)
+                    ?: throw IllegalArgumentException("That is not a valid http or https link.")
+                val connection = openDownload(value)
+                try {
+                    val responseMime = connection.contentType
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.lowercase()
+                        ?.takeIf { it.contains('/') }
+                        ?: "application/octet-stream"
+                    val headerName = fileNameFromDisposition(
+                        connection.getHeaderField("Content-Disposition")
+                    )
+                    var displayName = sanitizeDownloadName(
+                        headerName ?: fileNameFromUrl(value) ?: "download"
+                    )
+                    if (!displayName.contains('.') && responseMime != "application/octet-stream") {
+                        val extension = MimeTypeMap.getSingleton()
+                            .getExtensionFromMimeType(responseMime)
+                        if (!extension.isNullOrBlank()) displayName = "$displayName.$extension"
+                    }
+                    val input = connection.inputStream ?: throw IOException("No file data returned")
+                    val declaredSize = connection.contentLengthLong.takeIf { it > 0L } ?: 0L
+                    val saved = NearbyFileStore.save(
+                        context = appContext,
+                        rawName = displayName,
+                        input = input,
+                        skipIdentical = false,
+                        expectedSize = declaredSize,
+                        treeUri = AppPreferences.saveTree(appContext)
+                    )
+                    val uri = saved.uri ?: throw IOException("Could not save the file")
+                    val actualName = displayNameOf(appContext, uri) ?: displayName
+                    val mime = if (responseMime != "application/octet-stream") {
+                        responseMime
+                    } else {
+                        NearbyFileStore.mimeFor(actualName)
+                    }
+                    Result.success(
+                        SavedLinkFile(
+                            fileName = actualName,
+                            mimeType = mime,
+                            sizeBytes = saved.sizeBytes,
+                            uri = uri
+                        )
+                    )
+                } finally {
+                    runCatching { connection.disconnect() }
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    private fun openDownload(rawUrl: String): HttpURLConnection {
+        var current = URL(rawUrl)
+        var redirects = 0
+        while (true) {
+            val connection = (current.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "Kineto")
+                setRequestProperty("Accept", "*/*")
+            }
+            val code = try {
+                connection.responseCode
+            } catch (e: Exception) {
+                runCatching { connection.disconnect() }
+                throw e
+            }
+            if (code in 300..399) {
+                val location = connection.getHeaderField("Location")
+                runCatching { connection.disconnect() }
+                if (location.isNullOrBlank() || redirects >= 5) {
+                    throw IOException("HTTP $code")
+                }
+                val next = runCatching { URL(current, location) }.getOrNull()
+                    ?: throw IOException("Bad redirect")
+                val scheme = next.protocol.lowercase()
+                if (scheme != "http" && scheme != "https") {
+                    throw IOException("Unsupported redirect")
+                }
+                current = next
+                redirects++
+                continue
+            }
+            if (code !in 200..299) {
+                runCatching { connection.disconnect() }
+                throw IOException("HTTP $code")
+            }
+            return connection
+        }
+    }
+
+    private fun fileNameFromDisposition(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val encoded = Regex("filename\\*\\s*=\\s*(?:UTF-8|utf-8)''([^;]+)")
+            .find(header)?.groupValues?.getOrNull(1)?.trim()
+        if (!encoded.isNullOrBlank()) {
+            return runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrNull()
+        }
+        val quoted = Regex("filename\\s*=\\s*\"([^\"]+)\"")
+            .find(header)?.groupValues?.getOrNull(1)?.trim()
+        if (!quoted.isNullOrBlank()) return quoted
+        return Regex("filename\\s*=\\s*([^;\\s]+)")
+            .find(header)?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    private fun fileNameFromUrl(rawUrl: String): String? {
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return null
+        val segment = uri.path.orEmpty().substringAfterLast('/')
+        if (segment.isBlank()) return null
+        return runCatching {
+            URLDecoder.decode(segment.replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(segment)
+    }
+
+    private fun sanitizeDownloadName(raw: String): String {
+        val cleaned = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\r\\n\\t\"\\\\:*?<>|]"), "_")
+            .trim()
+        val safe = cleaned.ifBlank { "download" }
+        if (safe.length <= 120) return safe
+        val dot = safe.lastIndexOf('.')
+        val extension = if (dot in 1 until safe.length - 1) safe.substring(dot) else ""
+        return safe.substring(0, (120 - extension.length).coerceAtLeast(1)) + extension
+    }
+
+    private fun displayNameOf(context: Context, uri: Uri): String? = try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0 && !cursor.isNull(index)) cursor.getString(index) else null
+            } else {
+                null
+            }
+        }
+    } catch (e: Exception) {
+        null
     }
 
     private fun clipText(context: Context, clip: ClipData): String? =

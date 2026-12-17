@@ -208,7 +208,6 @@ fun NearbyHome(
     val autoHideVisible by viewModel.autoHideVisible.collectAsState()
     val skipIdentical by viewModel.skipIdenticalFiles.collectAsState()
     val recentPeers by viewModel.recentPeers.collectAsState()
-    val offer by LanInbox.offer.collectAsState()
 
     // Hotspot vs Wi-Fi only changes the status label, so a slow poll is enough.
     var hotspotActive by remember { mutableStateOf(false) }
@@ -1142,39 +1141,6 @@ fun NearbyHome(
         )
     }
 
-    val incomingOffer = offer
-    if (incomingOffer != null) {
-        AlertDialog(
-            onDismissRequest = { LanInbox.decide(incomingOffer.id, false) },
-            title = { Text("Incoming over Wi-Fi") },
-            text = {
-                Text(
-                    "${incomingOffer.deviceName} wants to send " +
-                        if (incomingOffer.fileCount == 1) "1 file." else "${incomingOffer.fileCount} files."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    LanInbox.decide(incomingOffer.id, true)
-                    // Manual accept must open the receive animation too, exactly like
-                    // an auto-accepted offer does on the server side.
-                    NearbyTransferManager.beginLanReceive(
-                        deviceName = incomingOffer.deviceName,
-                        fileCount = incomingOffer.fileCount,
-                        totalBytes = incomingOffer.totalBytes
-                    )
-                }) {
-                    Text("Accept")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { LanInbox.decide(incomingOffer.id, false) }) {
-                    Text("Decline")
-                }
-            }
-        )
-    }
-
     if (showSetup) {
         ModalBottomSheet(
             onDismissRequest = { showSetup = false },
@@ -1784,4 +1750,71 @@ private fun humanBytes(bytes: Long): String = when {
     bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
     bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
     else -> "$bytes B"
+}
+
+/**
+ * Global one-tap trust prompt (no PIN). Drawn above every tab for an unknown phone offer
+ * or a PC browser asking to connect. Closes itself after 60 seconds (counts as Decline).
+ */
+@Composable
+internal fun TrustPromptDialog() {
+    val context = LocalContext.current
+    val grouped = LocalGroupedColors.current
+    val prompt = LanInbox.trustPrompt.collectAsState().value ?: return
+    val isPc = prompt.kind == LanInbox.KIND_PC
+    LaunchedEffect(prompt.id, prompt.expiresAt) {
+        val remaining = prompt.expiresAt - System.currentTimeMillis()
+        if (remaining > 0L) delay(remaining + 40L)
+        LanInbox.expireStale()
+    }
+
+    fun answer(choice: LanInbox.TrustChoice) {
+        LanInbox.answerTrust(context, prompt.id, choice)
+        if (!isPc && choice != LanInbox.TrustChoice.DECLINE) {
+            // Manual accept must open the receive animation too, exactly like an
+            // auto-accepted offer does on the server side.
+            NearbyTransferManager.beginLanReceive(
+                deviceName = prompt.deviceName,
+                fileCount = prompt.fileCount,
+                totalBytes = prompt.totalBytes
+            )
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { answer(LanInbox.TrustChoice.DECLINE) },
+        title = { Text(if (isPc) "New PC wants to connect" else "Incoming over Wi-Fi") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (isPc) {
+                        "${prompt.deviceName} wants to connect to this phone."
+                    } else {
+                        "${prompt.deviceName} wants to send " +
+                            if (prompt.fileCount == 1) "1 file." else "${prompt.fileCount} files."
+                    }
+                )
+                Text(
+                    text = "Always trust skips this prompt next time. This closes by itself in 60 seconds.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = grouped.onPill
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { answer(LanInbox.TrustChoice.ALWAYS) }) {
+                Text("Always trust")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { answer(LanInbox.TrustChoice.DECLINE) }) {
+                    Text("Decline")
+                }
+                TextButton(onClick = { answer(LanInbox.TrustChoice.ONCE) }) {
+                    Text("Accept once")
+                }
+            }
+        }
+    )
 }

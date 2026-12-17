@@ -93,6 +93,8 @@ object LanSender {
             .put("deviceName", localName(context))
             .put("fileCount", files.size)
             .put("totalBytes", total)
+            // Persistent id so the receiver can skip its one-tap prompt once trusted.
+            .put("instanceId", LanDiscovery.instanceId)
             .toString()
 
         val id = offer("$base/api/peer/offer", body)

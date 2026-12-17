@@ -416,6 +416,67 @@
 
     .clipboard-meta { margin: 0; }
 
+    .clip-link-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .clip-link-note { font-size: 12.5px; color: var(--muted); }
+
+    /* ---------- auto-save option ---------- */
+    .option-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 18px;
+        border-bottom: 1px solid var(--line);
+        flex-wrap: wrap;
+    }
+
+    .option-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 600;
+        font-size: 14px;
+        cursor: pointer;
+    }
+
+    .option-toggle input[type="checkbox"] {
+        width: 18px;
+        height: 18px;
+        accent-color: var(--accent);
+        cursor: pointer;
+    }
+
+    .option-hint { margin: 0; font-size: 12.5px; color: var(--muted); }
+
+    /* ---------- full page drop overlay ---------- */
+    .drop-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 90;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: rgba(10, 17, 40, .84);
+        backdrop-filter: blur(6px);
+        pointer-events: none;
+    }
+
+    .drop-overlay-inner {
+        display: grid;
+        gap: 8px;
+        justify-items: center;
+        text-align: center;
+        width: min(460px, 100%);
+        padding: 36px 28px;
+        border: 2px dashed var(--accent-hover);
+        border-radius: 22px;
+        background: color-mix(in srgb, var(--accent) 14%, var(--surface-card));
+        box-shadow: var(--shadow);
+    }
+
+    .drop-overlay-inner strong { font-size: 19px; }
+    .drop-overlay-inner span { font-size: 13.5px; color: var(--muted); }
+
     /* ---------- upload ---------- */
     .drop {
         margin: 16px 18px;
@@ -567,20 +628,33 @@
                 <small>Phone to PC, no cable app</small>
             </div>
         </div>
-        <h1>Connect to your phone</h1>
-        <p class="sub">Enter the 4-digit PIN shown in the Kineto app.</p>
-        <form id="pinForm" novalidate>
-            <!-- The digits stay visible, so a typo is easy to see. A password manager must
-                 not fill an old value. -->
-            <input id="pinInput" class="pin-input" type="text" inputmode="numeric"
-                   autocomplete="off" autocorrect="off" autocapitalize="off"
-                   spellcheck="false" maxlength="4" pattern="[0-9]{4}"
-                   placeholder="0000" aria-label="4-digit PIN">
+        <!-- One-tap trust: no PIN to type. The phone shows Always trust / Accept once / Decline. -->
+        <div id="trustBox">
+            <h1>Connect to your phone</h1>
+            <p class="sub" id="trustStatus">Approve this PC on your phone.</p>
             <div class="pin-actions">
-                <button id="connectBtn" class="btn primary wide" type="submit">Connect</button>
+                <button id="trustRetryBtn" class="btn primary wide" type="button" hidden>Try again</button>
             </div>
-        </form>
-        <p class="hint" id="pinHint">Keep this PC on the same Wi-Fi or USB tethering network as the phone.</p>
+            <p class="hint" id="trustHint">Tap "Always trust" or "Accept once" on the phone. This PC is remembered after "Always trust".</p>
+            <button id="usePinBtn" class="link" type="button">Use PIN instead</button>
+        </div>
+        <div id="pinBox" hidden>
+            <h1>Connect to your phone</h1>
+            <p class="sub">Enter the 4-digit PIN shown in the Kineto app.</p>
+            <form id="pinForm" novalidate>
+                <!-- The digits stay visible, so a typo is easy to see. A password manager must
+                     not fill an old value. -->
+                <input id="pinInput" class="pin-input" type="text" inputmode="numeric"
+                       autocomplete="off" autocorrect="off" autocapitalize="off"
+                       spellcheck="false" maxlength="4" pattern="[0-9]{4}"
+                       placeholder="0000" aria-label="4-digit PIN">
+                <div class="pin-actions">
+                    <button id="connectBtn" class="btn primary wide" type="submit">Connect</button>
+                </div>
+            </form>
+            <p class="hint" id="pinHint">Keep this PC on the same Wi-Fi or USB tethering network as the phone.</p>
+            <button id="useTrustBtn" class="link" type="button">Approve on phone instead</button>
+        </div>
         <!-- HTTPS only: the PC installs this file once and then trusts the link. -->
         <p class="hint" id="certHint" hidden>
             The browser may warn about this phone's certificate.
@@ -624,11 +698,19 @@
             <div class="card-head">
                 <h2>Files from your phone</h2>
                 <div class="row-actions">
-                    <button id="downloadAllBtn" class="btn tiny" type="button" disabled>Download all</button>
-                    <button id="downloadSelectedBtn" class="btn tiny" type="button" disabled>Download selected</button>
+                    <button id="downloadAllBtn" class="btn tiny" type="button" disabled>Save all</button>
+                    <button id="downloadSelectedBtn" class="btn tiny" type="button" disabled>Save selected</button>
                     <button id="refreshBtn" class="btn ghost tiny" type="button">Refresh</button>
                     <button id="clearBtn" class="btn ghost danger tiny" type="button">Clear queue</button>
                 </div>
+            </div>
+
+            <div class="option-row">
+                <label class="option-toggle" for="autoSaveToggle">
+                    <input id="autoSaveToggle" type="checkbox">
+                    <span>Auto-save incoming files</span>
+                </label>
+                <span id="autoSaveHint" class="option-hint">Off: press Save on each file.</span>
             </div>
 
             <div id="emptyState" class="empty">
@@ -651,11 +733,32 @@
             </div>
             <div class="clipboard-body">
                 <textarea id="clipboardInput" class="clipboard-input" rows="4"
-                          placeholder="Type or paste text to send to your phone"></textarea>
-                <div class="row-actions">
-                    <button id="clipboardSendBtn" class="btn accent" type="button">Send to Phone</button>
+                          placeholder="Type, paste or send clipboard text or a link"></textarea>
+                <div id="clipboardLinkActions" class="clip-link-actions" hidden>
+                    <button id="clipboardOpenLinkBtn" class="btn tiny accent" type="button">Open link</button>
+                    <button id="clipboardSaveLinkBtn" class="btn tiny" type="button" hidden>Save</button>
+                    <span id="clipboardLinkNote" class="clip-link-note"></span>
                 </div>
-                <p id="clipboardMeta" class="hint clipboard-meta">Ctrl+Enter also sends.</p>
+                <div class="row-actions">
+                    <button id="clipboardSendBtn" class="btn accent" type="button">Send clipboard</button>
+                </div>
+                <p id="clipboardMeta" class="hint clipboard-meta">Ctrl+Enter sends your clipboard or the text in the box.</p>
+            </div>
+        </section>
+
+        <section class="card" id="scratchpadCard">
+            <div class="card-head">
+                <h2>Scratchpad</h2>
+                <div class="row-actions">
+                    <span class="pill" id="scratchpadStatus">Empty</span>
+                    <button id="scratchpadCopyBtn" class="btn tiny accent" type="button">Copy</button>
+                    <button id="scratchpadClearBtn" class="btn ghost danger tiny" type="button">Clear</button>
+                </div>
+            </div>
+            <div class="clipboard-body">
+                <textarea id="scratchpadInput" class="clipboard-input" rows="4"
+                          placeholder="Notes and links shared live between phone and PC"></textarea>
+                <p id="scratchpadMeta" class="hint clipboard-meta">Changes sync live with the Scratchpad on your phone.</p>
             </div>
         </section>
 
@@ -664,8 +767,8 @@
                 <h2>Send files to your phone</h2>
             </div>
             <div id="drop" class="drop">
-                <p><strong>Drop files here</strong> or <button id="chooseBtn" class="link" type="button">browse your PC</button></p>
-                <p class="hint">Saved to Downloads/Kineto on the phone.</p>
+                <p><strong>Drop files anywhere on this page</strong> or <button id="chooseBtn" class="link" type="button">browse your PC</button></p>
+                <p class="hint">Saved to Downloads/Kineto on the phone. Ctrl+V outside a text box pastes an image or text to the phone too.</p>
                 <input id="fileInput" type="file" multiple hidden>
             </div>
             <ul id="uploadList" class="upload-list" hidden></ul>
@@ -680,11 +783,21 @@
     <div id="toasts" class="toasts" aria-live="polite"></div>
 </div>
 
+<!-- Full-page drag target: dropping files anywhere on the app queues them. -->
+<div id="dropOverlay" class="drop-overlay" hidden aria-hidden="true">
+    <div class="drop-overlay-inner">
+        <strong>Drop files anywhere to send to your phone</strong>
+        <span>They upload straight to the phone queue.</span>
+    </div>
+</div>
+
 <script>
     "use strict";
 
     const state = {
         pin: null,
+        trusted: false,
+        trustTimer: null,
         files: [],
         selected: new Set(),
         etag: null,
@@ -694,6 +807,17 @@
         clipboardAt: 0,
         clipboardVersion: -1,
         clipboardSource: "NONE",
+        clipboardDirty: false,
+        scratchVersion: -1,
+        scratchAt: 0,
+        scratchSource: "NONE",
+        scratchIncognito: false,
+        scratchDirty: false,
+        scratchTimer: null,
+        autoSave: false,
+        filesReady: false,
+        seenFileIds: new Set(),
+        autoSaveQueue: [],
         player: null,
         playingId: null
     };
@@ -702,11 +826,37 @@
     const VIDEO_TYPES = ["mp4", "webm", "mov", "m4v"];
     const AUDIO_TYPES = ["mp3", "m4a", "wav", "ogg", "aac"];
 
+    /* Link extensions that point at a downloadable file or image. */
+    const DOWNLOADABLE_EXTENSIONS = new Set([
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "avif", "ico",
+        "tif", "tiff", "mp4", "mov", "webm", "mkv", "avi", "m4v", "3gp",
+        "mp3", "m4a", "wav", "flac", "ogg", "oga", "opus", "aac",
+        "pdf", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso",
+        "apk", "exe", "msi", "dmg", "deb", "rpm",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+        "txt", "md", "csv", "json", "xml", "epub", "mobi", "ics", "vcf",
+        "mpg", "mpeg", "wmv", "flv", "psd", "ai", "eps", "ttf", "otf", "woff", "woff2"
+    ]);
+
+    const DIRECT_MEDIA_HOSTS = new Set([
+        "i.imgur.com", "imgur.com", "images.unsplash.com", "media.tenor.com",
+        "i.redd.it", "pbs.twimg.com", "cdn.discordapp.com", "media.giphy.com"
+    ]);
+
+    const AUTO_SAVE_KEY = "kineto_auto_save";
+
     const uploadQueue = [];
 
     const el = (id) => document.getElementById(id);
     const pinView = el("pinView");
     const appView = el("appView");
+    const trustBox = el("trustBox");
+    const trustStatus = el("trustStatus");
+    const trustHint = el("trustHint");
+    const trustRetryBtn = el("trustRetryBtn");
+    const usePinBtn = el("usePinBtn");
+    const pinBox = el("pinBox");
+    const useTrustBtn = el("useTrustBtn");
     const pinForm = el("pinForm");
     const pinInput = el("pinInput");
     const pinHint = el("pinHint");
@@ -736,6 +886,18 @@
     const clipboardCopyBtn = el("clipboardCopyBtn");
     const clipboardSendBtn = el("clipboardSendBtn");
     const clipboardClearBtn = el("clipboardClearBtn");
+    const clipboardLinkActions = el("clipboardLinkActions");
+    const clipboardOpenLinkBtn = el("clipboardOpenLinkBtn");
+    const clipboardSaveLinkBtn = el("clipboardSaveLinkBtn");
+    const clipboardLinkNote = el("clipboardLinkNote");
+    const scratchpadInput = el("scratchpadInput");
+    const scratchpadStatus = el("scratchpadStatus");
+    const scratchpadMeta = el("scratchpadMeta");
+    const scratchpadCopyBtn = el("scratchpadCopyBtn");
+    const scratchpadClearBtn = el("scratchpadClearBtn");
+    const autoSaveToggle = el("autoSaveToggle");
+    const autoSaveHint = el("autoSaveHint");
+    const dropOverlay = el("dropOverlay");
     const playerCard = el("playerCard");
     const playerSlot = el("playerSlot");
     const playerName = el("playerName");
@@ -760,6 +922,63 @@
 
     function pinQuery() {
         return "pin=" + encodeURIComponent(state.pin || "");
+    }
+
+    /* ---------------- trusted device id ---------------- */
+
+    /* A random id kept in localStorage. The phone stores it after "Always trust", so
+       this browser needs no PIN the next time it connects. */
+    const CLIENT_KEY = "kineto_client_id";
+
+    function loadClientId() {
+        try {
+            let value = localStorage.getItem(CLIENT_KEY);
+            if (!value || value.length < 8) {
+                const random = (window.crypto && crypto.randomUUID)
+                    ? crypto.randomUUID()
+                    : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+                value = "pc-" + random;
+                localStorage.setItem(CLIENT_KEY, value);
+            }
+            return value;
+        } catch (error) {
+            return "pc-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+        }
+    }
+
+    function detectClientName() {
+        const ua = navigator.userAgent || "";
+        let browser = "Browser";
+        if (/Edg\//.test(ua)) browser = "Edge";
+        else if (/OPR\//.test(ua)) browser = "Opera";
+        else if (/Firefox\//.test(ua)) browser = "Firefox";
+        else if (/Chrome\//.test(ua)) browser = "Chrome";
+        else if (/Safari\//.test(ua)) browser = "Safari";
+        let os = "";
+        if (/Windows/.test(ua)) os = "Windows";
+        else if (/Mac OS X/.test(ua) || /Macintosh/.test(ua)) os = "macOS";
+        else if (/Android/.test(ua)) os = "Android";
+        else if (/iPhone|iPad/.test(ua)) os = "iOS";
+        else if (/Linux/.test(ua)) os = "Linux";
+        return os ? browser + " on " + os : browser;
+    }
+
+    const clientId = loadClientId();
+    const clientName = detectClientName();
+
+    function clientHeaders(extra) {
+        const headers = Object.assign({}, extra || {});
+        headers["X-Kineto-Client-Id"] = clientId;
+        headers["X-Kineto-Client-Name"] = clientName;
+        return headers;
+    }
+
+    function clientQuery() {
+        return "cid=" + encodeURIComponent(clientId);
+    }
+
+    function hasAccess() {
+        return !!(state.pin || state.trusted);
     }
 
     /* The PIN from ?pin= is kept for this tab only, so a reload needs no typing. */
@@ -788,6 +1007,70 @@
             index++;
         }
         return (index === 0 ? Math.round(size) : size.toFixed(1)) + " " + units[index];
+    }
+
+    /* Returns the trimmed URL when the text is one HTTP(S) link, else null. */
+    function normalizeLink(raw) {
+        const value = String(raw || "").trim();
+        if (!value || value.length > 2048 || /\s/.test(value)) return null;
+        let parsed;
+        try {
+            parsed = new URL(value);
+        } catch (error) {
+            return null;
+        }
+        const scheme = parsed.protocol.toLowerCase();
+        if (scheme !== "http:" && scheme !== "https:") return null;
+        if (!parsed.hostname) return null;
+        return value;
+    }
+
+    /* True when the HTTP(S) link looks like a direct file or image. */
+    function isDownloadableLink(raw) {
+        const value = normalizeLink(raw);
+        if (!value) return false;
+        let parsed;
+        try {
+            parsed = new URL(value);
+        } catch (error) {
+            return false;
+        }
+        const host = (parsed.hostname || "").toLowerCase();
+        if (DIRECT_MEDIA_HOSTS.has(host)) return true;
+        const path = parsed.pathname || "";
+        const segment = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+        const dot = segment.lastIndexOf(".");
+        if (dot > 0 && dot < segment.length - 1) {
+            if (DOWNLOADABLE_EXTENSIONS.has(segment.slice(dot + 1))) return true;
+        }
+        const query = (parsed.search || "").replace(/^\?/, "").toLowerCase();
+        if (query) {
+            const pairs = query.split("&");
+            for (const pair of pairs) {
+                const key = pair.split("=")[0];
+                const rawValue = pair.indexOf("=") >= 0 ? pair.slice(pair.indexOf("=") + 1) : "";
+                if (["file", "filename", "download", "name", "format"].indexOf(key) >= 0) {
+                    const ext = rawValue.split(".").pop() || "";
+                    if (ext !== rawValue && DOWNLOADABLE_EXTENSIONS.has(ext)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function loadAutoSave() {
+        try { return localStorage.getItem(AUTO_SAVE_KEY) === "1"; } catch (error) { return false; }
+    }
+
+    function saveAutoSave(enabled) {
+        try { localStorage.setItem(AUTO_SAVE_KEY, enabled ? "1" : "0"); } catch (error) { /* private mode */ }
+    }
+
+    function updateAutoSaveUi() {
+        autoSaveToggle.checked = state.autoSave;
+        autoSaveHint.textContent = state.autoSave
+            ? "On: new files from your phone save automatically."
+            : "Off: press Save on each file.";
     }
 
     function typeLabel(mime) {
@@ -827,23 +1110,147 @@
 
     /* ---------------- screens ---------------- */
 
+    function stopTrustPolling() {
+        if (state.trustTimer) {
+            clearTimeout(state.trustTimer);
+            state.trustTimer = null;
+        }
+    }
+
+    function showPinBox(message, warn) {
+        stopTrustPolling();
+        trustBox.hidden = true;
+        pinBox.hidden = false;
+        setHint(message || "", !!warn);
+        pinInput.focus();
+    }
+
+    function showTrustBox() {
+        pinBox.hidden = true;
+        trustBox.hidden = false;
+    }
+
     function requirePin(message) {
         closePlayer();
         forgetPin();
         state.pin = null;
+        state.trusted = false;
         state.etag = null;
         state.files = [];
         state.selected.clear();
+        state.filesReady = false;
+        state.seenFileIds.clear();
+        state.autoSaveQueue.length = 0;
         resetClipboard();
+        resetScratchpad();
         if (state.pollTimer) {
             clearInterval(state.pollTimer);
             state.pollTimer = null;
         }
         appView.hidden = true;
         pinView.hidden = false;
-        setHint(message, true);
+        showPinBox(message, true);
         pinInput.value = "";
         pinInput.focus();
+    }
+
+    /* ---------------- one-tap trust flow ---------------- */
+
+    function enterApp() {
+        stopTrustPolling();
+        pinView.hidden = true;
+        appView.hidden = false;
+        if (history.replaceState) {
+            history.replaceState(null, "", location.pathname);
+        }
+        render();
+        startPolling();
+        fetchFiles(true);
+        fetchClipboard(true);
+        fetchScratchpad(true);
+    }
+
+    function setTrustStatus(text, warn) {
+        trustStatus.textContent = text;
+        trustStatus.classList.toggle("warn", !!warn);
+    }
+
+    function applyTrustState(trustState) {
+        if (trustState === "trusted") {
+            state.trusted = true;
+            setTrustStatus("Approved. Connecting...", false);
+            enterApp();
+            return;
+        }
+        if (trustState === "declined") {
+            stopTrustPolling();
+            setTrustStatus("This PC was declined on the phone.", true);
+            trustRetryBtn.hidden = false;
+            return;
+        }
+        if (trustState === "unknown") {
+            showPinBox("Enter the 4-digit PIN shown in the app.", false);
+            return;
+        }
+        // pending: the phone is showing the one-tap prompt right now.
+        trustRetryBtn.hidden = true;
+        setTrustStatus("Approve this PC on your phone.", false);
+        scheduleTrustPoll(1500);
+    }
+
+    function scheduleTrustPoll(delay) {
+        stopTrustPolling();
+        state.trustTimer = setTimeout(pollTrust, delay);
+    }
+
+    async function pollTrust() {
+        state.trustTimer = null;
+        if (hasAccess() || (!pinView.hidden && pinBox.hidden === false)) return;
+        try {
+            const response = await fetch("/api/trust/status", {
+                headers: clientHeaders(),
+                cache: "no-store"
+            });
+            if (response.status === 404) {
+                // Older phone build without the trust routes: fall back to the PIN form.
+                showPinBox("Enter the 4-digit PIN shown in the app.", false);
+                return;
+            }
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            const data = await response.json();
+            applyTrustState(data && data.state);
+        } catch (error) {
+            setTrustStatus("Waiting for the phone...", false);
+            scheduleTrustPoll(2500);
+        }
+    }
+
+    function startTrustFlow(askAgain) {
+        showTrustBox();
+        state.pin = null;
+        state.trusted = false;
+        trustRetryBtn.hidden = true;
+        setTrustStatus(askAgain ? "Asking the phone again..." : "Approve this PC on your phone.", false);
+        if (!askAgain) {
+            scheduleTrustPoll(150);
+            return;
+        }
+        stopTrustPolling();
+        fetch("/api/trust/request", {
+            method: "POST",
+            headers: clientHeaders(),
+            cache: "no-store"
+        }).then(async (response) => {
+            if (response.status === 404) {
+                showPinBox("Enter the 4-digit PIN shown in the app.", false);
+                return;
+            }
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            applyTrustState((await response.json()).state);
+        }).catch(() => {
+            setTrustStatus("Cannot reach the phone. Check the link and the network.", true);
+            trustRetryBtn.hidden = false;
+        });
     }
 
     async function connect(rawPin) {
@@ -857,6 +1264,7 @@
         setHint("Connecting...", false);
         try {
             const response = await fetch("/api/files?pin=" + encodeURIComponent(pin), {
+                headers: clientHeaders(),
                 cache: "no-store"
             });
 
@@ -875,21 +1283,14 @@
 
             const data = await response.json();
             state.pin = pin;
+            state.trusted = false;
             rememberPin(pin);
             state.etag = response.headers.get("ETag");
             state.files = Array.isArray(data.items) ? data.items : [];
             state.selected.clear();
             pinInput.value = pin;
-
-            pinView.hidden = true;
-            appView.hidden = false;
             setHint("", false);
-            if (history.replaceState) {
-                history.replaceState(null, "", location.pathname);
-            }
-            render();
-            startPolling();
-            fetchClipboard(true);
+            enterApp();
         } catch (error) {
             setHint("Cannot reach the phone. Check the link and the network.", true);
         } finally {
@@ -900,13 +1301,13 @@
     /* ---------------- data ---------------- */
 
     async function fetchFiles(force) {
-        if (!state.pin) return;
-        const headers = {};
-        if (!force && state.etag) headers["If-None-Match"] = state.etag;
+        if (!hasAccess()) return;
+        const extra = {};
+        if (!force && state.etag) extra["If-None-Match"] = state.etag;
 
         try {
             const response = await fetch("/api/files?" + pinQuery(), {
-                headers: headers,
+                headers: clientHeaders(extra),
                 cache: "no-store"
             });
 
@@ -934,8 +1335,26 @@
                 if (!ids.has(id)) state.selected.delete(id);
             });
 
+            const arriving = [];
+            if (!state.filesReady) {
+                // First list after connecting is the starting point, not new arrivals.
+                state.filesReady = true;
+                state.files.forEach((file) => state.seenFileIds.add(file.id));
+            } else {
+                state.files.forEach((file) => {
+                    if (!state.seenFileIds.has(file.id)) {
+                        state.seenFileIds.add(file.id);
+                        arriving.push(file);
+                    }
+                });
+            }
+
             setConnected(true);
             render();
+
+            if (arriving.length && state.autoSave) {
+                queueAutoSave(arriving);
+            }
         } catch (error) {
             setConnected(false);
         }
@@ -949,6 +1368,7 @@
             if (!document.hidden) {
                 fetchFiles(false);
                 fetchClipboard(false);
+                fetchScratchpad(false);
             }
         }, 2000);
     }
@@ -1023,7 +1443,7 @@
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn tiny accent";
-        button.textContent = "Download";
+        button.textContent = "Save";
         button.addEventListener("click", () => downloadFiles([file]));
         actions.appendChild(button);
 
@@ -1044,7 +1464,8 @@
     }
 
     function streamUrl(file) {
-        return "/api/stream?id=" + encodeURIComponent(file.id) + "&" + pinQuery();
+        return "/api/stream?id=" + encodeURIComponent(file.id) + "&" + pinQuery() +
+            "&" + clientQuery();
     }
 
     function closePlayer() {
@@ -1076,7 +1497,7 @@
         media.preload = "metadata";
         media.src = streamUrl(file);
         media.addEventListener("error", () => {
-            toast("This file will not play in the browser. Use Download.", "error");
+            toast("This file will not play in the browser. Use Save.", "error");
         });
 
         playerSlot.appendChild(media);
@@ -1101,6 +1522,28 @@
         return days + (days === 1 ? " day ago" : " days ago");
     }
 
+    function clipboardLinkInfo() {
+        const url = normalizeLink(clipboardInput.value);
+        return { url: url, downloadable: url ? isDownloadableLink(url) : false };
+    }
+
+    function updateClipboardLinks() {
+        const info = clipboardLinkInfo();
+        clipboardLinkActions.hidden = !info.url;
+        clipboardSaveLinkBtn.hidden = !info.downloadable;
+        if (info.url) {
+            clipboardLinkNote.textContent = info.downloadable
+                ? "Direct file link detected."
+                : "Link detected.";
+            clipboardMeta.textContent = info.downloadable
+                ? "Open the link on this PC or press Save to download the file to this PC."
+                : "Press Open link to view it in a new tab on this PC.";
+        } else {
+            clipboardLinkNote.textContent = "";
+            clipboardMeta.textContent = "Ctrl+Enter sends your clipboard or the text in the box.";
+        }
+    }
+
     function updateClipboardStatus() {
         const hasText = !!clipboardInput.value.trim();
         let label = "Ready";
@@ -1112,6 +1555,7 @@
             label = "Ready to send";
         }
         clipboardStatus.textContent = label;
+        updateClipboardLinks();
     }
 
     function resetClipboard() {
@@ -1119,6 +1563,7 @@
         state.clipboardAt = 0;
         state.clipboardVersion = -1;
         state.clipboardSource = "NONE";
+        state.clipboardDirty = false;
         updateClipboardStatus();
     }
 
@@ -1133,37 +1578,46 @@
         state.clipboardSource = source;
         state.clipboardAt = at;
         // Never overwrite a half-typed note on the PC.
-        if (grew && text && !focused) clipboardInput.value = text;
+        if (grew && text && !focused) {
+            clipboardInput.value = text;
+            state.clipboardDirty = false;
+        }
         updateClipboardStatus();
         return { grew, text, source };
     }
 
     async function fetchClipboard(force) {
-        if (!state.pin) return;
+        if (!hasAccess()) return;
         try {
-            const response = await fetch("/api/clipboard?" + pinQuery(), { cache: "no-store" });
+            const response = await fetch("/api/clipboard?" + pinQuery(), {
+                headers: clientHeaders(),
+                cache: "no-store"
+            });
             if (!response.ok) return;
             const data = await response.json();
             const before = state.clipboardVersion;
             const result = applyClipboard(data);
             if (force && result.text && document.activeElement !== clipboardInput) {
                 clipboardInput.value = result.text;
+                state.clipboardDirty = false;
+                updateClipboardStatus();
             }
             // Tell the user only when the phone sent something new.
             if (before >= 0 && result.grew && result.source === "PHONE" && result.text) {
-                toast("New text from your phone. Press Copy to use it.", "ok");
+                const isLink = !!normalizeLink(result.text);
+                toast(
+                    isLink
+                        ? "New link from your phone. Open it or Save it here."
+                        : "New text from your phone. Press Copy to use it.",
+                    "ok"
+                );
             }
         } catch (error) {
             // The file poll already shows the connection state.
         }
     }
 
-    async function copyClipboard() {
-        const value = clipboardInput.value;
-        if (!value) {
-            toast("There is no text to copy.", "error");
-            return;
-        }
+    async function copyTextToPc(value, okMessage) {
         try {
             if (navigator.clipboard && window.isSecureContext) {
                 await navigator.clipboard.writeText(value);
@@ -1179,23 +1633,54 @@
                 document.execCommand("copy");
                 area.remove();
             }
-            toast("Copied. Paste it where you need it.", "ok");
+            toast(okMessage, "ok");
         } catch (error) {
             toast("Could not copy. Select the text and press Ctrl+C.", "error");
         }
     }
 
-    async function sendClipboard() {
-        const value = clipboardInput.value.trim();
+    function copyClipboard() {
+        const value = clipboardInput.value;
         if (!value) {
-            toast("Type or paste some text first.", "error");
+            toast("There is no text to copy.", "error");
+            return;
+        }
+        copyTextToPc(value, "Copied. Paste it where you need it.");
+    }
+
+    async function readPcClipboard() {
+        try {
+            if (navigator.clipboard && navigator.clipboard.readText) {
+                const value = await navigator.clipboard.readText();
+                if (value && value.trim()) return value;
+            }
+        } catch (error) {
+            // Plain HTTP pages and denied permission fall back to the text box.
+        }
+        return "";
+    }
+
+    async function sendClipboard() {
+        let value = clipboardInput.value.trim();
+        // "Send clipboard" reads the PC clipboard unless the user edited the box.
+        if (!state.clipboardDirty) {
+            const fromClipboard = (await readPcClipboard()).trim();
+            if (fromClipboard) {
+                value = fromClipboard;
+                clipboardInput.value = value;
+                state.clipboardDirty = false;
+                updateClipboardStatus();
+            }
+        }
+        if (!value) {
+            toast("Copy something on your PC or type text in the box first.", "error");
             return;
         }
         clipboardSendBtn.disabled = true;
         try {
             const response = await fetch("/api/clipboard?" + pinQuery(), {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: clientHeaders({ "Content-Type": "application/json" }),
                 body: JSON.stringify({ text: value })
             });
             if (response.status === 401) {
@@ -1208,8 +1693,10 @@
             }
             if (!response.ok) throw new Error("HTTP " + response.status);
             applyClipboard(await response.json());
+            state.clipboardDirty = false;
             clipboardStatus.textContent = "Copied to Phone clipboard \u00b7 just now";
-            toast("Text sent to your phone clipboard.", "ok");
+            const isLink = !!normalizeLink(value);
+            toast(isLink ? "Link sent to your phone." : "Text sent to your phone clipboard.", "ok");
         } catch (error) {
             toast("Could not send the text: " + error.message, "error");
         } finally {
@@ -1217,9 +1704,88 @@
         }
     }
 
+    function openClipboardLink() {
+        const url = normalizeLink(clipboardInput.value);
+        if (!url) {
+            toast("There is no link to open.", "error");
+            return;
+        }
+        window.open(url, "_blank", "noopener");
+    }
+
+    function fileNameFromLink(url) {
+        try {
+            const parsed = new URL(url);
+            const segment = decodeURIComponent(parsed.pathname.split("/").pop() || "");
+            return segment || "download";
+        } catch (error) {
+            return "download";
+        }
+    }
+
+    async function saveClipboardLink() {
+        const url = normalizeLink(clipboardInput.value);
+        if (!url) return;
+        const fallbackName = fileNameFromLink(url);
+        clipboardSaveLinkBtn.disabled = true;
+        try {
+            let blob = null;
+            let name = fallbackName;
+            try {
+                const response = await fetch(url, { mode: "cors", credentials: "omit" });
+                if (!response.ok) throw new Error("HTTP " + response.status);
+                const disposition = response.headers.get("Content-Disposition") || "";
+                const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+                if (match && match[1]) name = decodeURIComponent(match[1].trim());
+                if (!/\.[a-z0-9]{1,8}$/i.test(name)) {
+                    const type = (response.headers.get("Content-Type") || "")
+                        .split(";")[0].trim().toLowerCase();
+                    const extMap = {
+                        "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
+                        "image/webp": "webp", "image/svg+xml": "svg", "application/pdf": "pdf",
+                        "video/mp4": "mp4", "audio/mpeg": "mp3", "text/plain": "txt"
+                    };
+                    if (extMap[type]) name += "." + extMap[type];
+                }
+                blob = await response.blob();
+            } catch (error) {
+                // Cross-origin links without CORS headers fall back to the browser.
+                blob = null;
+            }
+            if (blob) {
+                const objectUrl = URL.createObjectURL(blob);
+                const anchor = document.createElement("a");
+                anchor.href = objectUrl;
+                anchor.download = name || "download";
+                document.body.appendChild(anchor);
+                anchor.click();
+                anchor.remove();
+                setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+                toast("Saving " + (name || "file") + " to this PC.", "ok");
+            } else {
+                const anchor = document.createElement("a");
+                anchor.href = url;
+                anchor.download = fallbackName;
+                anchor.rel = "noopener";
+                anchor.target = "_blank";
+                document.body.appendChild(anchor);
+                anchor.click();
+                anchor.remove();
+                toast("Opened the link in a new tab so the browser can save it.", "");
+            }
+        } catch (error) {
+            toast("Could not save the link: " + error.message, "error");
+        } finally {
+            clipboardSaveLinkBtn.disabled = false;
+        }
+    }
+
     async function clearClipboard() {
         try {
-            const response = await fetch("/api/clipboard/clear?" + pinQuery(), { method: "POST" });
+            const response = await fetch("/api/clipboard/clear?" + pinQuery(), {
+                method: "POST",
+                headers: clientHeaders()
+            });
             if (response.status === 401) {
                 requirePin("The PIN changed. Enter the new PIN from the app.");
                 return;
@@ -1232,13 +1798,180 @@
         toast("Clipboard cleared", "ok");
     }
 
+    /* ---------------- scratchpad ---------------- */
+
+    function resetScratchpad() {
+        if (state.scratchTimer) {
+            clearTimeout(state.scratchTimer);
+            state.scratchTimer = null;
+        }
+        scratchpadInput.value = "";
+        state.scratchVersion = -1;
+        state.scratchAt = 0;
+        state.scratchSource = "NONE";
+        state.scratchIncognito = false;
+        state.scratchDirty = false;
+        updateScratchpadStatus();
+    }
+
+    function updateScratchpadStatus() {
+        const hasText = !!scratchpadInput.value.trim();
+        let label = "Empty";
+        if (state.scratchIncognito) {
+            label = hasText ? "Incognito \u00b7 not saved" : "Incognito";
+        } else if (hasText && state.scratchSource === "PC") {
+            label = "On PC \u00b7 " + clipAge(state.scratchAt);
+        } else if (hasText && state.scratchSource === "PHONE") {
+            label = "On phone \u00b7 " + clipAge(state.scratchAt);
+        } else if (hasText) {
+            label = "Synced";
+        }
+        scratchpadStatus.textContent = label;
+        scratchpadInput.placeholder = state.scratchIncognito
+            ? "Incognito mode is on: notes stay in memory only"
+            : "Notes and links shared live between phone and PC";
+        scratchpadMeta.textContent = state.scratchIncognito
+            ? "Incognito is on. The scratchpad is not saved and clears when Incognito turns off."
+            : "Changes sync live with the Scratchpad on your phone.";
+    }
+
+    function applyScratchpad(data, fromPush) {
+        const text = String((data && data.text) || "");
+        const version = Number((data && data.version) || 0);
+        const source = (data && data.source) || "NONE";
+        const at = Number((data && data.updatedAt) || 0);
+        const incognito = !!(data && data.incognito);
+        const changed = version !== state.scratchVersion;
+        const focused = document.activeElement === scratchpadInput;
+        state.scratchVersion = version;
+        state.scratchAt = at;
+        state.scratchSource = source;
+        state.scratchIncognito = incognito;
+
+        const wipedByIncognito = !fromPush && changed && incognito && text === "";
+        if (wipedByIncognito) {
+            if (state.scratchTimer) {
+                clearTimeout(state.scratchTimer);
+                state.scratchTimer = null;
+            }
+            scratchpadInput.value = "";
+            state.scratchDirty = false;
+        } else if (fromPush) {
+            if (!focused && text !== scratchpadInput.value) scratchpadInput.value = text;
+            state.scratchDirty = false;
+        } else if (changed && !state.scratchDirty && text !== scratchpadInput.value) {
+            if (!focused || text === "") {
+                scratchpadInput.value = text;
+            }
+        }
+        updateScratchpadStatus();
+        return { changed, text, source, incognito };
+    }
+
+    async function fetchScratchpad(force) {
+        if (!hasAccess()) return;
+        try {
+            const response = await fetch("/api/scratchpad?" + pinQuery(), {
+                headers: clientHeaders(),
+                cache: "no-store"
+            });
+            // Older phone builds do not have the scratchpad routes yet.
+            if (!response.ok) return;
+            const data = await response.json();
+            const before = state.scratchVersion;
+            const result = applyScratchpad(data, false);
+            if (force && result.text && document.activeElement !== scratchpadInput &&
+                !state.scratchDirty) {
+                scratchpadInput.value = result.text;
+                updateScratchpadStatus();
+            }
+            if (before >= 0 && result.changed && result.source === "PHONE" && result.text) {
+                toast("Scratchpad updated from your phone.", "ok");
+            }
+        } catch (error) {
+            // The file poll already shows the connection state.
+        }
+    }
+
+    async function pushScratchpad() {
+        state.scratchTimer = null;
+        if (!hasAccess()) return;
+        const value = scratchpadInput.value;
+        try {
+            const response = await fetch("/api/scratchpad?" + pinQuery(), {
+                method: "POST",
+                headers: clientHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ text: value })
+            });
+            if (response.status === 401) {
+                requirePin("The PIN changed. Enter the new PIN from the app.");
+                return;
+            }
+            if (response.status === 404) return;
+            if (response.status === 413) {
+                toast("That scratchpad note is too long.", "error");
+                return;
+            }
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            applyScratchpad(await response.json(), true);
+        } catch (error) {
+            state.scratchDirty = true;
+        }
+    }
+
+    function onScratchpadInput() {
+        state.scratchDirty = true;
+        updateScratchpadStatus();
+        if (state.scratchTimer) clearTimeout(state.scratchTimer);
+        state.scratchTimer = setTimeout(pushScratchpad, 450);
+    }
+
+    function copyScratchpad() {
+        const value = scratchpadInput.value;
+        if (!value) {
+            toast("Scratchpad is empty.", "error");
+            return;
+        }
+        copyTextToPc(value, "Scratchpad copied. Paste it where you need it.");
+    }
+
+    async function clearScratchpad() {
+        if (state.scratchTimer) {
+            clearTimeout(state.scratchTimer);
+            state.scratchTimer = null;
+        }
+        state.scratchDirty = false;
+        scratchpadInput.value = "";
+        updateScratchpadStatus();
+        try {
+            const response = await fetch("/api/scratchpad?" + pinQuery(), {
+                method: "POST",
+                headers: clientHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ clear: true })
+            });
+            if (response.status === 401) {
+                requirePin("The PIN changed. Enter the new PIN from the app.");
+                return;
+            }
+            if (response.status === 404) {
+                toast("Scratchpad cleared on this page.", "ok");
+                return;
+            }
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            applyScratchpad(await response.json(), true);
+            toast("Scratchpad cleared", "ok");
+        } catch (error) {
+            toast("Cleared here, but could not sync: " + error.message, "error");
+        }
+    }
+
     function updateToolbar() {
         const total = state.files.length;
         const selected = state.selected.size;
         downloadAllBtn.disabled = state.downloading || total === 0;
         downloadSelectedBtn.disabled = state.downloading || selected === 0;
-        downloadSelectedBtn.textContent = selected ? "Download selected (" + selected + ")" : "Download selected";
-        downloadAllBtn.textContent = total ? "Download all (" + total + ")" : "Download all";
+        downloadSelectedBtn.textContent = selected ? "Save selected (" + selected + ")" : "Save selected";
+        downloadAllBtn.textContent = total ? "Save all (" + total + ")" : "Save all";
         refreshBtn.disabled = state.downloading;
         clearBtn.disabled = state.downloading || total === 0;
     }
@@ -1246,13 +1979,15 @@
     /* ---------------- downloads ---------------- */
 
     function downloadUrl(file) {
-        return "/api/download/" + encodeURIComponent(file.id) + "?" + pinQuery();
+        return "/api/download/" + encodeURIComponent(file.id) + "?" + pinQuery() +
+            "&" + clientQuery();
     }
 
     async function verifyDownload(file) {
         try {
             const response = await fetch(downloadUrl(file), {
                 method: "HEAD",
+                headers: clientHeaders(),
                 cache: "no-store"
             });
 
@@ -1261,12 +1996,12 @@
                 return false;
             }
             if (!response.ok) {
-                toast("Could not download " + file.fileName + " (HTTP " + response.status + ")", "error");
+                toast("Could not save " + file.fileName + " (HTTP " + response.status + ")", "error");
                 return false;
             }
             return true;
         } catch (error) {
-            toast("Download failed: " + error.message, "error");
+            toast("Save failed: " + error.message, "error");
             return false;
         }
     }
@@ -1305,7 +2040,7 @@
                 await new Promise((resolve) => setTimeout(resolve, 300));
             } else {
                 failed++;
-                if (!state.pin) break;
+                if (!hasAccess()) break;
             }
             progressFill.style.width =
                 Math.round(((started + failed) / list.length) * 100) + "%";
@@ -1317,18 +2052,37 @@
         if (started > 1) {
             toast("Allow multiple downloads if your browser asks.", "");
         }
-        state.downloading = false;
         state.selected.clear();
 
         setTimeout(() => { progressWrap.hidden = true; }, 2400);
         await fetchFiles(true);
+        state.downloading = false;
         updateToolbar();
+        pumpAutoSave();
+    }
+
+    /* ---------------- auto-save incoming files ---------------- */
+
+    function queueAutoSave(files) {
+        if (!state.autoSave || !files.length) return;
+        files.forEach((file) => state.autoSaveQueue.push(file));
+        pumpAutoSave();
+    }
+
+    function pumpAutoSave() {
+        if (!state.autoSave || state.downloading) return;
+        if (!state.autoSaveQueue.length) return;
+        const batch = state.autoSaveQueue.splice(0);
+        if (batch.length) downloadFiles(batch);
     }
 
     async function clearQueue() {
-        if (!state.pin || state.downloading) return;
+        if (!hasAccess() || state.downloading) return;
         try {
-            const response = await fetch("/api/clear?" + pinQuery(), { method: "POST" });
+            const response = await fetch("/api/clear?" + pinQuery(), {
+                method: "POST",
+                headers: clientHeaders()
+            });
             if (response.status === 401) {
                 requirePin("The PIN changed. Enter the new PIN from the app.");
                 return;
@@ -1373,8 +2127,11 @@
             const xhr = new XMLHttpRequest();
             xhr.open(
                 "POST",
-                "/api/upload?" + pinQuery() + "&name=" + encodeURIComponent(file.name)
+                "/api/upload?" + pinQuery() + "&" + clientQuery() +
+                    "&name=" + encodeURIComponent(file.name)
             );
+            xhr.setRequestHeader("X-Kineto-Client-Id", clientId);
+            xhr.setRequestHeader("X-Kineto-Client-Name", clientName);
             xhr.upload.addEventListener("progress", (event) => {
                 if (event.lengthComputable) row.progress(event.loaded / event.total);
             });
@@ -1424,6 +2181,169 @@
         runUploads();
     }
 
+    /* ---------------- paste anywhere & full-page drop ---------------- */
+
+    function isEditableTarget(target) {
+        if (!(target instanceof Element)) return false;
+        if (target.isContentEditable) return true;
+        const tag = target.tagName;
+        return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    }
+
+    function pastedStamp() {
+        const now = new Date();
+        const pad = (value) => String(value).padStart(2, "0");
+        return now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()) +
+            "-" + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+    }
+
+    const MIME_EXTENSIONS = {
+        "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg", "image/gif": "gif",
+        "image/webp": "webp", "image/bmp": "bmp", "image/svg+xml": "svg", "image/heic": "heic",
+        "video/mp4": "mp4", "audio/mpeg": "mp3", "application/pdf": "pdf",
+        "text/plain": "txt", "text/html": "html", "application/json": "json",
+        "application/zip": "zip"
+    };
+
+    function extensionForFile(file) {
+        const name = String((file && file.name) || "");
+        const dot = name.lastIndexOf(".");
+        if (dot > 0 && dot < name.length - 1) {
+            const ext = name.slice(dot + 1).toLowerCase();
+            if (/^[a-z0-9]{1,8}$/.test(ext)) return ext;
+        }
+        const type = String((file && file.type) || "").toLowerCase();
+        return MIME_EXTENSIONS[type] || "bin";
+    }
+
+    function pastedFilesFrom(clipboardData) {
+        const result = [];
+        if (!clipboardData) return result;
+        if (clipboardData.files && clipboardData.files.length) {
+            Array.from(clipboardData.files).forEach((file) => result.push(file));
+            return result;
+        }
+        if (clipboardData.items) {
+            Array.from(clipboardData.items).forEach((item) => {
+                if (item.kind === "file") {
+                    const file = item.getAsFile();
+                    if (file) result.push(file);
+                }
+            });
+        }
+        return result;
+    }
+
+    function handlePaste(event) {
+        if (!hasAccess() || appView.hidden) return;
+        if (isEditableTarget(event.target)) return;
+        const data = event.clipboardData;
+        if (!data) return;
+        const stamp = pastedStamp();
+        const files = pastedFilesFrom(data);
+        if (files.length) {
+            event.preventDefault();
+            const uploads = files.map((file, index) => {
+                const ext = extensionForFile(file);
+                const isImage = String(file.type || "").startsWith("image/");
+                const base = (isImage ? "Pasted image " : "Pasted file ") + stamp +
+                    (index ? " " + (index + 1) : "");
+                const type = file.type || "application/octet-stream";
+                try {
+                    return new File([file], base + "." + ext, { type: type });
+                } catch (error) {
+                    const blob = file.slice(0, file.size, type);
+                    try { blob.name = base + "." + ext; } catch (ignored) { /* keep native name */ }
+                    return blob;
+                }
+            });
+            enqueueUploads(uploads);
+            toast(
+                files.length === 1
+                    ? "Pasted file queued for your phone."
+                    : files.length + " pasted files queued for your phone.",
+                "ok"
+            );
+            return;
+        }
+        const text = data.getData("text/plain");
+        if (text && text.length) {
+            event.preventDefault();
+            const trimmed = text.trim();
+            let base = "Pasted note " + stamp;
+            if (trimmed && !/\s/.test(trimmed) && trimmed.length <= 36) {
+                base = "Pasted " + trimmed.replace(/[^a-zA-Z0-9._-]/g, "_");
+            } else if (trimmed) {
+                const first = trimmed.split(/\r?\n/)[0].slice(0, 32)
+                    .replace(/[^a-zA-Z0-9._ -]/g, "_").trim();
+                if (first) base = "Pasted " + first;
+            }
+            const file = new File([text], base + ".txt", { type: "text/plain" });
+            enqueueUploads([file]);
+            toast("Pasted text queued as a file for your phone.", "ok");
+        }
+    }
+
+    let dragDepth = 0;
+
+    function dragHasFiles(event) {
+        const data = event.dataTransfer;
+        if (!data) return false;
+        if (data.types) {
+            for (let i = 0; i < data.types.length; i++) {
+                if (data.types[i] === "Files") return true;
+            }
+        }
+        return false;
+    }
+
+    function showDropOverlay(show) {
+        dropOverlay.hidden = !show;
+        drop.classList.toggle("over", show);
+    }
+
+    function resetDrag() {
+        dragDepth = 0;
+        showDropOverlay(false);
+    }
+
+    window.addEventListener("dragenter", (event) => {
+        if (!dragHasFiles(event)) return;
+        event.preventDefault();
+        if (!hasAccess() || appView.hidden) return;
+        dragDepth++;
+        showDropOverlay(true);
+    });
+
+    window.addEventListener("dragover", (event) => {
+        if (!dragHasFiles(event)) return;
+        event.preventDefault();
+        if (!hasAccess() || appView.hidden) return;
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+        if (dropOverlay.hidden) showDropOverlay(true);
+    });
+
+    window.addEventListener("dragleave", (event) => {
+        if (!dragHasFiles(event)) return;
+        if (!event.relatedTarget) {
+            resetDrag();
+            return;
+        }
+        if (dragDepth > 0) dragDepth--;
+        if (dragDepth <= 0) resetDrag();
+    });
+
+    window.addEventListener("drop", (event) => {
+        if (!dragHasFiles(event)) return;
+        event.preventDefault();
+        resetDrag();
+        if (!hasAccess() || appView.hidden) return;
+        const files = event.dataTransfer ? Array.from(event.dataTransfer.files || []) : [];
+        if (files.length) enqueueUploads(files);
+    });
+
+    window.addEventListener("dragend", resetDrag);
+
     /* ---------------- events ---------------- */
 
     pinForm.addEventListener("submit", (event) => {
@@ -1439,21 +2359,54 @@
         requirePin("Enter the PIN shown in the app.");
     });
 
+    usePinBtn.addEventListener("click", () => {
+        showPinBox("Enter the 4-digit PIN shown in the app.", false);
+        pinInput.value = "";
+    });
+    useTrustBtn.addEventListener("click", () => {
+        startTrustFlow(false);
+    });
+    trustRetryBtn.addEventListener("click", () => {
+        startTrustFlow(true);
+    });
+
     refreshBtn.addEventListener("click", () => {
         fetchFiles(true);
         fetchClipboard(true);
+        fetchScratchpad(true);
     });
     clearBtn.addEventListener("click", clearQueue);
     clipboardCopyBtn.addEventListener("click", copyClipboard);
     clipboardSendBtn.addEventListener("click", sendClipboard);
     clipboardClearBtn.addEventListener("click", clearClipboard);
-    clipboardInput.addEventListener("input", updateClipboardStatus);
+    clipboardOpenLinkBtn.addEventListener("click", openClipboardLink);
+    clipboardSaveLinkBtn.addEventListener("click", saveClipboardLink);
+    clipboardInput.addEventListener("input", () => {
+        state.clipboardDirty = true;
+        updateClipboardStatus();
+    });
     clipboardInput.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             sendClipboard();
         }
     });
+
+    scratchpadInput.addEventListener("input", onScratchpadInput);
+    scratchpadCopyBtn.addEventListener("click", copyScratchpad);
+    scratchpadClearBtn.addEventListener("click", clearScratchpad);
+
+    autoSaveToggle.addEventListener("change", () => {
+        state.autoSave = autoSaveToggle.checked;
+        saveAutoSave(state.autoSave);
+        if (!state.autoSave) state.autoSaveQueue.length = 0;
+        updateAutoSaveUi();
+        if (state.autoSave) {
+            toast("Auto-save on. New files from your phone will save automatically.", "ok");
+            pumpAutoSave();
+        }
+    });
+
     playerCloseBtn.addEventListener("click", closePlayer);
     downloadAllBtn.addEventListener("click", () => downloadFiles(state.files.slice()));
     downloadSelectedBtn.addEventListener("click", () => {
@@ -1466,28 +2419,13 @@
         fileInput.value = "";
     });
 
-    ["dragenter", "dragover"].forEach((name) => {
-        drop.addEventListener(name, (event) => {
-            event.preventDefault();
-            drop.classList.add("over");
-        });
-    });
-
-    ["dragleave", "drop"].forEach((name) => {
-        drop.addEventListener(name, (event) => {
-            event.preventDefault();
-            drop.classList.remove("over");
-        });
-    });
-
-    drop.addEventListener("drop", (event) => {
-        if (event.dataTransfer) enqueueUploads(event.dataTransfer.files);
-    });
+    document.addEventListener("paste", handlePaste);
 
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden) {
             fetchFiles(false);
             fetchClipboard(false);
+            fetchScratchpad(false);
         }
     });
 
@@ -1503,17 +2441,21 @@
     /* ---------------- boot ---------------- */
 
     (function boot() {
+        state.autoSave = loadAutoSave();
+        updateAutoSaveUi();
         const params = new URLSearchParams(location.search);
         const fromLink = (params.get("pin") || "").replace(/\D/g, "").slice(0, 4);
         const remembered = (savedPin() || "").replace(/\D/g, "").slice(0, 4);
         // A scanned code carries the PIN in the link. A reload keeps the PIN from this
-        // tab. In both cases the file list loads without a manual entry.
+        // tab. Both keep the old path working; with no PIN the one-tap trust flow runs.
         const candidate = fromLink.length === 4 ? fromLink : remembered;
         if (candidate.length === 4) {
+            showPinBox("", false);
             pinInput.value = candidate;
             connect(candidate);
         } else {
-            pinInput.focus();
+            state.pin = null;
+            startTrustFlow(false);
         }
     })();
 </script>

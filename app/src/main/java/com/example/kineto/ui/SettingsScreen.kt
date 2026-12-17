@@ -83,6 +83,9 @@ internal fun SettingsScreen(
     val skipIdentical by nearby.skipIdenticalFiles.collectAsState()
     val autoHide by nearby.autoHideVisible.collectAsState()
     val trusted by nearby.trustedPeers.collectAsState()
+    val trustedDevices by AppPreferences.trustedDevices.collectAsState()
+    val autoOrganize by AppPreferences.autoOrganizeFiles.collectAsState()
+    val incognito by AppPreferences.incognitoMode.collectAsState()
     val overlayAnimation by AppPreferences.overlayAnimation.collectAsState()
     val reduceMotion by AppPreferences.reduceMotion.collectAsState()
     val forceDark by AppPreferences.forceDark.collectAsState()
@@ -319,32 +322,6 @@ internal fun SettingsScreen(
                             AppPreferences.setOverlayAnimation(context, enabled)
                         }
                     )
-                    HorizontalDivider(color = grouped.hairline)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Remembered phones", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = if (trusted.isEmpty()) {
-                                    "None yet. Each new phone shows a code once."
-                                } else {
-                                    "${trusted.size} phone${if (trusted.size == 1) "" else "s"} " +
-                                        "skip the code: ${trusted.take(3).joinToString(", ")}" +
-                                        if (trusted.size > 3) "…" else ""
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill
-                            )
-                        }
-                        if (trusted.isNotEmpty()) {
-                            TextButton(onClick = { nearby.forgetTrustedPeers(context) }) {
-                                Text("Forget")
-                            }
-                        }
-                    }
                 }
             }
 
@@ -360,7 +337,7 @@ internal fun SettingsScreen(
                             Text("Save folder", style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 text = if (saveTree == null) {
-                                    "Downloads/Kineto"
+                                    if (autoOrganize) "Downloads/Kineto/Photos, Videos, …" else "Downloads/Kineto"
                                 } else {
                                     "A folder you picked"
                                 },
@@ -377,6 +354,97 @@ internal fun SettingsScreen(
                             Text("Choose")
                         }
                     }
+                    HorizontalDivider(color = grouped.hairline)
+                    SettingsSwitchRow(
+                        title = "Auto-organize received files",
+                        subtitle = "Sort into Photos, Videos, Audio, Documents, Archives, APKs and Other",
+                        checked = autoOrganize,
+                        onCheckedChange = { AppPreferences.setAutoOrganizeFiles(context, it) }
+                    )
+                }
+            }
+
+            item {
+                GroupedCard {
+                    SectionLabel("Trusted devices")
+                    val legacyNames = trusted.filterNot { name ->
+                        trustedDevices.any { it.name.equals(name, ignoreCase = true) }
+                    }
+                    if (trustedDevices.isEmpty() && legacyNames.isEmpty()) {
+                        Text(
+                            text = "None yet. A new phone or PC shows a one-tap prompt the first time.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = grouped.onPill
+                        )
+                    }
+                    trustedDevices.forEachIndexed { index, device ->
+                        if (index > 0) HorizontalDivider(color = grouped.hairline)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = device.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (device.kind == AppPreferences.DEVICE_KIND_PC) {
+                                        "PC browser · always allowed"
+                                    } else {
+                                        "Phone · always allowed"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                            TextButton(onClick = {
+                                AppPreferences.removeTrustedDevice(context, device.id)
+                            }) { Text("Remove") }
+                        }
+                    }
+                    legacyNames.forEachIndexed { index, name ->
+                        if (trustedDevices.isNotEmpty() || index > 0) {
+                            HorizontalDivider(color = grouped.hairline)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Phone · remembered",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                            TextButton(onClick = {
+                                AppPreferences.removeTrustedPeer(context, name)
+                            }) { Text("Remove") }
+                        }
+                    }
+                }
+            }
+
+            item {
+                GroupedCard {
+                    SectionLabel("Privacy")
+                    SettingsSwitchRow(
+                        title = "Incognito mode",
+                        subtitle = "Transfer as usual without saving recent history, scratchpad, or thumbnails",
+                        checked = incognito,
+                        onCheckedChange = { AppPreferences.setIncognitoMode(context, it) }
+                    )
                 }
             }
 
@@ -468,7 +536,7 @@ internal fun SettingsScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
-                            onClick = { serverUrl?.let { copy("$it/?pin=$pin", "Link with PIN") } },
+                            onClick = { serverUrl?.let { copy(it, "Link") } },
                             enabled = serverUrl != null
                         ) { Text("Copy link") }
                         TextButton(
@@ -663,7 +731,7 @@ internal fun SettingsScreen(
 
     if (showQr && serverUrl != null) {
         QrDialog(
-            url = "$serverUrl?pin=$pin",
+            url = serverUrl,
             pin = pin,
             onDismiss = { showQr = false }
         )

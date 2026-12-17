@@ -39,12 +39,49 @@ import org.json.JSONObject
     private const val KEY_USE_HTTPS = "use_https"
     private const val KEY_CERT_FINGERPRINT = "cert_fingerprint"
     private const val KEY_CLIPBOARD_HANDOFF = "clipboard_handoff"
+    private const val KEY_TRUSTED_DEVICES = "trusted_devices"
+    private const val KEY_AUTO_ORGANIZE = "auto_organize_files"
+    private const val KEY_INCOGNITO = "incognito_mode"
+    private const val KEY_SCRATCHPAD = "scratchpad"
+
+    /** Device kinds stored in the persistent trust list. */
+    const val DEVICE_KIND_PHONE = "phone"
+    const val DEVICE_KIND_PC = "pc"
+
+    /** Largest scratchpad note accepted by the PC page and phone editor. */
+    const val MAX_SCRATCHPAD_CHARS = 64 * 1024
+
+    /** Where the latest scratchpad text came from. */
+    const val SCRATCHPAD_SOURCE_NONE = "NONE"
+    const val SCRATCHPAD_SOURCE_PHONE = "PHONE"
+    const val SCRATCHPAD_SOURCE_PC = "PC"
+
+    /** Shared text between the PC page and the phone app, with version metadata. */
+    data class ScratchpadState(
+        val text: String = "",
+        val source: String = SCRATCHPAD_SOURCE_NONE,
+        val updatedAtMillis: Long = 0L,
+        val version: Long = 0L
+    )
 
     /** How long an accepted phone keeps skipping the confirmation prompt. */
     private const val TRUST_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
 
     /** A phone that was accepted before, so its next send needs no code check. */
     private class TrustedPeer(val name: String, val at: Long)
+
+    /**
+     * A device trusted by its persistent id: the sending phone's [LanDiscovery]
+     * instanceId, or the PC browser's localStorage `kineto_client_id` (sent as
+     * `X-Kineto-Client-Id`). Name-based [TrustedPeer] entries from older builds are
+     * still honoured alongside this list.
+     */
+    data class TrustedDevice(
+        val id: String,
+        val name: String,
+        val kind: String,
+        val at: Long
+    )
 
     /** Server starts by default so the PC can connect without an extra tap. */
     private val _autoStartServer = MutableStateFlow(true)
@@ -73,6 +110,29 @@ import org.json.JSONObject
     /** When on, a downloaded file stays in the queue instead of being removed. */
     private val _keepAfterDownload = MutableStateFlow(false)
     val keepAfterDownload: StateFlow<Boolean> = _keepAfterDownload.asStateFlow()
+
+    /** When on, received files are sorted into subfolders of Download/Kineto. */
+    private val _autoOrganizeFiles = MutableStateFlow(true)
+    val autoOrganizeFiles: StateFlow<Boolean> = _autoOrganizeFiles.asStateFlow()
+
+    /**
+     * When on, files still transfer, but finished transfers are not written to recent
+     * history, the shared-file queue on disk, or the thumbnail cache.
+     */
+    private val _incognitoMode = MutableStateFlow(false)
+    val incognitoMode: StateFlow<Boolean> = _incognitoMode.asStateFlow()
+
+    /**
+     * Live text/link scratchpad shared with the PC page. It is persisted in
+     * SharedPreferences only while Incognito mode is off; turning Incognito on wipes
+     * the saved copy and keeps further edits in memory only.
+     */
+    private val _scratchpad = MutableStateFlow(ScratchpadState())
+    val scratchpad: StateFlow<ScratchpadState> = _scratchpad.asStateFlow()
+
+    /** Devices trusted by persistent id (phone instanceId / PC client id). */
+    private val _trustedDevices = MutableStateFlow<List<TrustedDevice>>(emptyList())
+    val trustedDevices: StateFlow<List<TrustedDevice>> = _trustedDevices.asStateFlow()
 
     /** When on, incoming phone-to-phone transfers are accepted without a prompt. */
     private val _nearbyAutoAccept = MutableStateFlow(false)
@@ -146,6 +206,15 @@ import org.json.JSONObject
         _useHttps.value = prefs.getBoolean(KEY_USE_HTTPS, false)
         _certFingerprint.value = prefs.getString(KEY_CERT_FINGERPRINT, "").orEmpty()
         _clipboardHandoff.value = prefs.getBoolean(KEY_CLIPBOARD_HANDOFF, false)
+        _trustedDevices.value = readTrustedDevices(prefs)
+        _autoOrganizeFiles.value = prefs.getBoolean(KEY_AUTO_ORGANIZE, true)
+        _incognitoMode.value = prefs.getBoolean(KEY_INCOGNITO, false)
+        if (_incognitoMode.value) {
+            prefs.edit().remove(KEY_SCRATCHPAD).apply()
+            _scratchpad.value = ScratchpadState()
+        } else {
+            _scratchpad.value = readScratchpad(prefs)
+        }
         loaded = true
     }
 
@@ -212,6 +281,108 @@ import org.json.JSONObject
         loaded = true
     }
 
+    fun setAutoOrganizeFiles(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_ORGANIZE, enabled).apply()
+        _autoOrganizeFiles.value = enabled
+        loaded = true
+    }
+
+    /** Synchronous read for the receive path. */
+    fun autoOrganizeFiles(context: Context): Boolean {
+        ensureLoaded(context)
+        return _autoOrganizeFiles.value
+    }
+
+    fun setIncognitoMode(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
+        val changed = _incognitoMode.value != enabled
+        prefs(context).edit().putBoolean(KEY_INCOGNITO, enabled).apply()
+        _incognitoMode.value = enabled
+        loaded = true
+        if (changed) {
+            // Entering incognito wipes the persisted scratchpad; leaving it discards the
+            // in-memory incognito notes too, so hidden text never reaches the disk later.
+            val previous = _scratchpad.value
+            _scratchpad.value = ScratchpadState(version = previous.version + 1)
+            prefs(context).edit().remove(KEY_SCRATCHPAD).apply()
+        }
+    }
+
+    /** Updates the shared scratchpad from the phone UI or the PC page. */
+    @Synchronized
+    fun updateScratchpad(context: Context, rawText: String, source: String): ScratchpadState {
+        ensureLoaded(context)
+        val value = rawText.take(MAX_SCRATCHPAD_CHARS)
+        if (value.isEmpty()) return clearScratchpad(context)
+        val cleanSource = if (source == SCRATCHPAD_SOURCE_PC) {
+            SCRATCHPAD_SOURCE_PC
+        } else {
+            SCRATCHPAD_SOURCE_PHONE
+        }
+        val previous = _scratchpad.value
+        if (previous.text == value && previous.source == cleanSource) return previous
+        val next = ScratchpadState(
+            text = value,
+            source = cleanSource,
+            updatedAtMillis = System.currentTimeMillis(),
+            version = previous.version + 1
+        )
+        _scratchpad.value = next
+        if (!_incognitoMode.value) persistScratchpad(context, next)
+        return next
+    }
+
+    /** Empties the scratchpad on both sides and removes its saved copy. */
+    @Synchronized
+    fun clearScratchpad(context: Context): ScratchpadState {
+        ensureLoaded(context)
+        val previous = _scratchpad.value
+        val next = ScratchpadState(version = previous.version + 1)
+        _scratchpad.value = next
+        prefs(context).edit().remove(KEY_SCRATCHPAD).apply()
+        return next
+    }
+
+    private fun readScratchpad(prefs: SharedPreferences): ScratchpadState {
+        val raw = prefs.getString(KEY_SCRATCHPAD, null) ?: return ScratchpadState()
+        return try {
+            val obj = JSONObject(raw)
+            val text = obj.optString("text").take(MAX_SCRATCHPAD_CHARS)
+            if (text.isEmpty()) {
+                ScratchpadState()
+            } else {
+                val source = obj.optString("source").takeIf {
+                    it == SCRATCHPAD_SOURCE_PC || it == SCRATCHPAD_SOURCE_PHONE
+                } ?: SCRATCHPAD_SOURCE_NONE
+                ScratchpadState(
+                    text = text,
+                    source = source,
+                    updatedAtMillis = obj.optLong("at", 0L),
+                    version = obj.optLong("version", 1L)
+                )
+            }
+        } catch (e: Exception) {
+            ScratchpadState()
+        }
+    }
+
+    private fun persistScratchpad(context: Context, state: ScratchpadState) {
+        if (_incognitoMode.value) return
+        val json = JSONObject()
+            .put("text", state.text)
+            .put("source", state.source)
+            .put("at", state.updatedAtMillis)
+            .put("version", state.version)
+            .toString()
+        prefs(context).edit().putString(KEY_SCRATCHPAD, json).apply()
+    }
+
+    /** Synchronous read for the transfer paths. */
+    fun isIncognito(context: Context): Boolean {
+        ensureLoaded(context)
+        return _incognitoMode.value
+    }
+
     /** Saves the fingerprint of the certificate the server now uses. */
     fun setCertFingerprint(context: Context, fingerprint: String) {
         loaded = true
@@ -223,6 +394,9 @@ import org.json.JSONObject
     /** Remembers a phone that just received files, so the next send is one tap. */
     fun rememberPeer(context: Context, peer: LanPeer) {
         if (peer.host.isBlank()) return
+        ensureLoaded(context)
+        // Incognito keeps no record of who this phone talked to.
+        if (_incognitoMode.value) return
         val prefs = prefs(context)
         val list = readRecentPeers(prefs)
             .filterNot { it.host == peer.host && it.port == peer.port }
@@ -312,6 +486,61 @@ import org.json.JSONObject
         _trustedPeers.value = emptyList()
     }
 
+    /** Removes one legacy name-trusted phone without touching the rest of the list. */
+    fun removeTrustedPeer(context: Context, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val prefs = prefs(context)
+        val kept = readTrusted(prefs)
+            .filterNot { it.name.equals(trimmed, ignoreCase = true) }
+        writeTrusted(prefs, kept)
+        _trustedPeers.value = kept.map { it.name }
+        loaded = true
+    }
+
+    /**
+     * Remembers a device by persistent id. Called when the user picks "Always trust"
+     * on the one-tap prompt, so this id skips prompts from then on.
+     */
+    fun trustDevice(context: Context, id: String, name: String, kind: String) {
+        val cleanId = id.trim().take(128)
+        if (cleanId.isEmpty()) return
+        val cleanName = name.trim().take(40).ifBlank {
+            if (kind == DEVICE_KIND_PC) "PC browser" else "Kineto phone"
+        }
+        val prefs = prefs(context)
+        val now = System.currentTimeMillis()
+        val devices = readTrustedDevices(prefs)
+            .filterNot { it.id == cleanId }
+            .toMutableList()
+        devices.add(0, TrustedDevice(cleanId, cleanName, kind, now))
+        val kept = devices.take(50)
+        writeTrustedDevices(prefs, kept)
+        _trustedDevices.value = kept
+        loaded = true
+    }
+
+    /** True when this persistent device id was trusted with "Always trust". */
+    fun isTrustedDevice(context: Context, id: String): Boolean {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return false
+        return readTrustedDevices(prefs(context)).any { it.id == cleanId }
+    }
+
+    /** Drops one trusted device. Its next visit shows the one-tap prompt again. */
+    fun removeTrustedDevice(context: Context, id: String) {
+        val prefs = prefs(context)
+        val kept = readTrustedDevices(prefs).filterNot { it.id == id }
+        writeTrustedDevices(prefs, kept)
+        _trustedDevices.value = kept
+        loaded = true
+    }
+
+    fun forgetTrustedDevices(context: Context) {
+        prefs(context).edit().remove(KEY_TRUSTED_DEVICES).apply()
+        _trustedDevices.value = emptyList()
+    }
+
     /** Synchronous read, safe to call from the server thread. */
     fun keepAfterDownload(context: Context): Boolean {
         ensureLoaded(context)
@@ -386,6 +615,41 @@ import org.json.JSONObject
             array.put(JSONObject().put("name", peer.name).put("at", peer.at))
         }
         prefs.edit().putString(KEY_TRUSTED_PEERS, array.toString()).apply()
+    }
+
+    private fun readTrustedDevices(prefs: SharedPreferences): List<TrustedDevice> {
+        val raw = prefs.getString(KEY_TRUSTED_DEVICES, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val obj = array.optJSONObject(index) ?: return@mapNotNull null
+                val id = obj.optString("id").takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                TrustedDevice(
+                    id = id,
+                    name = obj.optString("name").takeIf { it.isNotBlank() }
+                        ?: "Paired device",
+                    kind = obj.optString("kind", DEVICE_KIND_PHONE),
+                    at = obj.optLong("at", 0L)
+                )
+            }.sortedByDescending { it.at }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeTrustedDevices(prefs: SharedPreferences, devices: List<TrustedDevice>) {
+        val array = JSONArray()
+        devices.forEach { device ->
+            array.put(
+                JSONObject()
+                    .put("id", device.id)
+                    .put("name", device.name)
+                    .put("kind", device.kind)
+                    .put("at", device.at)
+            )
+        }
+        prefs.edit().putString(KEY_TRUSTED_DEVICES, array.toString()).apply()
     }
 
     private fun prefs(context: Context) =

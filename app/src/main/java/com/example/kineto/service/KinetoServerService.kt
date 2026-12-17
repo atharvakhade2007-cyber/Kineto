@@ -137,6 +137,7 @@ class KinetoServerService : Service() {
 
         /** How often the receive animation may be updated while bytes flow. */
         private const val PROGRESS_INTERVAL_MS = 100L
+        private const val MAX_UPLOAD_NAME_RETRIES = 20
         private const val MAX_FAILED_ATTEMPTS = 5
         private const val BASE_LOCKOUT_MS = 30_000L
         private const val MAX_LOCKOUT_MS = 5 * 60_000L
@@ -546,6 +547,54 @@ class KinetoServerService : Service() {
                 )
             }
 
+            // One-tap trust for the PC page. The browser keeps a random id in
+            // localStorage and sends it as X-Kineto-Client-Id. A trusted id needs no PIN;
+            // an unknown id raises a 60-second prompt on the phone and reports "pending".
+            get("/api/trust/status") {
+                if (!pcBrowserAllowed()) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@get
+                }
+                val clientId = clientIdOf(call)
+                val state = if (clientId.isEmpty()) {
+                    "unknown"
+                } else {
+                    LanInbox.pcTrustState(
+                        this@KinetoServerService,
+                        clientId,
+                        clientNameOf(call)
+                    )
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(
+                    JSONObject().put("state", state).toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            // The PC asked again after a decline or a timeout.
+            post("/api/trust/request") {
+                if (!pcBrowserAllowed()) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@post
+                }
+                val clientId = clientIdOf(call)
+                val state = if (clientId.isEmpty()) {
+                    "unknown"
+                } else {
+                    LanInbox.requestPcTrust(
+                        this@KinetoServerService,
+                        clientId,
+                        clientNameOf(call)
+                    )
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(
+                    JSONObject().put("state", state).toString(),
+                    ContentType.Application.Json
+                )
+            }
+
             // List queued files as JSON. Cheap polling: the browser sends back the ETag.
             get("/api/files") {
                 if (!pcBrowserAllowed()) {
@@ -573,11 +622,15 @@ class KinetoServerService : Service() {
             // file routes and never touches the disk.
             fun clipboardJson(): String {
                 val state = ClipboardHandoff.state.value
+                val link = ClipboardHandoff.normalizeLink(state.text)
                 return JSONObject()
                     .put("text", state.text)
                     .put("source", state.source.name)
                     .put("updatedAt", state.updatedAtMillis)
                     .put("version", state.version)
+                    .put("kind", ClipboardHandoff.kindOf(state.text).name)
+                    .put("url", link ?: "")
+                    .put("downloadable", link != null && ClipboardHandoff.isDownloadableLink(link))
                     .toString()
             }
 
@@ -644,6 +697,89 @@ class KinetoServerService : Service() {
                 ClipboardHandoff.clear()
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.respond(HttpStatusCode.NoContent)
+            }
+
+            // Live text/link scratchpad shared by the phone app and the PC page. It is
+            // persisted only while Incognito mode is off (see AppPreferences).
+            fun scratchpadJson(): String {
+                val state = AppPreferences.scratchpad.value
+                return JSONObject()
+                    .put("text", state.text)
+                    .put("source", state.source)
+                    .put("updatedAt", state.updatedAtMillis)
+                    .put("version", state.version)
+                    .put(
+                        "incognito",
+                        AppPreferences.isIncognito(this@KinetoServerService)
+                    )
+                    .toString()
+            }
+
+            get("/api/scratchpad") {
+                if (!pcBrowserAllowed()) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@get
+                }
+                if (!authorize(call)) return@get
+                AppPreferences.ensureLoaded(this@KinetoServerService)
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(scratchpadJson(), ContentType.Application.Json)
+            }
+
+            post("/api/scratchpad") {
+                if (!pcBrowserAllowed()) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                AppPreferences.ensureLoaded(this@KinetoServerService)
+
+                val maxChars = AppPreferences.MAX_SCRATCHPAD_CHARS
+                val declared = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                if (declared != null && declared > maxChars * 6L + 4096L) {
+                    call.respondText(
+                        "That scratchpad note is too long.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val body = call.receiveText()
+                if (body.length > maxChars * 6 + 4096) {
+                    call.respondText(
+                        "That scratchpad note is too long.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                if (json == null) {
+                    call.respondText(
+                        "Send a JSON object with text or clear.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+                val clear = json.optBoolean("clear", false)
+                val text = json.optString("text")
+                if (!clear && text.length > maxChars) {
+                    call.respondText(
+                        "That scratchpad note is too long.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+
+                if (clear || text.isEmpty()) {
+                    AppPreferences.clearScratchpad(this@KinetoServerService)
+                } else {
+                    AppPreferences.updateScratchpad(
+                        this@KinetoServerService,
+                        text,
+                        AppPreferences.SCRATCHPAD_SOURCE_PC
+                    )
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(scratchpadJson(), ContentType.Application.Json)
             }
 
             // The web UI validates a download before handing it to the browser, so a
@@ -948,22 +1084,40 @@ class KinetoServerService : Service() {
                     .take(40)
                 val count = body?.optInt("fileCount", 1)?.coerceIn(1, 500) ?: 1
                 val total = body?.optLong("totalBytes", 0L) ?: 0L
+                // Persistent id of the sending phone; missing on older builds.
+                val senderId = body?.optString("instanceId").orEmpty().trim().take(128)
                 val id = UUID.randomUUID().toString()
                 LanInbox.clearStale()
                 AppPreferences.ensureLoaded(this@KinetoServerService)
                 // A valid Kineto NFC tap arms a short trust window, so the receiving
-                // session is accepted without a prompt. Otherwise "Always accept" only
-                // skips the prompt for a phone this one already accepted.
+                // session is accepted without a prompt. A device trusted by id skips the
+                // prompt automatically. Older clients without an id keep the name rule.
+                val trustedDevice = senderId.isNotEmpty() &&
+                    AppPreferences.isTrustedDevice(this@KinetoServerService, senderId)
+                val legacyTrusted = AppPreferences.nearbyAutoAccept.value &&
+                    AppPreferences.isTrustedPeer(this@KinetoServerService, deviceName)
                 val accepted = NearbyTransferManager.isTapTrustOpen() ||
-                    (AppPreferences.nearbyAutoAccept.value &&
-                        AppPreferences.isTrustedPeer(this@KinetoServerService, deviceName))
+                    trustedDevice || legacyTrusted
                 if (accepted) {
                     LanInbox.decide(id, true)
                     NearbyTransferManager.beginLanReceive(deviceName, count, total)
                 } else {
                     LanInbox.propose(
-                        LanInbox.Offer(id, deviceName, count, total, System.currentTimeMillis())
+                        LanInbox.Offer(
+                            id = id,
+                            deviceName = deviceName,
+                            fileCount = count,
+                            totalBytes = total,
+                            at = System.currentTimeMillis(),
+                            deviceId = senderId
+                        )
                     )
+                    // The prompt closes itself after 60 s; this also settles the offer
+                    // when no UI is collecting the prompt state.
+                    serviceScope.launch {
+                        delay(LanInbox.TRUST_WINDOW_MS + 250L)
+                        LanInbox.expireStale()
+                    }
                 }
                 call.respondText(
                     JSONObject().put("id", id).toString(),
@@ -1091,6 +1245,43 @@ class KinetoServerService : Service() {
             "\"Only when USB is connected\" in Kineto Settings."
 
     /**
+     * The PC browser's persistent id. It travels in the X-Kineto-Client-Id header, or as
+     * the `cid` query parameter for downloads and streams that the browser opens as plain
+     * links (which cannot carry custom headers). Missing on older clients, which fall
+     * back to the session PIN.
+     */
+    private fun clientIdOf(call: ApplicationCall): String {
+        val fromHeader = call.request.headers["X-Kineto-Client-Id"]?.trim().orEmpty()
+        val raw = fromHeader.ifEmpty {
+            call.request.queryParameters["cid"]?.trim().orEmpty()
+        }
+        return raw.take(128)
+    }
+
+    private fun clientNameOf(call: ApplicationCall): String {
+        val given = call.request.headers["X-Kineto-Client-Name"]?.trim().orEmpty()
+        if (given.isNotEmpty()) return given.take(40)
+        val ua = call.request.headers[HttpHeaders.UserAgent].orEmpty()
+        val browser = when {
+            ua.contains("Edg/") -> "Edge"
+            ua.contains("OPR/") -> "Opera"
+            ua.contains("Firefox/") -> "Firefox"
+            ua.contains("Chrome/") -> "Chrome"
+            ua.contains("Safari/") -> "Safari"
+            else -> "Browser"
+        }
+        val os = when {
+            ua.contains("Windows") -> "Windows"
+            ua.contains("Mac OS X") || ua.contains("Macintosh") -> "macOS"
+            ua.contains("Android") -> "Android"
+            ua.contains("iPhone") || ua.contains("iPad") -> "iOS"
+            ua.contains("Linux") -> "Linux"
+            else -> ""
+        }
+        return if (os.isEmpty()) "PC browser" else "$browser on $os"
+    }
+
+    /**
      * Validates the PIN, applies escalating lockouts for repeated wrong guesses and
      * writes the error response itself. Returns true when the request may continue.
      */
@@ -1106,6 +1297,19 @@ class KinetoServerService : Service() {
         val pin = rawPin?.trim()
         val expected = TransferQueueRepository.sessionPin.value
         if (!pin.isNullOrEmpty() && pin == expected) {
+            val state = failedAttempts.getOrPut(client) { AttemptState() }
+            synchronized(state) {
+                state.failures = 0
+                state.blockedUntil = 0L
+            }
+            return true
+        }
+
+        // A device the user already trusted (or allowed for this session) needs no PIN.
+        val clientId = clientIdOf(call)
+        if (clientId.isNotEmpty() &&
+            LanInbox.isClientTrusted(this@KinetoServerService, clientId)
+        ) {
             val state = failedAttempts.getOrPut(client) { AttemptState() }
             synchronized(state) {
                 state.failures = 0
@@ -1351,21 +1555,34 @@ class KinetoServerService : Service() {
      */
     private fun saveUpload(rawName: String, open: () -> InputStream): String? {
         val name = sanitizeFileName(rawName)
+        val mime = guessMimeType(name)
+        AppPreferences.ensureLoaded(this)
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                    put(MediaStore.MediaColumns.MIME_TYPE, guessMimeType(name))
-                    put(
-                        MediaStore.MediaColumns.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS + "/Kineto"
-                    )
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                // Same layout as phone-to-phone receives: Download/Kineto[/Subfolder].
+                val relativePath = NearbyFileStore.receiveRelativePath(this, name, mime)
+                var uri: Uri? = null
+                var displayName = name
+                var attempt = 0
+                while (uri == null && attempt <= MAX_UPLOAD_NAME_RETRIES) {
+                    displayName = if (attempt == 0) name else indexedUploadName(name, attempt)
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, guessMimeType(displayName))
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    uri = try {
+                        contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Could not insert $displayName (attempt ${attempt + 1})", e)
+                        null
+                    }
+                    attempt++
                 }
-                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return null
+                val target = uri ?: return null
                 val written = try {
-                    contentResolver.openOutputStream(uri)?.use { output ->
+                    contentResolver.openOutputStream(target)?.use { output ->
                         open().use { input -> input.copyTo(output, BUFFER_SIZE) }
                     } != null
                 } catch (e: Exception) {
@@ -1373,18 +1590,24 @@ class KinetoServerService : Service() {
                     false
                 }
                 if (!written) {
-                    contentResolver.delete(uri, null, null)
+                    contentResolver.delete(target, null, null)
                     return null
                 }
                 contentResolver.update(
-                    uri,
+                    target,
                     ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
                     null,
                     null
                 )
-                name
+                displayName
             } else {
-                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val baseDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                val dir = if (AppPreferences.autoOrganizeFiles(this)) {
+                    File(baseDir, NearbyFileStore.resolveReceiveSubfolder(name, mime))
+                } else {
+                    baseDir
+                }
+                dir.mkdirs()
                 val target = uniqueFile(dir, name)
                 target.outputStream().use { output ->
                     open().use { input -> input.copyTo(output, BUFFER_SIZE) }
@@ -1395,6 +1618,13 @@ class KinetoServerService : Service() {
             Log.e(TAG, "Could not save upload $name", e)
             null
         }
+    }
+
+    private fun indexedUploadName(name: String, index: Int): String {
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        return "$base ($index)$ext"
     }
 
     private fun sanitizeFileName(raw: String): String {

@@ -102,7 +102,9 @@ object NearbyTransferManager {
         /** The other phone, kept for a retry and for the history list. */
         val peerName: String? = null,
         val peerHost: String? = null,
-        val peerPort: Int = 0
+        val peerPort: Int = 0,
+        /** Started while Incognito was on: kept for the active row only, never in history. */
+        val incognito: Boolean = false
     ) {
         val progress: Float
             get() = if (totalBytes > 0L) {
@@ -132,7 +134,7 @@ object NearbyTransferManager {
     private fun persistHistory() {
         val context = appContext ?: return
         val finished = _transfers.value
-            .filter { it.state != State.ACTIVE }
+            .filter { it.state != State.ACTIVE && !it.incognito }
             .takeLast(HISTORY_LIMIT)
         runCatching {
             val array = org.json.JSONArray()
@@ -182,7 +184,8 @@ object NearbyTransferManager {
                 sourceUri = obj.optString("source").takeIf { it.isNotBlank() }?.let(Uri::parse),
                 peerName = obj.optString("peer").takeIf { it.isNotBlank() },
                 peerHost = obj.optString("host").takeIf { it.isNotBlank() },
-                peerPort = obj.optInt("port")
+                peerPort = obj.optInt("port"),
+                incognito = obj.optBoolean("incognito", false)
             )
         }
     }.getOrDefault(emptyList())
@@ -1975,28 +1978,49 @@ object NearbyTransferManager {
         return name to size
     }
 
+    private fun incognitoNow(): Boolean {
+        val context = appContext ?: return AppPreferences.incognitoMode.value
+        return AppPreferences.isIncognito(context)
+    }
+
     @Synchronized
     private fun upsertTransfer(transfer: Transfer) {
-        val current = _transfers.value
-        _transfers.value = if (current.any { it.payloadId == transfer.payloadId }) {
-            current.map { if (it.payloadId == transfer.payloadId) transfer else it }
+        // Tag the row when it starts under Incognito, so finishing it leaves no history
+        // even if the user turns Incognito off while the transfer is still running.
+        val flagged = if (incognitoNow() && !transfer.incognito) {
+            transfer.copy(incognito = true)
         } else {
-            current + transfer
+            transfer
+        }
+        if (flagged.incognito && flagged.state != State.ACTIVE) return
+        val current = _transfers.value
+        _transfers.value = if (current.any { it.payloadId == flagged.payloadId }) {
+            current.map { if (it.payloadId == flagged.payloadId) flagged else it }
+        } else {
+            current + flagged
         }
     }
 
     @Synchronized
     private fun updateTransfer(payloadId: Long, block: (Transfer) -> Transfer) {
         var becameTerminal = false
-        _transfers.value = _transfers.value.map {
-            if (it.payloadId == payloadId) {
-                val next = block(it)
-                if (it.state == State.ACTIVE && next.state != State.ACTIVE) becameTerminal = true
-                next
-            } else {
-                it
+        val updated = ArrayList<Transfer>(_transfers.value.size)
+        for (item in _transfers.value) {
+            if (item.payloadId != payloadId) {
+                updated.add(item)
+                continue
             }
+            val next = block(item)
+            if (item.state == State.ACTIVE && next.state != State.ACTIVE) {
+                if (next.incognito) {
+                    // Active rows still show progress; finished incognito rows just vanish.
+                    continue
+                }
+                becameTerminal = true
+            }
+            updated.add(next)
         }
+        _transfers.value = updated
         if (becameTerminal) persistHistory()
     }
 }
