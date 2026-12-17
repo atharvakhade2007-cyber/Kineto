@@ -24,6 +24,10 @@ import java.util.concurrent.ThreadLocalRandom
  *
  * The queue is persisted to a small JSON file so it survives the activity or process
  * being killed, and shared content URIs are granted persistable read permission.
+ *
+ * Order: the list order is the send priority. Pending items go out top to bottom.
+ * [moveToTop] lifts one pending item up to just after the active items, and it never
+ * touches the item that is moving right now.
  */
 object TransferQueueRepository {
 
@@ -38,6 +42,10 @@ object TransferQueueRepository {
 
     private val _serverRunning = MutableStateFlow(false)
     val serverRunning: StateFlow<Boolean> = _serverRunning.asStateFlow()
+
+    /** When true, an active LAN send holds between chunks and no new item starts. */
+    private val _paused = MutableStateFlow(false)
+    val paused: StateFlow<Boolean> = _paused.asStateFlow()
 
     /** Bumped on every visible change so the PC web UI can poll cheaply with an ETag. */
     @Volatile
@@ -82,7 +90,7 @@ object TransferQueueRepository {
     }
 
     /**
-     * Adds an item to the queue and persists it.
+     * Adds an item to the queue and persists it. New items go to the end of the list.
      *
      * Returns false when the item is already queued, so the caller can delete a
      * freshly made outbox copy that will not be used.
@@ -91,7 +99,9 @@ object TransferQueueRepository {
     fun enqueue(item: QueuedItem): Boolean {
         val duplicate = _queue.value.any {
             it.contentUri == item.contentUri &&
-                (it.status == QueuedItem.STATUS_QUEUED || it.status == QueuedItem.STATUS_DOWNLOADING)
+                (QueuedItem.isPending(it.status) ||
+                    it.status == QueuedItem.STATUS_DOWNLOADING ||
+                    it.status == QueuedItem.STATUS_SENDING)
         }
         if (duplicate) return false
 
@@ -123,20 +133,29 @@ object TransferQueueRepository {
         val removed = _queue.value
         _queue.value = emptyList()
         incognitoIds.clear()
+        setPausedInternal(false)
         bump()
         removed.map { it.contentUri }.distinct().forEach { uri ->
             releaseResourcesIfUnused(uri)
         }
     }
 
-    /** Updates one item's transfer status. */
+    /** Updates one item's transfer status. Clearing the error is done by the caller. */
     @Synchronized
     fun markStatus(id: String, status: String) {
         var changed = false
         val updated = _queue.value.map { item ->
-            if (item.id == id && item.status != status) {
-                changed = true
-                item.copy(status = status)
+            if (item.id == id) {
+                val next = item.copy(
+                    status = status,
+                    error = if (status == QueuedItem.STATUS_FAILED) item.error else null
+                )
+                if (next != item) {
+                    changed = true
+                    next
+                } else {
+                    item
+                }
             } else {
                 item
             }
@@ -145,6 +164,132 @@ object TransferQueueRepository {
         _queue.value = updated
         bump()
     }
+
+    /** Stores progress for an active item without touching its status. */
+    @Synchronized
+    fun markProgress(id: String, bytes: Long) {
+        var changed = false
+        val updated = _queue.value.map { item ->
+            if (item.id == id && item.bytesTransferred != bytes) {
+                changed = true
+                item.copy(bytesTransferred = bytes)
+            } else {
+                item
+            }
+        }
+        if (!changed) return
+        _queue.value = updated
+        revision++
+    }
+
+    /** Marks one item failed with a short reason. Other items keep going. */
+    @Synchronized
+    fun markFailed(id: String, reason: String?) {
+        val updated = _queue.value.map { item ->
+            if (item.id == id) {
+                item.copy(
+                    status = QueuedItem.STATUS_FAILED,
+                    error = reason?.takeIf { it.isNotBlank() } ?: "Transfer failed"
+                )
+            } else {
+                item
+            }
+        }
+        _queue.value = updated
+        bump()
+    }
+
+    /** Marks one item completed and fills its progress to the file size. */
+    @Synchronized
+    fun markCompleted(id: String) {
+        val updated = _queue.value.map { item ->
+            if (item.id == id) {
+                item.copy(
+                    status = QueuedItem.STATUS_COMPLETED,
+                    bytesTransferred = if (item.sizeBytes > 0L) item.sizeBytes else item.bytesTransferred,
+                    error = null
+                )
+            } else {
+                item
+            }
+        }
+        _queue.value = updated
+        bump()
+    }
+
+    /** Moves a pending item back to the top of the waiting list, right after active ones. */
+    @Synchronized
+    fun moveToTop(id: String) {
+        val list = _queue.value
+        val item = list.firstOrNull { it.id == id } ?: return
+        if (!QueuedItem.isPending(item.status)) return
+        val without = list.filterNot { it.id == id }
+        val insertAt = without.indexOfFirst { QueuedItem.isActive(it.status) }
+        val index = if (insertAt < 0) 0 else insertAt + 1
+        val next = without.toMutableList().apply { add(index, item) }
+        if (next == list) return
+        _queue.value = next
+        bump()
+    }
+
+    /** Returns a failed or paused item to the waiting list at the top. */
+    @Synchronized
+    fun retry(id: String) {
+        val list = _queue.value
+        val item = list.firstOrNull { it.id == id } ?: return
+        val reset = item.copy(
+            status = QueuedItem.STATUS_QUEUED,
+            error = null,
+            bytesTransferred = 0L
+        )
+        val without = list.filterNot { it.id == id }
+        val insertAt = without.indexOfFirst { QueuedItem.isActive(it.status) }
+        val index = if (insertAt < 0) 0 else insertAt + 1
+        _queue.value = without.toMutableList().apply { add(index, reset) }
+        bump()
+    }
+
+    /** Puts a completed item back in the waiting list for another send. */
+    @Synchronized
+    fun requeue(id: String) {
+        val list = _queue.value
+        val item = list.firstOrNull { it.id == id } ?: return
+        val reset = item.copy(
+            status = QueuedItem.STATUS_QUEUED,
+            error = null,
+            bytesTransferred = 0L
+        )
+        val without = list.filterNot { it.id == id }
+        val insertAt = without.indexOfFirst { QueuedItem.isActive(it.status) }
+        val index = if (insertAt < 0) 0 else insertAt + 1
+        _queue.value = without.toMutableList().apply { add(index, reset) }
+        bump()
+    }
+
+    /** Pauses the queue and marks the active item as PAUSED. */
+    @Synchronized
+    fun setPaused(paused: Boolean) {
+        if (!setPausedInternal(paused)) return
+        bump()
+    }
+
+    private fun setPausedInternal(paused: Boolean): Boolean {
+        if (_paused.value == paused) return false
+        _paused.value = paused
+        val active = _queue.value.map { item ->
+            when {
+                paused && QueuedItem.isActive(item.status) ->
+                    item.copy(status = QueuedItem.STATUS_PAUSED)
+                !paused && item.status == QueuedItem.STATUS_PAUSED ->
+                    item.copy(status = QueuedItem.STATUS_SENDING)
+                else -> item
+            }
+        }
+        _queue.value = active
+        return true
+    }
+
+    fun isPaused(): Boolean = _paused.value
 
     /** Replaces the session PIN with a fresh random one and returns it. */
     @Synchronized
@@ -226,6 +371,8 @@ object TransferQueueRepository {
                         .put("sizeBytes", item.sizeBytes)
                         .put("uri", item.contentUri.toString())
                         .put("status", item.status)
+                        .put("bytesTransferred", item.bytesTransferred)
+                        .put("error", item.error ?: JSONObject.NULL)
                 )
             }
 
@@ -250,6 +397,7 @@ object TransferQueueRepository {
             for (index in 0 until array.length()) {
                 val obj = array.optJSONObject(index) ?: continue
                 val uri = obj.optString("uri").takeIf { it.isNotBlank() } ?: continue
+                // Keep the saved list order: it is the send priority.
                 items += QueuedItem(
                     id = obj.optString("id").takeIf { it.isNotBlank() }
                         ?: java.util.UUID.randomUUID().toString(),
@@ -257,11 +405,18 @@ object TransferQueueRepository {
                     mimeType = obj.optString("mimeType", "application/octet-stream"),
                     sizeBytes = obj.optLong("sizeBytes", 0L),
                     contentUri = Uri.parse(uri),
-                    // A transfer cannot survive a restart, so nothing stays "downloading".
+                    // A transfer cannot survive a restart, so active and paused items
+                    // wake up as QUEUED. Finished and failed items keep their state.
                     status = when (obj.optString("status")) {
+                        QueuedItem.STATUS_COMPLETED -> QueuedItem.STATUS_COMPLETED
                         QueuedItem.STATUS_SENT -> QueuedItem.STATUS_SENT
                         QueuedItem.STATUS_RECEIVED -> QueuedItem.STATUS_RECEIVED
+                        QueuedItem.STATUS_FAILED -> QueuedItem.STATUS_FAILED
                         else -> QueuedItem.STATUS_QUEUED
+                    },
+                    bytesTransferred = obj.optLong("bytesTransferred", 0L),
+                    error = obj.optString("error").takeIf {
+                        it.isNotBlank() && it != "null"
                     }
                 )
             }
@@ -273,7 +428,10 @@ object TransferQueueRepository {
     }
 
     private fun validateRestored(context: Context, restored: List<QueuedItem>) {
+        // A completed receipt stays even if the provider now refuses access; only
+        // waiting items are dropped when their source is gone.
         val brokenIds = restored
+            .filter { QueuedItem.isPending(it.status) || QueuedItem.isActive(it.status) }
             .filterNot { isReadable(context, it.contentUri) }
             .map { it.id }
             .toSet()

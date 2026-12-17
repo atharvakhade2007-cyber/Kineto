@@ -43,6 +43,8 @@ import org.json.JSONObject
     private const val KEY_AUTO_ORGANIZE = "auto_organize_files"
     private const val KEY_INCOGNITO = "incognito_mode"
     private const val KEY_SCRATCHPAD = "scratchpad"
+    private const val KEY_SCRATCHPAD_COLLAPSED = "scratchpad_collapsed"
+    private const val KEY_RECENT_PHONES_COLLAPSED = "recent_phones_collapsed"
 
     /** Device kinds stored in the persistent trust list. */
     const val DEVICE_KIND_PHONE = "phone"
@@ -130,6 +132,14 @@ import org.json.JSONObject
     private val _scratchpad = MutableStateFlow(ScratchpadState())
     val scratchpad: StateFlow<ScratchpadState> = _scratchpad.asStateFlow()
 
+    /** Scratchpad card starts collapsed on the PC tab until the user opens it. */
+    private val _scratchpadCollapsed = MutableStateFlow(true)
+    val scratchpadCollapsed: StateFlow<Boolean> = _scratchpadCollapsed.asStateFlow()
+
+    /** Recent phones panel on the Phone tab; open by default. */
+    private val _recentPhonesCollapsed = MutableStateFlow(false)
+    val recentPhonesCollapsed: StateFlow<Boolean> = _recentPhonesCollapsed.asStateFlow()
+
     /** Devices trusted by persistent id (phone instanceId / PC client id). */
     private val _trustedDevices = MutableStateFlow<List<TrustedDevice>>(emptyList())
     val trustedDevices: StateFlow<List<TrustedDevice>> = _trustedDevices.asStateFlow()
@@ -208,6 +218,8 @@ import org.json.JSONObject
         _clipboardHandoff.value = prefs.getBoolean(KEY_CLIPBOARD_HANDOFF, false)
         _trustedDevices.value = readTrustedDevices(prefs)
         _autoOrganizeFiles.value = prefs.getBoolean(KEY_AUTO_ORGANIZE, true)
+        _scratchpadCollapsed.value = prefs.getBoolean(KEY_SCRATCHPAD_COLLAPSED, true)
+        _recentPhonesCollapsed.value = prefs.getBoolean(KEY_RECENT_PHONES_COLLAPSED, false)
         _incognitoMode.value = prefs.getBoolean(KEY_INCOGNITO, false)
         if (_incognitoMode.value) {
             prefs.edit().remove(KEY_SCRATCHPAD).apply()
@@ -441,6 +453,18 @@ import org.json.JSONObject
     fun setAutoHideVisible(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_HIDE_VISIBLE, enabled).apply()
         _autoHideVisible.value = enabled
+        loaded = true
+    }
+
+    fun setScratchpadCollapsed(context: Context, collapsed: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SCRATCHPAD_COLLAPSED, collapsed).apply()
+        _scratchpadCollapsed.value = collapsed
+        loaded = true
+    }
+
+    fun setRecentPhonesCollapsed(context: Context, collapsed: Boolean) {
+        prefs(context).edit().putBoolean(KEY_RECENT_PHONES_COLLAPSED, collapsed).apply()
+        _recentPhonesCollapsed.value = collapsed
         loaded = true
     }
 

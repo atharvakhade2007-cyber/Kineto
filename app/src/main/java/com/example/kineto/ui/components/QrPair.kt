@@ -7,6 +7,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -175,6 +178,20 @@ fun QrScannerView(
     var torchOn by remember { mutableStateOf(false) }
     var hasTorch by remember { mutableStateOf(false) }
     var cameraControl by remember { mutableStateOf<CameraControl?>(null) }
+    // Corner bracket lock & collapse: set when a valid Kineto code is found.
+    var pendingCode by remember { mutableStateOf<String?>(null) }
+    val lockAnim = remember { Animatable(0f) }
+    val collapseAnim = remember { Animatable(0f) }
+    val onCodeState = androidx.compose.runtime.rememberUpdatedState(onCode)
+
+    // Snap the four corner brackets inward, collapse them to the center, then hand
+    // the scanned code to the caller. One-shot, never a looping radar.
+    LaunchedEffect(pendingCode) {
+        val code = pendingCode ?: return@LaunchedEffect
+        lockAnim.animateTo(1f, tween(durationMillis = 170))
+        collapseAnim.animateTo(1f, tween(durationMillis = 230))
+        onCodeState.value(code)
+    }
 
     DisposableEffect(Unit) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -205,7 +222,7 @@ fun QrScannerView(
                             // Only a valid Kineto code fires, so a random QR never stops
                             // the scanner with a false error.
                             if (QrPair.parse(raw) != null && fired.compareAndSet(false, true)) {
-                                mainExecutor.execute { onCode(raw) }
+                                mainExecutor.execute { pendingCode = raw }
                             }
                         }
                         .addOnCompleteListener { imageProxy.close() }
@@ -237,11 +254,20 @@ fun QrScannerView(
             factory = { previewView },
             modifier = Modifier.fillMaxSize()
         )
-        // Dark scrim with a clear center window, plus blue corner brackets.
+        // Dark scrim with a clear center window, plus four L-shaped blue corner
+        // brackets. On a valid code the brackets snap inward, then collapse to center.
+        val lock = lockAnim.value
+        val collapse = collapseAnim.value
         Canvas(modifier = Modifier.fillMaxSize()) {
             val window = minOf(size.width, size.height) * 0.68f
             val left = (size.width - window) / 2f
             val top = (size.height - window) / 2f
+            val right = left + window
+            val bottom = top + window
+            val centerX = size.width / 2f
+            val centerY = size.height / 2f
+
+            // Scrim fades away as the brackets collapse toward the center.
             val path = Path().apply {
                 fillType = PathFillType.EvenOdd
                 addRect(Rect(0f, 0f, size.width, size.height))
@@ -249,34 +275,58 @@ fun QrScannerView(
                     RoundRect(
                         left = left,
                         top = top,
-                        right = left + window,
-                        bottom = top + window,
+                        right = right,
+                        bottom = bottom,
                         cornerRadius = CornerRadius(24.dp.toPx())
                     )
                 )
             }
-            drawPath(path, Color(0xFF0A1128).copy(alpha = 0.55f))
+            drawPath(path, Color(0xFF0A1128).copy(alpha = 0.55f * (1f - collapse)))
 
-            val bracket = 30.dp.toPx()
-            val stroke = 4.dp.toPx()
-            val color = Color(0xFF38BDF8)
-            val right = left + window
-            val bottom = top + window
-            fun line(start: Offset, end: Offset) {
-                drawLine(color, start, end, strokeWidth = stroke, cap = StrokeCap.Round)
+            // Lock pulls each corner 10 dp inward. Collapse shrinks the whole square
+            // toward the center and fades the strokes out.
+            val inset = 10.dp.toPx() * lock
+            val shrink = 0.58f * collapse
+            fun map(x: Float, y: Float): Offset {
+                val sx = centerX + (x - centerX) * (1f - shrink)
+                val sy = centerY + (y - centerY) * (1f - shrink)
+                return Offset(sx, sy)
             }
+            val l = left + inset
+            val t = top + inset
+            val r = right - inset
+            val b = bottom - inset
+            val bracket = (30.dp.toPx() - 6.dp.toPx() * lock).coerceAtLeast(8.dp.toPx())
+            val stroke = 4.dp.toPx() + 1.5.dp.toPx() * lock
+            val alpha = (1f - collapse).coerceIn(0f, 1f)
+            val color = Color(0xFF38BDF8).copy(alpha = alpha)
+            val accent = Color(0xFF2563EB).copy(alpha = alpha)
+            fun line(start: Offset, end: Offset, tint: Color = color) {
+                drawLine(
+                    brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                        listOf(color, tint),
+                        start = start,
+                        end = end
+                    ),
+                    start = start,
+                    end = end,
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
+            }
+            if (alpha <= 0.01f) return@Canvas
             // Top-left
-            line(Offset(left, top + bracket), Offset(left, top))
-            line(Offset(left, top), Offset(left + bracket, top))
+            line(map(l, t + bracket), map(l, t), accent)
+            line(map(l, t), map(l + bracket, t), accent)
             // Top-right
-            line(Offset(right - bracket, top), Offset(right, top))
-            line(Offset(right, top), Offset(right, top + bracket))
+            line(map(r - bracket, t), map(r, t), accent)
+            line(map(r, t), map(r, t + bracket), accent)
             // Bottom-left
-            line(Offset(left, bottom - bracket), Offset(left, bottom))
-            line(Offset(left, bottom), Offset(left + bracket, bottom))
+            line(map(l, b - bracket), map(l, b), accent)
+            line(map(l, b), map(l + bracket, b), accent)
             // Bottom-right
-            line(Offset(right - bracket, bottom), Offset(right, bottom))
-            line(Offset(right, bottom), Offset(right, bottom - bracket))
+            line(map(r - bracket, b), map(r, b), accent)
+            line(map(r, b), map(r, b - bracket), accent)
         }
         TextButton(
             onClick = {

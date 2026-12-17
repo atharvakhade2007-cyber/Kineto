@@ -769,6 +769,10 @@ private fun lerpF(start: Float, stop: Float, fraction: Float): Float =
  * fallback. No ToneGenerator, MediaPlayer or SoundPool is used anywhere.
  */
 private fun portalHaptic(context: Context, view: View, stage: Int) {
+    // The framework's PRIMITIVE_TICK / PRIMITIVE_CLICK window constants are newer than
+    // compileSdk 34, so the same two silent primitives go through VibrationEffect
+    // Composition (API 30+). If the phone does not support them, or vibration is
+    // blocked, the window's own silent haptic feedback is the fallback. No audio is used.
     val vibrated = runCatching {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)

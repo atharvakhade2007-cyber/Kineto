@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.repository.TransferQueueRepository
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -17,6 +18,11 @@ import java.net.URLEncoder
  *
  * This is the LocalSend shape: ask first, wait for an answer, then stream the bytes. It
  * runs on Wi-Fi and needs no Bluetooth and no Google Play services.
+ *
+ * Each file is sent on its own so one bad file fails only itself: the caller hears about
+ * every file through [onFileResult], and the rest of the batch keeps going. The queue
+ * pause flag is checked between chunks, so Pause and Resume work without dropping the
+ * connection or restarting finished files.
  */
 object LanSender {
 
@@ -49,14 +55,15 @@ object LanSender {
         uris: List<Uri>,
         onState: (String) -> Unit,
         onProgress: (Long, Long) -> Unit,
-        onDone: (Boolean, String?) -> Unit
+        onDone: (Boolean, String?) -> Unit,
+        onFileResult: (Uri, Boolean, String?) -> Unit = { _, _, _ -> }
     ) {
         val appContext = context.applicationContext
         resetCancel()
         Thread({
             var finished = false
             try {
-                transfer(appContext, peer, uris, onState, onProgress) { ok, note ->
+                transfer(appContext, peer, uris, onState, onProgress, onFileResult) { ok, note ->
                     if (!finished) {
                         finished = true
                         onDone(ok, note)
@@ -75,6 +82,7 @@ object LanSender {
         uris: List<Uri>,
         onState: (String) -> Unit,
         onProgress: (Long, Long) -> Unit,
+        onFileResult: (Uri, Boolean, String?) -> Unit,
         onDone: (Boolean, String?) -> Unit
     ) {
         val files = uris.mapNotNull { uri ->
@@ -110,28 +118,72 @@ object LanSender {
         onState("accepted")
 
         var sentBefore = 0L
+        var sentCount = 0
+        var failedCount = 0
+        var firstFailure: String? = null
         for (file in files) {
             if (cancelled) {
                 onDone(false, "Transfer cancelled.")
                 return
             }
-            val ok = upload(
-                url = "$base/api/peer/file/$id?name=${URLEncoder.encode(file.name, "UTF-8")}",
-                context = context,
-                file = file,
-                sentBefore = sentBefore,
-                total = total,
-                onProgress = onProgress
-            )
-            if (!ok) {
-                onDone(false, "Could not send ${file.name}.")
+            waitWhilePaused()
+            if (cancelled) {
+                onDone(false, "Transfer cancelled.")
                 return
             }
-            sentBefore += file.size
-            onProgress(sentBefore, total)
+            val ok = try {
+                upload(
+                    url = "$base/api/peer/file/$id?name=${URLEncoder.encode(file.name, "UTF-8")}",
+                    context = context,
+                    file = file,
+                    sentBefore = sentBefore,
+                    total = total,
+                    onProgress = onProgress
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Upload of ${file.name} failed", e)
+                false
+            }
+            if (ok) {
+                sentCount++
+                sentBefore += file.size
+                onProgress(sentBefore, total)
+                onFileResult(file.uri, true, null)
+            } else {
+                if (cancelled) {
+                    onDone(false, "Transfer cancelled.")
+                    return
+                }
+                failedCount++
+                val note = "Could not send ${file.name}."
+                if (firstFailure == null) firstFailure = note
+                Log.w(TAG, "File failed, continuing batch: ${file.name}")
+                onFileResult(file.uri, false, note)
+                // Advance the progress base only when the receiver will not have bytes
+                // for this file, so the session total stays honest.
+                onProgress(sentBefore, total)
+            }
         }
         post("$base/api/peer/done/$id", "{}")
-        onDone(true, null)
+        val note = when {
+            failedCount > 0 && sentCount > 0 -> "$failedCount of ${files.size} files failed."
+            failedCount > 0 -> firstFailure ?: "The Wi-Fi transfer failed."
+            else -> null
+        }
+        // One good file means the session can end as done; failed files keep their own
+        // FAILED state and Retry action in the queue.
+        onDone(sentCount > 0, note)
+    }
+
+    /** Holds the thread while the queue is paused; Resume wakes it within ~100 ms. */
+    private fun waitWhilePaused() {
+        while (!cancelled && TransferQueueRepository.isPaused()) {
+            try {
+                Thread.sleep(100L)
+            } catch (_: InterruptedException) {
+                return
+            }
+        }
     }
 
     private class OfferAttempt(val id: String?, val retry: Boolean)
@@ -243,13 +295,19 @@ object LanSender {
             } else {
                 connection.setChunkedStreamingMode(BUFFER)
             }
-            val input = context.contentResolver.openInputStream(file.uri) ?: return false
+            val input = context.contentResolver.openInputStream(file.uri)
+            if (input == null) {
+                Log.w(TAG, "Could not open ${file.name} for reading")
+                connection.disconnect()
+                return false
+            }
             connection.outputStream.use { output ->
                 input.use { stream ->
                     val buffer = ByteArray(BUFFER)
                     var here = 0L
                     var lastReport = 0L
                     while (true) {
+                        waitWhilePaused()
                         if (cancelled) throw java.io.IOException("cancelled")
                         val read = stream.read(buffer)
                         if (read < 0) break

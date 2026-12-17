@@ -5,6 +5,10 @@ import android.net.Uri
 /**
  * Represents a single file in the share queue.
  * Metadata is extracted via ContentResolver and OpenableColumns from the shared content URI.
+ *
+ * Status values: QUEUED, SENDING, PAUSED, COMPLETED, FAILED. Older statuses
+ * (DOWNLOADING, SENT, RECEIVING, RECEIVED) stay for queues saved by older builds and
+ * for the PC link, and the UI treats them as active or completed where needed.
  */
 data class QueuedItem(
     val id: String = java.util.UUID.randomUUID().toString(),
@@ -12,13 +16,37 @@ data class QueuedItem(
     val mimeType: String,
     val sizeBytes: Long,
     val contentUri: Uri,
-    val status: String = STATUS_QUEUED
+    val status: String = STATUS_QUEUED,
+    val bytesTransferred: Long = 0L,
+    val error: String? = null
 ) {
     companion object {
         const val STATUS_QUEUED = "QUEUED"
+        const val STATUS_SENDING = "SENDING"
+        const val STATUS_PAUSED = "PAUSED"
+        const val STATUS_COMPLETED = "COMPLETED"
+        const val STATUS_FAILED = "FAILED"
+
+        // Older statuses kept for backward compatibility with saved queues and the PC link.
         const val STATUS_DOWNLOADING = "DOWNLOADING"
         const val STATUS_SENT = "SENT"
         const val STATUS_RECEIVING = "RECEIVING"
         const val STATUS_RECEIVED = "RECEIVED"
+
+        /** True for an item that is moving right now. */
+        fun isActive(status: String): Boolean =
+            status == STATUS_SENDING ||
+                status == STATUS_DOWNLOADING ||
+                status == STATUS_RECEIVING
+
+        /** True for an item that is waiting to go out. */
+        fun isPending(status: String): Boolean =
+            status == STATUS_QUEUED || status == STATUS_PAUSED
+
+        /** True for a finished item that can show a receipt. */
+        fun isCompleted(status: String): Boolean =
+            status == STATUS_COMPLETED ||
+                status == STATUS_SENT ||
+                status == STATUS_RECEIVED
     }
 }

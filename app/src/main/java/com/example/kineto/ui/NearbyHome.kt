@@ -15,6 +15,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -51,6 +52,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -208,6 +210,10 @@ fun NearbyHome(
     val autoHideVisible by viewModel.autoHideVisible.collectAsState()
     val skipIdentical by viewModel.skipIdenticalFiles.collectAsState()
     val recentPeers by viewModel.recentPeers.collectAsState()
+    val recentPhonesCollapsed by AppPreferences.recentPhonesCollapsed.collectAsState()
+    // Key of the device tile the user just picked, for the circular laser trace.
+    var selectedTileKey by remember { mutableStateOf<String?>(null) }
+    var selectedTileJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     // Hotspot vs Wi-Fi only changes the status label, so a slow poll is enough.
     var hotspotActive by remember { mutableStateOf(false) }
@@ -823,6 +829,8 @@ fun NearbyHome(
                                     )
                                     TextButton(onClick = {
                                         choosingDevice = false
+                                        selectedTileKey = null
+                                        selectedTileJob?.cancel()
                                         viewModel.stopSearch()
                                     }) { Text("Cancel") }
                                 }
@@ -831,18 +839,41 @@ fun NearbyHome(
                                 devices = devices,
                                 searching = searching,
                                 onPick = { device ->
-                                    PortalWarp.cancelPending()
-                                    viewModel.sendTo(context, device, shareUris, direction)
-                                    picked = emptyList()
-                                    choosingDevice = false
+                                    val key = "dev:" + device.endpointId
+                                    selectedTileKey = key
+                                    selectedTileJob?.cancel()
+                                    selectedTileJob = scope.launch {
+                                        // Short laser trace on the picked tile, then send.
+                                        delay(260)
+                                        PortalWarp.cancelPending()
+                                        viewModel.sendTo(context, device, shareUris, direction)
+                                        picked = emptyList()
+                                        choosingDevice = false
+                                        delay(850)
+                                        if (selectedTileKey == key) selectedTileKey = null
+                                    }
                                 },
                                 peers = lanPeers,
                                 onPickPeer = { peer ->
-                                    PortalWarp.cancelPending()
-                                    viewModel.sendToLan(context, peer, shareUris, direction)
-                                    picked = emptyList()
-                                    choosingDevice = false
-                                }
+                                    val key = "peer:" + peer.id
+                                    selectedTileKey = key
+                                    selectedTileJob?.cancel()
+                                    selectedTileJob = scope.launch {
+                                        delay(260)
+                                        PortalWarp.cancelPending()
+                                        viewModel.sendToLan(context, peer, shareUris, direction)
+                                        picked = emptyList()
+                                        choosingDevice = false
+                                        delay(850)
+                                        if (selectedTileKey == key) selectedTileKey = null
+                                    }
+                                },
+                                selectedPeerId = selectedTileKey
+                                    ?.takeIf { it.startsWith("peer:") }
+                                    ?.removePrefix("peer:"),
+                                selectedDeviceId = selectedTileKey
+                                    ?.takeIf { it.startsWith("dev:") }
+                                    ?.removePrefix("dev:")
                             )
                         }
 
@@ -871,11 +902,43 @@ fun NearbyHome(
                 item {
                     GroupedCard {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    AppPreferences.setRecentPhonesCollapsed(
+                                        context,
+                                        !recentPhonesCollapsed
+                                    )
+                                },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text(
+                                text = if (recentPhonesCollapsed) "\u25b8" else "\u25be",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = grouped.onPill,
+                                modifier = Modifier.padding(end = 6.dp)
+                            )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Recent phones", style = MaterialTheme.typography.titleMedium)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text("Recent phones", style = MaterialTheme.typography.titleMedium)
+                                    Surface(
+                                        color = grouped.brandSoft,
+                                        contentColor = grouped.brand,
+                                        shape = CircleShape
+                                    ) {
+                                        Text(
+                                            text = recentPeers.size.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(
+                                                horizontal = 7.dp,
+                                                vertical = 1.dp
+                                            )
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = "Send the chosen files again with one tap",
                                     style = MaterialTheme.typography.bodySmall,
@@ -886,32 +949,36 @@ fun NearbyHome(
                                 Text("Forget")
                             }
                         }
-                        recentPeers.forEach { peer ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(peer.name, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        text = "Wi-Fi, fast",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = grouped.onPill
-                                    )
-                                }
-                                TextButton(
-                                    onClick = {
-                                        if (shareUris.isEmpty()) {
-                                            viewModel.showMessage("Choose files first.")
-                                        } else {
-                                            PortalWarp.cancelPending()
-                                            viewModel.sendToLan(context, peer, shareUris, direction)
-                                            picked = emptyList()
+                        AnimatedVisibility(visible = !recentPhonesCollapsed) {
+                            Column {
+                                recentPeers.forEach { peer ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(peer.name, style = MaterialTheme.typography.bodyMedium)
+                                            Text(
+                                                text = "Wi-Fi, fast",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = grouped.onPill
+                                            )
                                         }
-                                    },
-                                    enabled = shareUris.isNotEmpty()
-                                ) { Text("Send again") }
+                                        TextButton(
+                                            onClick = {
+                                                if (shareUris.isEmpty()) {
+                                                    viewModel.showMessage("Choose files first.")
+                                                } else {
+                                                    PortalWarp.cancelPending()
+                                                    viewModel.sendToLan(context, peer, shareUris, direction)
+                                                    picked = emptyList()
+                                                }
+                                            },
+                                            enabled = shareUris.isNotEmpty()
+                                        ) { Text("Send again") }
+                                    }
+                                }
                             }
                         }
                     }

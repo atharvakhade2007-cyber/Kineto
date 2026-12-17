@@ -27,11 +27,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate as rotateCanvas
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,8 +44,15 @@ import com.example.kineto.network.LanPeer
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.theme.LocalGroupedColors
 
+private val LaserCyan = Color(0xFF38BDF8)
+private val LaserCobalt = Color(0xFF2563EB)
+
 /**
  * Nearby receivers as bubbles, the AirDrop way: tap the phone you want to send to.
+ *
+ * There are no radar waves or sonar rings in the background. When the user picks a
+ * tile, a circular laser trace runs around that tile's border only, then clears when
+ * the pick is done.
  */
 @Composable
 fun DeviceRadar(
@@ -51,7 +61,9 @@ fun DeviceRadar(
     onPick: (NearbyTransferManager.Device) -> Unit,
     modifier: Modifier = Modifier,
     peers: List<LanPeer> = emptyList(),
-    onPickPeer: (LanPeer) -> Unit = {}
+    onPickPeer: (LanPeer) -> Unit = {},
+    selectedPeerId: String? = null,
+    selectedDeviceId: String? = null
 ) {
     val grouped = LocalGroupedColors.current
 
@@ -87,26 +99,19 @@ fun DeviceRadar(
     ) {
         // Wi-Fi peers come first: they are the faster path and need no Bluetooth.
         peers.forEach { peer ->
+            val selected = selectedPeerId != null && selectedPeerId == peer.id
             Column(
                 modifier = Modifier.width(78.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(62.dp)
-                        .clip(CircleShape)
-                        .background(grouped.brandSoft)
-                        .border(1.dp, grouped.brand.copy(alpha = 0.55f), CircleShape)
-                        .clickable { onPickPeer(peer) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = peer.name.take(1).uppercase(),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = grouped.brand
-                    )
-                }
+                DeviceTile(
+                    label = peer.name.take(1).uppercase(),
+                    selected = selected,
+                    borderColor = grouped.brand,
+                    borderWidth = if (selected) 1.6.dp else 1.dp,
+                    background = grouped.brandSoft,
+                    onClick = { onPickPeer(peer) }
+                )
                 Text(
                     text = peer.name,
                     style = MaterialTheme.typography.labelSmall,
@@ -124,26 +129,19 @@ fun DeviceRadar(
             }
         }
         devices.forEach { device ->
+            val selected = selectedDeviceId != null && selectedDeviceId == device.endpointId
             Column(
                 modifier = Modifier.width(78.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(62.dp)
-                        .clip(CircleShape)
-                        .background(grouped.brandSoft)
-                        .border(0.75.dp, grouped.brand.copy(alpha = 0.35f), CircleShape)
-                        .clickable { onPick(device) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = device.name.take(1).uppercase(),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = grouped.brand
-                    )
-                }
+                DeviceTile(
+                    label = device.name.take(1).uppercase(),
+                    selected = selected,
+                    borderColor = grouped.brand,
+                    borderWidth = if (selected) 1.6.dp else 0.75.dp,
+                    background = grouped.brandSoft,
+                    onClick = { onPick(device) }
+                )
                 Text(
                     text = device.name,
                     style = MaterialTheme.typography.labelSmall,
@@ -158,24 +156,116 @@ fun DeviceRadar(
     }
 }
 
+/** One round device tile. A selected tile gets a circular laser trace around it. */
+@Composable
+private fun DeviceTile(
+    label: String,
+    selected: Boolean,
+    borderColor: Color,
+    borderWidth: androidx.compose.ui.unit.Dp,
+    background: Color,
+    onClick: () -> Unit
+) {
+    val grouped = LocalGroupedColors.current
+    Box(
+        modifier = Modifier.size(70.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(62.dp)
+                .clip(CircleShape)
+                .background(background)
+                .border(borderWidth, borderColor.copy(alpha = if (selected) 0.8f else 0.5f), CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = grouped.brand
+            )
+        }
+        if (selected) {
+            LaserRing(modifier = Modifier.size(70.dp))
+        }
+    }
+}
+
+/**
+ * A sweep arc with a bright cyan head and a fading cobalt/cyan tail. It runs strictly
+ * around one selected tile and stops when the tile is deselected. Reduce motion shows a
+ * still ring instead of the sweep.
+ */
+@Composable
+private fun LaserRing(modifier: Modifier = Modifier) {
+    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
+    val spin by rememberInfiniteTransition(label = "laser").animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
+        label = "laser-spin"
+    )
+    Canvas(modifier = modifier) {
+        val radius = size.minDimension / 2f - 2.dp.toPx()
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val angle = if (reduceMotion) 0f else spin
+        if (reduceMotion) {
+            drawCircle(
+                color = LaserCyan.copy(alpha = 0.55f),
+                radius = radius,
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+            return@Canvas
+        }
+        rotateCanvas(degrees = angle, pivot = center) {
+            val brush = Brush.sweepGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    LaserCobalt.copy(alpha = 0.05f),
+                    LaserCobalt.copy(alpha = 0.35f),
+                    LaserCyan.copy(alpha = 0.85f),
+                    Color.White.copy(alpha = 0.95f)
+                ),
+                center = center
+            )
+            drawArc(
+                brush = brush,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+            )
+            // Bright leading head at the sweep seam (3 o'clock in local space).
+            drawCircle(
+                color = Color.White.copy(alpha = 0.95f),
+                radius = 2.2.dp.toPx(),
+                center = Offset(center.x + radius, center.y)
+            )
+            drawCircle(
+                color = LaserCyan.copy(alpha = 0.45f),
+                radius = 4.6.dp.toPx(),
+                center = Offset(center.x + radius, center.y)
+            )
+        }
+    }
+}
+
+/** Small searching arc. No expanding radar rings or sonar pulses. */
 @Composable
 private fun SearchingSpinner(active: Boolean) {
     val grouped = LocalGroupedColors.current
     val reduceMotion by AppPreferences.reduceMotion.collectAsState()
-    val angle by rememberInfiniteTransition(label = "radar").animateFloat(
+    val angle by rememberInfiniteTransition(label = "search").animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "radar-angle"
+        label = "search-angle"
     )
-    // The wavefront: two rings leave the dot and fade, like a sonar ping.
-    val wave by rememberInfiniteTransition(label = "radar-wave").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1900, easing = LinearEasing)),
-        label = "wavefront"
-    )
-    val pinging = active && !reduceMotion
 
     Box(
         modifier = Modifier
@@ -184,20 +274,6 @@ private fun SearchingSpinner(active: Boolean) {
             .background(grouped.brandSoft),
         contentAlignment = Alignment.Center
     ) {
-        if (pinging) {
-            Canvas(Modifier.size(40.dp)) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                for (index in 0 until 2) {
-                    val phase = (wave + index * 0.5f) % 1f
-                    drawCircle(
-                        color = grouped.brand.copy(alpha = (1f - phase) * 0.45f),
-                        radius = size.minDimension * (0.22f + 0.30f * phase),
-                        center = center,
-                        style = Stroke(width = 1.4.dp.toPx())
-                    )
-                }
-            }
-        }
         Canvas(
             modifier = Modifier
                 .size(22.dp)

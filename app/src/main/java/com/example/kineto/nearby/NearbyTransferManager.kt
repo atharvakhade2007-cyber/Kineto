@@ -509,6 +509,9 @@ object NearbyTransferManager {
         }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty().ifBlank { "file" }
 
+    /** Last phone each queue item was sent to, for the inline Retry action. */
+    private val lastPeerByItem = ConcurrentHashMap<String, LanPeer>()
+
     /** Sends files over Wi-Fi to a phone found with mDNS. */
     fun sendOverLan(
         context: Context,
@@ -519,6 +522,16 @@ object NearbyTransferManager {
         if (uris.isEmpty()) {
             _message.value = "Choose files first."
             return
+        }
+        // Mark the matching queue items as SENDING and remember the target so a failed
+        // file can be retried in one tap from its receipt row.
+        for (uri in uris) {
+            val item = TransferQueueRepository.queue.value.firstOrNull { it.contentUri == uri }
+                ?: continue
+            lastPeerByItem[item.id] = peer
+            if (QueuedItem.isPending(item.status) || item.status == QueuedItem.STATUS_FAILED) {
+                TransferQueueRepository.markStatus(item.id, QueuedItem.STATUS_SENDING)
+            }
         }
         // One file: show its real name, so the capsule carries the right type mark.
         val label = if (uris.size == 1) displayNameOf(context, uris.first()) else "${uris.size} files"
@@ -550,6 +563,38 @@ object NearbyTransferManager {
                         total = if (total > 0L) total else current.total
                     )
                 }
+                // Share progress with the matching queue item so the row can show it.
+                for (uri in uris) {
+                    val item = TransferQueueRepository.queue.value
+                        .firstOrNull { it.contentUri == uri } ?: continue
+                    val done = item.sizeBytes > 0L && item.bytesTransferred >= item.sizeBytes
+                    if (!done) {
+                        val perFile = (bytes - uris.takeWhile { it != uri }
+                            .sumOf { candidate ->
+                                TransferQueueRepository.queue.value
+                                    .firstOrNull { it.contentUri == candidate }
+                                    ?.sizeBytes ?: 0L
+                            }).coerceAtLeast(0L)
+                        TransferQueueRepository.markProgress(
+                            item.id,
+                            perFile.coerceAtMost(if (item.sizeBytes > 0L) item.sizeBytes else Long.MAX_VALUE)
+                        )
+                    }
+                }
+            },
+            onFileResult = { uri, ok, note ->
+                val item = TransferQueueRepository.queue.value
+                    .firstOrNull { it.contentUri == uri }
+                if (item != null) {
+                    if (ok) {
+                        TransferQueueRepository.markCompleted(item.id)
+                    } else {
+                        TransferQueueRepository.markFailed(
+                            item.id,
+                            note ?: "Could not send ${item.fileName}."
+                        )
+                    }
+                }
             },
             onDone = { ok, note ->
                 _message.value = when {
@@ -560,8 +605,19 @@ object NearbyTransferManager {
                 if (ok) {
                     appContext?.let { AppPreferences.rememberPeer(it, peer) }
                 } else {
-                    // Keep a failed Wi-Fi send in Recent so it can be tried again.
-                    uris.forEach { uri ->
+                    // Keep any waiting or active item as FAILED so the user can retry it.
+                    for (uri in uris) {
+                        val item = TransferQueueRepository.queue.value
+                            .firstOrNull { it.contentUri == uri }
+                        if (item != null && (QueuedItem.isActive(item.status) ||
+                                item.status == QueuedItem.STATUS_PAUSED)
+                        ) {
+                            TransferQueueRepository.markFailed(
+                                item.id,
+                                note ?: "Could not finish the Wi-Fi transfer."
+                            )
+                        }
+                        // Keep a failed Wi-Fi send in Recent so it can be tried again.
                         upsertTransfer(
                             Transfer(
                                 payloadId = System.nanoTime(),
@@ -580,6 +636,23 @@ object NearbyTransferManager {
                 finishSession(ok, session)
             }
         )
+    }
+
+    /**
+     * Retries one failed queue item over its last Wi-Fi peer. When there is no known
+     * peer (for example a received file), it only moves back to the waiting list.
+     */
+    fun retryQueuedItem(context: Context, itemId: String) {
+        val item = TransferQueueRepository.queue.value.firstOrNull { it.id == itemId } ?: return
+        val peer = lastPeerByItem[itemId]
+        if (peer == null) {
+            TransferQueueRepository.retry(itemId)
+            _message.value = "${item.fileName} is back in the queue. Pick a phone to send it."
+            return
+        }
+        TransferQueueRepository.retry(itemId)
+        val direction = AppPreferences.flowDirection.value
+        sendOverLan(context, peer, listOf(item.contentUri), direction)
     }
 
     /** Receiver side: shows the HUD before the first byte lands. */
@@ -1155,7 +1228,8 @@ object NearbyTransferManager {
                 mimeType = NearbyFileStore.mimeFor(name),
                 sizeBytes = size,
                 contentUri = uri,
-                status = QueuedItem.STATUS_RECEIVED
+                status = QueuedItem.STATUS_RECEIVED,
+                bytesTransferred = size
             )
         )
     }
@@ -1926,7 +2000,7 @@ object NearbyTransferManager {
 
     private fun markQueuedSent(uri: Uri) {
         val item = TransferQueueRepository.queue.value.firstOrNull { it.contentUri == uri }
-        if (item != null) TransferQueueRepository.markStatus(item.id, QueuedItem.STATUS_SENT)
+        if (item != null) TransferQueueRepository.markCompleted(item.id)
     }
 
     private fun statusCode(error: Throwable): Int =

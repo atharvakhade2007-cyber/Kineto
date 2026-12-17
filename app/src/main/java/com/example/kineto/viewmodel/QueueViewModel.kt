@@ -43,6 +43,7 @@ class QueueViewModel : ViewModel() {
     }
 
     val queue: StateFlow<List<QueuedItem>> = TransferQueueRepository.queue
+    val queuePaused: StateFlow<Boolean> = TransferQueueRepository.paused
     val sessionPin: StateFlow<String> = TransferQueueRepository.sessionPin
     val isServerRunning: StateFlow<Boolean> = TransferQueueRepository.serverRunning
     val autoStartServer: StateFlow<Boolean> = AppPreferences.autoStartServer
@@ -189,6 +190,31 @@ class QueueViewModel : ViewModel() {
     /** Removes one file from the shared list. The original file is never touched. */
     fun removeQueued(id: String) {
         TransferQueueRepository.remove(id)
+    }
+
+    /** Lifts a waiting file to the top of the pending list without touching active work. */
+    fun moveToTop(id: String) {
+        TransferQueueRepository.moveToTop(id)
+    }
+
+    /** Pauses or resumes the queue. Completed items stay untouched. */
+    fun setQueuePaused(paused: Boolean) {
+        TransferQueueRepository.setPaused(paused)
+    }
+
+    /** Puts a failed item back in the waiting list. */
+    fun retryItem(id: String) {
+        TransferQueueRepository.retry(id)
+    }
+
+    /** Puts a completed item back in the waiting list for another send. */
+    fun requeueItem(id: String) {
+        TransferQueueRepository.requeue(id)
+    }
+
+    /** Marks one item failed with a short reason. */
+    fun markItemFailed(id: String, reason: String) {
+        TransferQueueRepository.markFailed(id, reason)
     }
 
     /**

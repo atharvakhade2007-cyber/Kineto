@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -77,7 +78,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -93,12 +97,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.example.kineto.BuildConfig
 import com.example.kineto.R
 import com.example.kineto.clipboard.ClipboardHandoff
 import com.example.kineto.clipboard.ClipboardSource
 import com.example.kineto.clipboard.ClipboardState
 import com.example.kineto.model.QueuedItem
+import com.example.kineto.nearby.NearbyFileStore
 import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
@@ -123,6 +129,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 private const val MODE_PC = 0
 private const val MODE_PHONE = 1
@@ -146,6 +153,8 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val autoSync by AppPreferences.clipboardHandoff.collectAsState()
     val incognito by AppPreferences.incognitoMode.collectAsState()
     val scratchpad by AppPreferences.scratchpad.collectAsState()
+    val scratchCollapsed by AppPreferences.scratchpadCollapsed.collectAsState()
+    val queuePaused by viewModel.queuePaused.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -311,20 +320,22 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    // Quick Incognito chip: tap to toggle the same switch as Settings.
+                    // Minimal icon-only Incognito toggle: open eye when off, slashed eye
+                    // on a soft accent container when on. No text label next to it.
                     Surface(
                         color = if (incognito) {
-                            MaterialTheme.colorScheme.primary
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
                         } else {
-                            grouped.cardSoft
+                            Color.Transparent
                         },
                         contentColor = if (incognito) {
-                            MaterialTheme.colorScheme.onPrimary
+                            MaterialTheme.colorScheme.primary
                         } else {
                             CoolSlate
                         },
                         shape = CircleShape,
                         modifier = Modifier
+                            .size(34.dp)
                             .clip(CircleShape)
                             .clickable {
                                 feedback()
@@ -338,11 +349,17 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                 }
                             }
                     ) {
-                        Text(
-                            text = "Incognito",
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            IncognitoEyeGlyph(
+                                slashed = incognito,
+                                tint = if (incognito) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    CoolSlate
+                                },
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     Box(
@@ -474,6 +491,18 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                                     )
                                                 }
                                             }
+                                            if (queue.any {
+                                                    QueuedItem.isPending(it.status) ||
+                                                        QueuedItem.isActive(it.status)
+                                                }
+                                            ) {
+                                                TextButton(onClick = {
+                                                    feedback()
+                                                    viewModel.setQueuePaused(!queuePaused)
+                                                }) {
+                                                    Text(if (queuePaused) "Resume" else "Pause")
+                                                }
+                                            }
                                             TextButton(onClick = {
                                                 selecting = !selecting
                                                 if (!selecting) selectedIds = emptySet()
@@ -541,6 +570,52 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                                 selectedIds - item.id
                                             } else {
                                                 selectedIds + item.id
+                                            }
+                                        },
+                                        modifier = Modifier.animateItemPlacement(),
+                                        onMoveToTop = {
+                                            feedback()
+                                            viewModel.moveToTop(item.id)
+                                        },
+                                        onPause = {
+                                            feedback()
+                                            viewModel.setQueuePaused(true)
+                                        },
+                                        onResume = {
+                                            feedback()
+                                            viewModel.setQueuePaused(false)
+                                        },
+                                        onRetry = {
+                                            feedback()
+                                            nearbyViewModel.retryQueuedItem(context, item.id)
+                                        },
+                                        onOpenFile = {
+                                            feedback()
+                                            if (!openReceiptFile(context, item)) {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "Could not open ${item.fileName}. The file may have moved."
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onOpenFolder = {
+                                            feedback()
+                                            if (!openReceiptFolder(context, item)) {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "Open the Files app and check Downloads/Kineto."
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onShareAgain = {
+                                            feedback()
+                                            viewModel.requeueItem(item.id)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    "${item.fileName} is back in the queue. Pick a phone on the Phone tab."
+                                                )
                                             }
                                         }
                                     )
@@ -676,6 +751,14 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                     draft = scratchDraft,
                                     incognito = incognito,
                                     serverRunning = running,
+                                    collapsed = scratchCollapsed,
+                                    onToggleCollapsed = {
+                                        feedback()
+                                        AppPreferences.setScratchpadCollapsed(
+                                            context,
+                                            !scratchCollapsed
+                                        )
+                                    },
                                     onDraftChange = { value ->
                                         scratchDraft = value
                                         scratchDirty = true
@@ -1191,16 +1274,19 @@ private fun ScratchpadCard(
     draft: String,
     incognito: Boolean,
     serverRunning: Boolean,
+    collapsed: Boolean,
+    onToggleCollapsed: () -> Unit,
     onDraftChange: (String) -> Unit,
     onFocusChange: (Boolean) -> Unit,
     onCopy: () -> Unit,
     onClear: () -> Unit
 ) {
+    val hasText = state.text.isNotBlank() || draft.isNotBlank()
     val status = when {
-        incognito && (state.text.isNotBlank() || draft.isNotBlank()) ->
+        incognito && hasText ->
             "Incognito \u00b7 not saved"
         incognito -> "Incognito"
-        state.text.isBlank() && draft.isBlank() ->
+        !hasText ->
             if (serverRunning) "Empty" else "Server off"
         state.source == AppPreferences.SCRATCHPAD_SOURCE_PC ->
             "From PC \u00b7 ${clipAge(state.updatedAtMillis)}"
@@ -1217,61 +1303,95 @@ private fun ScratchpadCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Scratchpad",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                StatusPill(
-                    text = status,
-                    active = state.text.isNotBlank() || draft.isNotBlank()
-                )
-            }
-
-            OutlinedTextField(
-                value = draft,
-                onValueChange = onDraftChange,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onFocusChanged { onFocusChange(it.isFocused) },
-                placeholder = { Text("Notes and links shared live between phone and PC") },
-                minLines = 3,
-                maxLines = 6
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onCopy,
-                    enabled = state.text.isNotBlank() || draft.isNotBlank(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                ) { Text("Copy") }
-                OutlinedButton(
-                    onClick = onClear,
-                    enabled = state.text.isNotBlank() || draft.isNotBlank(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                ) { Text("Clear") }
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleCollapsed)
+                    .semantics {
+                        contentDescription = if (collapsed) {
+                            "Expand Scratchpad"
+                        } else {
+                            "Collapse Scratchpad"
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (collapsed) "\u25b8" else "\u25be",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = CoolSlate
+                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Scratchpad",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (collapsed && hasText) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.primary,
+                                    CircleShape
+                                )
+                        )
+                    }
+                }
+                StatusPill(text = status, active = hasText)
             }
 
-            Text(
-                text = if (incognito) {
-                    "Incognito mode is on: the scratchpad stays in memory only and is " +
-                        "cleared when Incognito turns off."
-                } else {
-                    "Changes sync live with the Scratchpad on the PC page and are saved " +
-                        "on this phone."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = CoolSlate
-            )
+            AnimatedVisibility(visible = !collapsed) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = onDraftChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { onFocusChange(it.isFocused) },
+                        placeholder = { Text("Notes and links shared live between phone and PC") },
+                        minLines = 3,
+                        maxLines = 6
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onCopy,
+                            enabled = hasText,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                        ) { Text("Copy") }
+                        OutlinedButton(
+                            onClick = onClear,
+                            enabled = hasText,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                        ) { Text("Clear") }
+                    }
+
+                    Text(
+                        text = if (incognito) {
+                            "Incognito mode is on: the scratchpad stays in memory only and is " +
+                                "cleared when Incognito turns off."
+                        } else {
+                            "Changes sync live with the Scratchpad on the PC page and are saved " +
+                                "on this phone."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CoolSlate
+                    )
+                }
+            }
         }
     }
 }
@@ -1381,106 +1501,234 @@ private fun QueuedItemRow(
     onPreview: () -> Unit,
     selecting: Boolean = false,
     checked: Boolean = false,
-    onToggleSelect: () -> Unit = {}
+    onToggleSelect: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    onMoveToTop: () -> Unit = {},
+    onPause: () -> Unit = {},
+    onResume: () -> Unit = {},
+    onRetry: () -> Unit = {},
+    onOpenFile: () -> Unit = {},
+    onOpenFolder: () -> Unit = {},
+    onShareAgain: () -> Unit = {}
 ) {
     val kind = fileKindFor(item.mimeType, item.fileName)
     val badgeColor = glyphColors(kind).first
+    val pending = QueuedItem.isPending(item.status)
+    val active = QueuedItem.isActive(item.status)
+    val completed = QueuedItem.isCompleted(item.status)
+    val failed = item.status == QueuedItem.STATUS_FAILED
 
-    GroupedSurface(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (selecting) Modifier.clickable(onClick = onToggleSelect) else Modifier
+    GroupedSurface(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (selecting) Modifier.clickable(onClick = onToggleSelect) else Modifier
+                    )
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (selecting) {
+                    Checkbox(checked = checked, onCheckedChange = { onToggleSelect() })
+                }
+                FileThumbSurface(
+                    uri = item.contentUri,
+                    mimeType = item.mimeType,
+                    fileName = item.fileName,
+                    modifier = Modifier.size(44.dp),
+                    onClick = onPreview
                 )
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (selecting) {
-                Checkbox(checked = checked, onCheckedChange = { onToggleSelect() })
-            }
-            FileThumbSurface(
-                uri = item.contentUri,
-                mimeType = item.mimeType,
-                fileName = item.fileName,
-                modifier = Modifier.size(44.dp),
-                onClick = onPreview
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.fileName,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        color = badgeColor.copy(alpha = 0.18f),
-                        contentColor = badgeColor,
-                        shape = RoundedCornerShape(6.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.fileName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Surface(
+                            color = badgeColor.copy(alpha = 0.18f),
+                            contentColor = badgeColor,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = typeBadge(kind),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
                         Text(
-                            text = typeBadge(kind),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            text = if (active && item.bytesTransferred > 0L) {
+                                "${humanSize(item.bytesTransferred)} / ${humanSize(item.sizeBytes)}"
+                            } else {
+                                humanSize(item.sizeBytes)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                StatusChip(status = item.status)
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .semantics { contentDescription = "Remove ${item.fileName}" }
+                        .clickable(onClick = onRemove),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = humanSize(item.sizeBytes),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "\u00d7",
+                        fontSize = 18.sp,
+                        lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            StatusChip(status = item.status)
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .semantics { contentDescription = "Remove ${item.fileName}" }
-                    .clickable(onClick = onRemove),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "\u00d7",
-                    fontSize = 18.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+            if (!selecting) {
+                when {
+                    pending -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        QueueActionButton(
+                            label = "\u2191",
+                            description = "Move ${item.fileName} to top",
+                            onClick = onMoveToTop
+                        )
+                        Text(
+                            text = "Move to top",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = if (item.status == QueuedItem.STATUS_PAUSED) onResume else onPause
+                        ) { Text(if (item.status == QueuedItem.STATUS_PAUSED) "Resume" else "Pause") }
+                    }
+                    active -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Sending\u2026",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onPause) { Text("Pause") }
+                    }
+                    failed -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = item.error ?: "Transfer failed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onRetry,
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) { Text("Retry") }
+                    }
+                    completed -> {
+                        HorizontalDivider(
+                            color = LocalGroupedColors.current.hairline,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = onOpenFile) { Text("Open file") }
+                            TextButton(onClick = onOpenFolder) { Text("Open folder") }
+                            TextButton(onClick = onShareAgain) { Text("Share again") }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+/** Compact round icon action, used for the up-arrow "Move to top" button. */
+@Composable
+private fun QueueActionButton(
+    label: String,
+    description: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+            .semantics { contentDescription = description }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            lineHeight = 18.sp
+        )
     }
 }
 
 @Composable
 private fun StatusChip(status: String) {
     val label = when (status) {
+        QueuedItem.STATUS_COMPLETED -> "Done"
         QueuedItem.STATUS_SENT -> "Sent"
+        QueuedItem.STATUS_SENDING -> "Sending"
+        QueuedItem.STATUS_PAUSED -> "Paused"
+        QueuedItem.STATUS_FAILED -> "Failed"
         QueuedItem.STATUS_DOWNLOADING -> "Sending"
         QueuedItem.STATUS_RECEIVING -> "Receiving"
         QueuedItem.STATUS_RECEIVED -> "Received"
         else -> "Queued"
     }
-    val container = when (status) {
-        QueuedItem.STATUS_SENT, QueuedItem.STATUS_RECEIVED ->
-            MaterialTheme.colorScheme.tertiaryContainer
-        QueuedItem.STATUS_DOWNLOADING, QueuedItem.STATUS_RECEIVING ->
-            MaterialTheme.colorScheme.secondaryContainer
+    val done = QueuedItem.isCompleted(status)
+    val active = QueuedItem.isActive(status) || status == QueuedItem.STATUS_PAUSED
+    val failed = status == QueuedItem.STATUS_FAILED
+    val container = when {
+        done -> MaterialTheme.colorScheme.tertiaryContainer
+        failed -> MaterialTheme.colorScheme.errorContainer
+        active -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
-    val content = when (status) {
-        QueuedItem.STATUS_SENT, QueuedItem.STATUS_RECEIVED ->
-            MaterialTheme.colorScheme.onTertiaryContainer
-        QueuedItem.STATUS_DOWNLOADING, QueuedItem.STATUS_RECEIVING ->
-            MaterialTheme.colorScheme.onSecondaryContainer
+    val content = when {
+        done -> MaterialTheme.colorScheme.onTertiaryContainer
+        failed -> MaterialTheme.colorScheme.onErrorContainer
+        active -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
@@ -1491,6 +1739,100 @@ private fun StatusChip(status: String) {
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
+}
+
+/** Minimal eye glyph: open eye for Incognito off, slashed eye for Incognito on. */
+@Composable
+private fun IncognitoEyeGlyph(
+    slashed: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.7.dp.toPx()
+        val eye = Path().apply {
+            moveTo(w * 0.08f, h * 0.50f)
+            cubicTo(w * 0.26f, h * 0.20f, w * 0.74f, h * 0.20f, w * 0.92f, h * 0.50f)
+            cubicTo(w * 0.74f, h * 0.80f, w * 0.26f, h * 0.80f, w * 0.08f, h * 0.50f)
+            close()
+        }
+        drawPath(
+            path = eye,
+            color = tint,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawCircle(
+            color = tint,
+            radius = h * 0.14f,
+            center = Offset(w * 0.50f, h * 0.50f)
+        )
+        if (slashed) {
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.15f, h * 0.86f),
+                end = Offset(w * 0.85f, h * 0.14f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/** Opens a completed item with its real type. File URIs go through the app FileProvider. */
+internal fun openReceiptFile(context: Context, item: QueuedItem): Boolean {
+    val raw = item.contentUri
+    val authority = context.packageName + ".files"
+    val uri = if (raw.scheme == "file") {
+        val path = raw.path ?: return false
+        val file = File(path)
+        if (!file.exists()) return false
+        // First try the FileProvider roots directly. Private outbox files live in
+        // noBackupFilesDir, which FileProvider does not cover, so copy those to the
+        // cache receipts folder and share that copy.
+        runCatching { FileProvider.getUriForFile(context, authority, file) }.getOrNull()
+            ?: runCatching {
+                val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
+                val copy = File(dir, file.name)
+                if (!copy.exists() || copy.length() != file.length()) {
+                    file.copyTo(copy, overwrite = true)
+                }
+                FileProvider.getUriForFile(context, authority, copy)
+            }.getOrNull() ?: return false
+    } else {
+        raw
+    }
+    val type = item.mimeType.takeIf { it.isNotBlank() && it != "*/*" } ?: "*/*"
+    val intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, type)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { context.startActivity(intent) }.isSuccess
+}
+
+/** Opens Download/Kineto/<Category> in the system Files app, with safe fallbacks. */
+internal fun openReceiptFolder(context: Context, item: QueuedItem): Boolean {
+    val sub = NearbyFileStore.resolveReceiveSubfolder(item.fileName, item.mimeType)
+    val candidates = listOf(
+        "primary:Download/Kineto/$sub",
+        "primary:Download/Kineto",
+        "primary:Download"
+    )
+    for (docId in candidates) {
+        val uri = DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            docId
+        )
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return true
+    }
+    val root = Uri.parse("content://com.android.externalstorage.documents/root/primary")
+    val fallback = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(root, DocumentsContract.Document.MIME_TYPE_DIR)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { context.startActivity(fallback) }.isSuccess
 }
 
 @Composable

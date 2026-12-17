@@ -614,6 +614,32 @@
 
     /* Safari zooms a field below 16px, so never go under it. */
     .pin-input, input, select, textarea { font-size: max(16px, 1em); }
+
+    /* ---------- Collapsible Scratchpad header ---------- */
+    .scratch-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: none;
+        border: 0;
+        padding: 0;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+    }
+    .scratch-toggle h2 { margin: 0; }
+    .scratch-chevron {
+        color: #94a3b8;
+        font-size: 14px;
+        line-height: 1;
+    }
+    .scratch-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #38bdf8;
+        display: inline-block;
+    }
 </style>
 </head>
 <body>
@@ -748,14 +774,19 @@
 
         <section class="card" id="scratchpadCard">
             <div class="card-head">
-                <h2>Scratchpad</h2>
+                <button id="scratchpadToggleBtn" class="scratch-toggle" type="button"
+                        aria-expanded="true" aria-controls="scratchpadBody">
+                    <span id="scratchpadChevron" class="scratch-chevron">\u25be</span>
+                    <h2>Scratchpad</h2>
+                    <span id="scratchpadDot" class="scratch-dot" hidden></span>
+                </button>
                 <div class="row-actions">
                     <span class="pill" id="scratchpadStatus">Empty</span>
                     <button id="scratchpadCopyBtn" class="btn tiny accent" type="button">Copy</button>
                     <button id="scratchpadClearBtn" class="btn ghost danger tiny" type="button">Clear</button>
                 </div>
             </div>
-            <div class="clipboard-body">
+            <div class="clipboard-body" id="scratchpadBody">
                 <textarea id="scratchpadInput" class="clipboard-input" rows="4"
                           placeholder="Notes and links shared live between phone and PC"></textarea>
                 <p id="scratchpadMeta" class="hint clipboard-meta">Changes sync live with the Scratchpad on your phone.</p>
@@ -814,6 +845,7 @@
         scratchIncognito: false,
         scratchDirty: false,
         scratchTimer: null,
+        scratchCollapsed: false,
         autoSave: false,
         filesReady: false,
         seenFileIds: new Set(),
@@ -895,6 +927,10 @@
     const scratchpadMeta = el("scratchpadMeta");
     const scratchpadCopyBtn = el("scratchpadCopyBtn");
     const scratchpadClearBtn = el("scratchpadClearBtn");
+    const scratchpadToggleBtn = el("scratchpadToggleBtn");
+    const scratchpadChevron = el("scratchpadChevron");
+    const scratchpadDot = el("scratchpadDot");
+    const scratchpadBody = el("scratchpadBody");
     const autoSaveToggle = el("autoSaveToggle");
     const autoSaveHint = el("autoSaveHint");
     const dropOverlay = el("dropOverlay");
@@ -1087,14 +1123,17 @@
     }
 
     function statusLabel(status) {
-        if (status === "SENT") return "Downloaded";
-        if (status === "DOWNLOADING") return "Sending";
+        if (status === "COMPLETED" || status === "SENT" || status === "RECEIVED") return "Done";
+        if (status === "DOWNLOADING" || status === "SENDING" || status === "RECEIVING") return "Sending";
+        if (status === "PAUSED") return "Paused";
+        if (status === "FAILED") return "Failed";
         return "Queued";
     }
 
     function statusClass(status) {
-        if (status === "SENT") return "sent";
-        if (status === "DOWNLOADING") return "sending";
+        if (status === "COMPLETED" || status === "SENT" || status === "RECEIVED") return "sent";
+        if (status === "DOWNLOADING" || status === "SENDING" || status === "RECEIVING") return "sending";
+        if (status === "FAILED") return "sending";
         return "queued";
     }
 
@@ -1800,6 +1839,25 @@
 
     /* ---------------- scratchpad ---------------- */
 
+    const SCRATCH_COLLAPSED_KEY = "kineto_scratchpad_collapsed";
+
+    function loadScratchCollapsed() {
+        try { return localStorage.getItem(SCRATCH_COLLAPSED_KEY) === "1"; } catch (error) { return false; }
+    }
+
+    function applyScratchCollapsed() {
+        scratchpadBody.style.display = state.scratchCollapsed ? "none" : "";
+        scratchpadChevron.textContent = state.scratchCollapsed ? "\u25b8" : "\u25be";
+        scratchpadToggleBtn.setAttribute("aria-expanded", String(!state.scratchCollapsed));
+        scratchpadDot.hidden = !(state.scratchCollapsed && !!scratchpadInput.value.trim());
+    }
+
+    function toggleScratchpad() {
+        state.scratchCollapsed = !state.scratchCollapsed;
+        try { localStorage.setItem(SCRATCH_COLLAPSED_KEY, state.scratchCollapsed ? "1" : "0"); } catch (error) { /* private mode */ }
+        applyScratchCollapsed();
+    }
+
     function resetScratchpad() {
         if (state.scratchTimer) {
             clearTimeout(state.scratchTimer);
@@ -1833,6 +1891,9 @@
         scratchpadMeta.textContent = state.scratchIncognito
             ? "Incognito is on. The scratchpad is not saved and clears when Incognito turns off."
             : "Changes sync live with the Scratchpad on your phone.";
+        if (typeof scratchpadDot !== "undefined" && scratchpadDot) {
+            scratchpadDot.hidden = !(state.scratchCollapsed && hasText);
+        }
     }
 
     function applyScratchpad(data, fromPush) {
@@ -1843,29 +1904,54 @@
         const incognito = !!(data && data.incognito);
         const changed = version !== state.scratchVersion;
         const focused = document.activeElement === scratchpadInput;
-        state.scratchVersion = version;
-        state.scratchAt = at;
-        state.scratchSource = source;
+        const localAt = Number(state.scratchAt || 0);
+        // Older phone builds send no updatedAt, so fall back to the version counter.
+        const newer = at > 0 ? at > localAt : changed;
         state.scratchIncognito = incognito;
 
-        const wipedByIncognito = !fromPush && changed && incognito && text === "";
+        if (fromPush) {
+            state.scratchVersion = version;
+            state.scratchAt = at;
+            state.scratchSource = source;
+            if (!focused && text !== scratchpadInput.value) scratchpadInput.value = text;
+            state.scratchDirty = false;
+            updateScratchpadStatus();
+            return { changed, text, source, incognito };
+        }
+
+        if (!changed) {
+            updateScratchpadStatus();
+            return { changed: false, text, source, incognito };
+        }
+
+        const wipedByIncognito = incognito && text === "";
         if (wipedByIncognito) {
+            state.scratchVersion = version;
+            state.scratchAt = at;
+            state.scratchSource = source;
             if (state.scratchTimer) {
                 clearTimeout(state.scratchTimer);
                 state.scratchTimer = null;
             }
             scratchpadInput.value = "";
             state.scratchDirty = false;
-        } else if (fromPush) {
-            if (!focused && text !== scratchpadInput.value) scratchpadInput.value = text;
-            state.scratchDirty = false;
-        } else if (changed && !state.scratchDirty && text !== scratchpadInput.value) {
-            if (!focused || text === "") {
-                scratchpadInput.value = text;
-            }
+        } else if (focused || state.scratchDirty) {
+            // Never overwrite while the user is typing. Keep the local version so the
+            // next poll tries again once the box is blurred or the draft is sent.
+            updateScratchpadStatus();
+            return { changed: false, text, source, incognito };
+        } else if (newer) {
+            state.scratchVersion = version;
+            state.scratchAt = at;
+            state.scratchSource = source;
+            scratchpadInput.value = text;
+        } else {
+            // Incoming copy is older than the local one: ignore it.
+            updateScratchpadStatus();
+            return { changed: false, text, source, incognito };
         }
         updateScratchpadStatus();
-        return { changed, text, source, incognito };
+        return { changed: true, text, source, incognito };
     }
 
     async function fetchScratchpad(force) {
@@ -2395,6 +2481,7 @@
     scratchpadInput.addEventListener("input", onScratchpadInput);
     scratchpadCopyBtn.addEventListener("click", copyScratchpad);
     scratchpadClearBtn.addEventListener("click", clearScratchpad);
+    scratchpadToggleBtn.addEventListener("click", toggleScratchpad);
 
     autoSaveToggle.addEventListener("change", () => {
         state.autoSave = autoSaveToggle.checked;
@@ -2443,6 +2530,8 @@
     (function boot() {
         state.autoSave = loadAutoSave();
         updateAutoSaveUi();
+        state.scratchCollapsed = loadScratchCollapsed();
+        applyScratchCollapsed();
         const params = new URLSearchParams(location.search);
         const fromLink = (params.get("pin") || "").replace(/\D/g, "").slice(0, 4);
         const remembered = (savedPin() || "").replace(/\D/g, "").slice(0, 4);

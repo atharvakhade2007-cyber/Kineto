@@ -161,6 +161,11 @@ class NearbyViewModel : ViewModel() {
         NearbyTransferManager.retry(context, transfer)
     }
 
+    /** Retries one failed queue row over its last Wi-Fi phone when known. */
+    fun retryQueuedItem(context: Context, itemId: String) {
+        NearbyTransferManager.retryQueuedItem(context, itemId)
+    }
+
     fun forgetRecentPeers(context: Context) {
         AppPreferences.forgetRecentPeers(context)
     }

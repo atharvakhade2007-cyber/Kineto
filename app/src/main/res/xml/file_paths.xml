@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One folder for the photo the system camera writes when it reads a pairing code. -->
+<!-- Shared with the app FileProvider so files can open with ACTION_VIEW safely. -->
 <paths>
+    <!-- Photo the system camera writes when it reads a pairing code. -->
     <cache-path name="pair" path="pair/" />
+    <!-- Temporary copies made to open a private outbox file in another app. -->
+    <cache-path name="receipts" path="receipts/" />
+    <!-- Older releases save received files in the app's external Downloads folder. -->
+    <external-files-path name="received" path="." />
 </paths>
