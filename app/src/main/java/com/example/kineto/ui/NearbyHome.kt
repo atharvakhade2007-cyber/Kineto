@@ -144,12 +144,36 @@ internal fun missingNearbyPermissions(context: Context): List<String> =
         ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
     }
 
-/** Wi-Fi discovery needs only the nearby Wi-Fi permission, never Bluetooth. */
+/**
+ * Wi-Fi discovery needs the nearby Wi-Fi permission on Android 13+, and location on
+ * Android 12 and below. It never needs Bluetooth.
+ */
 internal fun missingLanPermissions(context: Context): List<String> {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return emptyList()
-    return listOf(Manifest.permission.NEARBY_WIFI_DEVICES).filter {
+    val needed = mutableListOf<String>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        needed += Manifest.permission.NEARBY_WIFI_DEVICES
+    } else {
+        needed += Manifest.permission.ACCESS_FINE_LOCATION
+        needed += Manifest.permission.ACCESS_COARSE_LOCATION
+    }
+    return needed.filter {
         ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
     }
+}
+
+/** Visible also asks for notifications, so the receiver service is shown as running. */
+internal fun missingVisibilityPermissions(context: Context): List<String> {
+    val needed = missingLanPermissions(context).toMutableList()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        Manifest.permission.POST_NOTIFICATIONS !in needed &&
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) != PackageManager.PERMISSION_GRANTED
+    ) {
+        needed += Manifest.permission.POST_NOTIFICATIONS
+    }
+    return needed
 }
 
 /**
@@ -329,7 +353,7 @@ fun NearbyHome(
         if (grants.isNotEmpty() && grants.values.all { it }) {
             action?.invoke()
         } else {
-            viewModel.showMessage("Wi-Fi permission is required to find phones on Wi-Fi.")
+            viewModel.showMessage("Wi-Fi, location and notification permissions are needed to be Visible.")
         }
     }
 
@@ -765,7 +789,7 @@ fun NearbyHome(
                                         val monitor = NetworkMonitor(context.applicationContext)
                                         if (monitor.hasLanAddress()) {
                                             // Wi-Fi first: no Bluetooth check and no prompt.
-                                            val missing = missingLanPermissions(context)
+                                            val missing = missingVisibilityPermissions(context)
                                             if (missing.isEmpty()) {
                                                 viewModel.setVisibleOnLan(context)
                                             } else {

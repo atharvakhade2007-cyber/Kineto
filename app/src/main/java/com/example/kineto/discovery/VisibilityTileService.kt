@@ -18,6 +18,8 @@ import com.example.kineto.MainActivity
 import com.example.kineto.R
 import com.example.kineto.nearby.NearbyTransferManager
 import com.example.kineto.nearby.NearbyTransferService
+import com.example.kineto.network.LanInbox
+import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.nfc.NfcTapHandshakeManager
 import java.util.function.Consumer
 
@@ -25,10 +27,9 @@ import java.util.function.Consumer
  * Quick Settings tile that turns "receiving" on or off without opening the app, so
  * Kineto sits next to Wi-Fi and Bluetooth in the shade.
  *
- * Turning it on advertises this phone to nearby Kineto devices (the same state as the
- * "Visible to nearby phones" switch on the Nearby tab). Wi-Fi is the default radio for
- * phone-to-phone sharing, so the tile only opens the app when the user needs to enable
- * Wi-Fi, or Bluetooth and Nearby permissions as a fallback.
+ * On Wi-Fi or hotspot the tile starts the receiver server, advertising and discovery,
+ * the same state as the "Visible" switch on the Phone tab. It never shows as on while
+ * a needed permission is missing: it opens the app instead.
  */
 class VisibilityTileService : TileService() {
 
@@ -47,29 +48,45 @@ class VisibilityTileService : TileService() {
         val context = applicationContext
 
         if (NearbyTransferManager.isAdvertising.value) {
+            // Stop discovery and advertising. The PC server stays up if it is running.
             NearbyTransferManager.setVisible(context, false)
-            NearbyTransferService.stop(context)
+            NearbyTransferManager.stopLanAdvertising()
+            NearbyTransferManager.stopLanDiscovery()
+            val active = NearbyTransferManager.transfers.value.any {
+                it.state == NearbyTransferManager.State.ACTIVE
+            }
+            if (!active) NearbyTransferService.stop(context)
             NearbyTransferManager.showMessage("Receiving is off.")
-        } else {
-            if (!hasNearbyPermissions() || !canEnableNearbyFromTile()) {
+            syncTile()
+            return
+        }
+
+        val lan = runCatching { NetworkMonitor(context).hasLanAddress() }.getOrDefault(false)
+        if (lan) {
+            if (!hasLanPermissions()) {
                 openApp()
                 return
             }
             NearbyTransferService.start(context)
-            NearbyTransferManager.setVisible(context, true)
+            // The receiver server binds 0.0.0.0 and listens on the active port.
+            LanInbox.ensureServer(context)
+            NearbyTransferManager.startLanVisibility(context)
+            syncTile()
+            return
         }
+
+        // No local network: fall back to Nearby over Bluetooth/Wi-Fi.
+        if (!hasNearbyPermissions() || !canEnableNearbyFromTile()) {
+            openApp()
+            return
+        }
+        NearbyTransferService.start(context)
+        NearbyTransferManager.setVisible(context, true)
         syncTile()
     }
 
-    /**
-     * Wi-Fi is the default radio. If Wi-Fi is on, the tile may start Nearby receiving
-     * immediately because Nearby can use Wi-Fi too. If Wi-Fi is off, the tile still
-     * works, but only if Bluetooth is already on; otherwise it opens the app so the user
-     * can choose to turn Wi-Fi on or enable Bluetooth and Nearby permissions.
-     */
     private fun canEnableNearbyFromTile(): Boolean {
-        val wifiOn = wifiOn()
-        if (wifiOn) return true
+        if (wifiOn()) return true
         return bluetoothEnabled()
     }
 
@@ -83,26 +100,43 @@ class VisibilityTileService : TileService() {
             || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
-        private fun syncTile() {
+    private fun syncTile() {
         val tile = qsTile ?: return
         val receiving = NearbyTransferManager.isAdvertising.value
         tile.state = if (receiving) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val radio = when {
                 !receiving -> "Off"
+                runCatching { NetworkMonitor(this).isHotspot() }.getOrDefault(false) -> "Hotspot"
+                NearbyTransferManager.lanVisible.value -> "Wi-Fi"
                 NfcTapHandshakeManager.isEnabled(this) -> "NFC"
-                wifiOn() -> "Wi-Fi first"
-                else -> "nearby"
+                else -> "Nearby"
             }
             tile.subtitle = "Receiving · $radio"
         }
         tile.updateTile()
     }
 
+    /** Wi-Fi/hotspot receiving needs Wi-Fi (or location) and notifications. */
+    private fun hasLanPermissions(): Boolean {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed += Manifest.permission.NEARBY_WIFI_DEVICES
+            needed += Manifest.permission.POST_NOTIFICATIONS
+        } else {
+            needed += Manifest.permission.ACCESS_FINE_LOCATION
+            needed += Manifest.permission.ACCESS_COARSE_LOCATION
+        }
+        return needed.all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
     private fun hasNearbyPermissions(): Boolean {
         val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             needed += Manifest.permission.NEARBY_WIFI_DEVICES
+            needed += Manifest.permission.POST_NOTIFICATIONS
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             needed += Manifest.permission.BLUETOOTH_ADVERTISE
@@ -110,6 +144,7 @@ class VisibilityTileService : TileService() {
         }
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
             needed += Manifest.permission.ACCESS_FINE_LOCATION
+            needed += Manifest.permission.ACCESS_COARSE_LOCATION
         }
         return needed.all {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED

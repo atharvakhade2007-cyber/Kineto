@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.example.kineto.discovery.VisibilityTileService
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.network.LanDiscovery
+import com.example.kineto.network.LanInbox
 import com.example.kineto.network.LanPeer
 import com.example.kineto.network.LanSender
 import com.example.kineto.network.NetworkMonitor
@@ -276,6 +277,7 @@ object NearbyTransferManager {
         }
         stopAdvertising()
         stopLanAdvertising()
+        stopLanDiscovery()
         _message.value = "Receiving turned off after 5 minutes. Tap Visible when you are ready."
     }
 
@@ -341,6 +343,7 @@ object NearbyTransferManager {
         } else {
             stopAdvertising()
             stopLanAdvertising()
+            stopLanDiscovery()
         }
     }
 
@@ -461,6 +464,8 @@ object NearbyTransferManager {
      */
     fun startLanVisibility(context: Context) {
         appContext = context.applicationContext
+        // The receiver server binds 0.0.0.0 before beacons advertise its port.
+        LanInbox.ensureServer(context)
         startLanAdvertising(context)
         startLanDiscovery(context)
         _message.value = "Visible on Wi-Fi."
@@ -698,14 +703,16 @@ object NearbyTransferManager {
     }
 
     fun disconnect() {
-        val client = clientRef ?: return
-        runCatching { client.stopAllEndpoints() }
+        clientRef?.let { client ->
+            runCatching { client.stopAllEndpoints() }
+            runCatching { client.stopDiscovery() }
+        }
         connections.clear()
         pendingConnectEndpoint = null
         _connectedDevice.value = null
-        _nearbyAdvertising.value = false
-        _lanAdvertising.value = false
-        refreshAdvertising()
+        stopAdvertising()
+        stopLanAdvertising()
+        stopLanDiscovery()
         _isDiscovering.value = false
         if (_session.value?.phase == TransferSession.Phase.HANDSHAKING) {
             failSession("The connection was closed.")
@@ -1545,6 +1552,7 @@ object NearbyTransferManager {
                 if (lanStartedForTap) {
                     lanStartedForTap = false
                     stopLanAdvertising()
+                    stopLanDiscovery()
                 }
                 VisibilityTileService.requestRefresh(appContext)
             }

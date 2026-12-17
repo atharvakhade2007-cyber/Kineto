@@ -418,7 +418,7 @@ internal fun SettingsScreen(
 
                     SettingsSwitchRow(
                         title = "Only when USB is connected",
-                        subtitle = "Start on plug-in, stop on unplug. Off lets the PC connect over Wi-Fi.",
+                        subtitle = "Kept for older setups. The server now always serves Wi-Fi and hotspot while it runs.",
                         checked = usbOnly,
                         onCheckedChange = { queue.setUsbOnlyServer(context, it) }
                     )

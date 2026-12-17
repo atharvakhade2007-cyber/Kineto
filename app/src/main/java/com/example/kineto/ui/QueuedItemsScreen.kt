@@ -98,6 +98,7 @@ import com.example.kineto.clipboard.ClipboardSource
 import com.example.kineto.clipboard.ClipboardState
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyViewModel
+import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.components.FileKind
@@ -161,19 +162,26 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     }
     val pagerState = rememberPagerState(initialPage = MODE_PC) { 2 }
     val nearbyViewModel = remember { NearbyViewModel() }
+    val activePort by LanInbox.activePortFlow.collectAsState()
 
     // Opening the PC browser tab always brings the local server up and refreshes the
-    // LAN address, so the shown URL works right away.
+    // LAN address, so the shown URL works right away. Poll while the tab is visible:
+    // turning on a hotspot does not always change the phone's default network, so a
+    // callback alone can miss a Wi-Fi <-> hotspot switch.
     LaunchedEffect(pagerState.currentPage) {
         if (pagerState.currentPage == MODE_PC) {
             viewModel.refreshConnection(context)
             // Send START even when already running, so the service records that the
             // PC page was requested and serves it over Wi-Fi or hotspot.
             viewModel.startServer(context)
+            while (true) {
+                kotlinx.coroutines.delay(2_000L)
+                viewModel.refreshConnection(context)
+            }
         }
     }
 
-    val serverUrl = viewModel.serverUrl(status)
+    val serverUrl = viewModel.serverUrl(status, httpPort = activePort)
     val pairUrl = serverUrl?.let { "$it/?pin=$pin" }
 
     /** The permission is asked only when the user starts the server, never on launch. */

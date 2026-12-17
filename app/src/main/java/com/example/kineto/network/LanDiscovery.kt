@@ -4,11 +4,20 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.util.Log
+import com.example.kineto.prefs.AppPreferences
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.InterfaceAddress
 import java.net.NetworkInterface
 import java.util.ArrayDeque
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** One Kineto phone found on the local network. */
 data class LanPeer(
@@ -19,15 +28,25 @@ data class LanPeer(
 )
 
 /**
- * Finds Kineto phones on the same Wi-Fi with mDNS, the way LocalSend does.
+ * Finds Kineto phones on the same Wi-Fi or hotspot.
  *
- * No Bluetooth and no Google Play services: the service record carries the display name
- * and the port of the phone's own server, so the sender can POST straight to it.
+ * Two paths run together so discovery works on routers and on hotspot bridges:
+ * 1. mDNS (NSD) advertises and resolves the Kineto service.
+ * 2. A UDP beacon goes to every active subnet broadcast, 255.255.255.255 and the
+ *    subnet's .1 gateway. A phone that gets a valid beacon replies by unicast to the
+ *    sender, so phones find each other even when broadcasts are dropped.
  */
 object LanDiscovery {
 
     private const val TAG = "LanDiscovery"
     private const val SERVICE_TYPE = "_kineto._tcp."
+
+    /** Fixed UDP port for discovery beacons and unicast replies. */
+    const val DISCOVERY_PORT = 47852
+    private const val BEACON_INTERVAL_MS = 1500L
+    private const val PEER_TIMEOUT_MS = 6000L
+    private const val REPLY_MIN_INTERVAL_MS = 750L
+    private const val BEACON_APP = "kineto"
 
     /** Active port of the embedded Ktor server, shared by PC and phone-to-phone. */
     val LAN_PORT: Int get() = LanInbox.activePort
@@ -99,8 +118,16 @@ object LanDiscovery {
     }
 
     private fun releaseLockIfIdle() {
-        if (advertiser == null && discoverer == null) releaseMulticastLock()
+        if (advertiser == null && discoverer == null) {
+            stopUdp()
+            releaseMulticastLock()
+        }
     }
+
+    private var appContextRef: Context? = null
+    private var beaconName: String = "Android phone"
+
+    // ------------------------------------------------------------- NSD (mDNS)
 
     private var advertiser: NsdManager.RegistrationListener? = null
     private var advertiserNsd: NsdManager? = null
@@ -114,10 +141,13 @@ object LanDiscovery {
     private var resolving = false
 
     fun advertise(context: Context, deviceName: String, port: Int = LAN_PORT) {
-        val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
-            ?: return
+        val app = context.applicationContext
+        val nsd = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         stopAdvertising()
-        acquireMulticastLock(context)
+        appContextRef = app
+        beaconName = deviceName.ifBlank { "Android phone" }
+        acquireMulticastLock(app)
+        startUdp(app)
         val info = NsdServiceInfo().apply {
             serviceName = "Kineto-" + deviceName.take(20).replace(Regex("[^A-Za-z0-9-]"), "-")
             serviceType = SERVICE_TYPE
@@ -127,11 +157,16 @@ object LanDiscovery {
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
-                Log.d(TAG, "Advertising as ${info.serviceName}")
+                Log.d(TAG, "Advertising as ${info.serviceName} on port $port")
             }
 
             override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
                 Log.w(TAG, "Could not advertise: $errorCode")
+                if (advertiser === this) {
+                    advertiser = null
+                    advertiserNsd = null
+                    releaseLockIfIdle()
+                }
             }
 
             override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
@@ -143,21 +178,30 @@ object LanDiscovery {
             advertiserNsd = nsd
         } catch (e: Exception) {
             Log.w(TAG, "Could not advertise", e)
+            releaseLockIfIdle()
         }
     }
 
+    /** Re-registers mDNS with the current listening port after a port fallback. */
+    fun refreshAdvertisement() {
+        if (advertiser == null) return
+        val context = appContextRef ?: return
+        advertise(context, beaconName, LAN_PORT)
+    }
+
     fun stopAdvertising() {
-        val listener = advertiser ?: run {
-            releaseLockIfIdle()
-            return
-        }
+        val listener = advertiser
         advertiser = null
-        try {
-            advertiserNsd?.unregisterService(listener)
-        } catch (e: Exception) {
-            Log.d(TAG, "Could not stop advertising", e)
-        }
         advertiserNsd = null
+        if (listener != null) {
+            try {
+                appContextRef?.getSystemService(Context.NSD_SERVICE)?.let { service ->
+                    (service as? NsdManager)?.unregisterService(listener)
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Could not stop advertising", e)
+            }
+        }
         releaseLockIfIdle()
     }
 
@@ -166,10 +210,19 @@ object LanDiscovery {
         onPeer: (LanPeer) -> Unit,
         onLost: (String) -> Unit
     ) {
-        val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
-            ?: return
+        val app = context.applicationContext
+        val nsd = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         if (discoverer != null) return
-        acquireMulticastLock(context)
+        appContextRef = app
+        if (beaconName.isBlank() || beaconName == "Android phone") {
+            AppPreferences.ensureLoaded(app)
+            val custom = AppPreferences.displayName.value
+            beaconName = custom.ifBlank {
+                Build.MODEL?.trim().orEmpty().ifBlank { "Android phone" }
+            }
+        }
+        acquireMulticastLock(app)
+        startUdp(app)
         discovererNsd = nsd
         onPeerRef = onPeer
         onLostRef = onLost
@@ -178,7 +231,7 @@ object LanDiscovery {
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w(TAG, "Could not start discovery: $errorCode")
-                stopDiscovery(context)
+                stopDiscovery(app)
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
@@ -203,19 +256,21 @@ object LanDiscovery {
     }
 
     fun stopDiscovery(context: Context) {
-        val listener = discoverer ?: run {
-            releaseLockIfIdle()
-            return
-        }
+        val listener = discoverer
         discoverer = null
         resolving = false
         resolveQueue.clear()
         onPeerRef = null
         onLostRef = null
-        try {
-            discovererNsd?.stopServiceDiscovery(listener)
-        } catch (e: Exception) {
-            Log.d(TAG, "Could not stop discovery", e)
+        udpPeers.clear()
+        repliedAt.clear()
+        if (listener != null) {
+            try {
+                (appContextRef?.getSystemService(Context.NSD_SERVICE) as? NsdManager)
+                    ?.stopServiceDiscovery(listener)
+            } catch (e: Exception) {
+                Log.d(TAG, "Could not stop discovery", e)
+            }
         }
         discovererNsd = null
         releaseLockIfIdle()
@@ -269,5 +324,216 @@ object LanDiscovery {
             Log.d(TAG, "Could not resolve ${next.serviceName}", e)
             resolving = false
         }
+    }
+
+    // ------------------------------------------------------------- UDP beacons
+
+    private class UdpPeer(val peer: LanPeer, val seenAt: Long)
+
+    private val udpLock = Any()
+    @Volatile
+    private var udpSocket: DatagramSocket? = null
+    @Volatile
+    private var udpRunning = false
+    private val udpPeers = ConcurrentHashMap<String, UdpPeer>()
+    private val repliedAt = ConcurrentHashMap<String, Long>()
+
+    private fun startUdp(context: Context) {
+        synchronized(udpLock) {
+            if (udpRunning) return
+            try {
+                val socket = DatagramSocket(null)
+                socket.reuseAddress = true
+                socket.broadcast = true
+                socket.bind(InetSocketAddress("0.0.0.0", DISCOVERY_PORT))
+                udpSocket = socket
+                udpRunning = true
+                startReceiver(socket)
+                startBeaconLoop(socket)
+                Log.d(TAG, "UDP discovery on 0.0.0.0:$DISCOVERY_PORT")
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not open UDP discovery socket", e)
+                runCatching { udpSocket?.close() }
+                udpSocket = null
+                udpRunning = false
+            }
+        }
+    }
+
+    private fun stopUdp() {
+        synchronized(udpLock) {
+            udpRunning = false
+            val socket = udpSocket
+            udpSocket = null
+            runCatching { socket?.close() }
+            udpPeers.clear()
+            repliedAt.clear()
+        }
+    }
+
+    private fun startReceiver(socket: DatagramSocket) {
+        Thread({
+            val buffer = ByteArray(2048)
+            while (udpRunning && udpSocket === socket) {
+                try {
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    socket.receive(packet)
+                    handleBeacon(packet)
+                } catch (e: Exception) {
+                    if (!udpRunning || udpSocket !== socket) break
+                    Log.d(TAG, "UDP receive failed: ${e.message}")
+                }
+            }
+        }, "kineto-lan-rx").start()
+    }
+
+    private fun startBeaconLoop(socket: DatagramSocket) {
+        Thread({
+            while (udpRunning && udpSocket === socket) {
+                try {
+                    sendBeaconToAll(socket)
+                    prunePeers()
+                } catch (e: Exception) {
+                    Log.d(TAG, "UDP beacon failed: ${e.message}")
+                }
+                try {
+                    Thread.sleep(BEACON_INTERVAL_MS)
+                } catch (e: InterruptedException) {
+                    break
+                }
+            }
+        }, "kineto-lan-beacon").start()
+    }
+
+    private fun handleBeacon(packet: DatagramPacket) {
+        val raw = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (json.optString("app") != BEACON_APP) return
+        val id = json.optString("id").trim()
+        val port = json.optInt("port", 0)
+        val host = packet.address?.hostAddress?.trim().orEmpty()
+        if (id.isEmpty() || host.isEmpty() || port !in 1..65535) return
+        if (isSelfPeer(id, host)) return
+        val name = json.optString("name").trim().ifBlank { "Kineto phone" }
+        val peer = LanPeer(id = id, name = name, host = host, port = port)
+        val now = System.currentTimeMillis()
+        val old = udpPeers.put(id, UdpPeer(peer, now))
+        if (old == null || old.peer != peer) {
+            onPeerRef?.invoke(peer)
+        }
+        // Reply by unicast when a plain beacon arrives, so a phone whose broadcast
+        // was dropped still learns our address. A reply is never answered again.
+        if (!json.optBoolean("reply", false)) {
+            val last = repliedAt[host] ?: 0L
+            if (now - last >= REPLY_MIN_INTERVAL_MS) {
+                repliedAt[host] = now
+                sendBeaconTo(packet.address, reply = true)
+            }
+        }
+    }
+
+    private fun prunePeers() {
+        val now = System.currentTimeMillis()
+        val lost = ArrayList<LanPeer>()
+        for ((key, value) in udpPeers) {
+            if (now - value.seenAt > PEER_TIMEOUT_MS) {
+                if (udpPeers.remove(key, value)) lost.add(value.peer)
+            }
+        }
+        lost.forEach { onLostRef?.invoke(it.id) }
+    }
+
+    private fun beaconPayload(reply: Boolean): ByteArray = JSONObject()
+        .put("app", BEACON_APP)
+        .put("v", 1)
+        .put("id", instanceId)
+        .put("name", beaconName.ifBlank { "Android phone" })
+        .put("port", LanInbox.activePort)
+        .put("reply", reply)
+        .toString()
+        .toByteArray(Charsets.UTF_8)
+
+    private fun sendBeaconToAll(socket: DatagramSocket) {
+        val data = beaconPayload(reply = false)
+        for (target in beaconTargets()) {
+            try {
+                socket.send(DatagramPacket(data, data.size, target, DISCOVERY_PORT))
+            } catch (e: Exception) {
+                Log.d(TAG, "Beacon to ${target.hostAddress} failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun sendBeaconTo(address: InetAddress, reply: Boolean) {
+        val socket = udpSocket ?: return
+        val data = beaconPayload(reply)
+        try {
+            socket.send(DatagramPacket(data, data.size, address, DISCOVERY_PORT))
+        } catch (e: Exception) {
+            Log.d(TAG, "Reply beacon to ${address.hostAddress} failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Every address a beacon must go to: the subnet broadcast and the .1 gateway of
+     * each active private Wi-Fi/hotspot interface, plus 255.255.255.255.
+     */
+    private fun beaconTargets(): Set<InetAddress> {
+        val targets = LinkedHashSet<InetAddress>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return targets
+            for (iface in interfaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                if (name.startsWith("rmnet") || name.startsWith("ccmni") ||
+                    name.startsWith("pdp") || name.startsWith("tun") ||
+                    name.startsWith("tap") || name.startsWith("wg") ||
+                    name.startsWith("p2p")
+                ) continue
+                for (info in iface.interfaceAddresses) {
+                    val address = info.address as? Inet4Address ?: continue
+                    if (address.isLoopbackAddress || address.isLinkLocalAddress) continue
+                    if (!isPrivateIpv4(address)) continue
+                    (info.broadcast as? Inet4Address)?.let { targets.add(it) }
+                    gatewayIp(info)?.let { targets.add(it) }
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Could not list beacon targets", e)
+        }
+        runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
+        return targets
+    }
+
+    private fun isPrivateIpv4(address: InetAddress): Boolean {
+        val bytes = address.address
+        if (bytes.size != 4) return false
+        val first = bytes[0].toInt() and 0xFF
+        val second = bytes[1].toInt() and 0xFF
+        return first == 10 ||
+            (first == 192 && second == 168) ||
+            (first == 172 && second in 16..31)
+    }
+
+    /** The .1 gateway of a subnet, such as 192.168.0.1 or 192.168.43.1. */
+    private fun gatewayIp(info: InterfaceAddress): InetAddress? {
+        val address = info.address as? Inet4Address ?: return null
+        val prefix = info.networkPrefixLength.toInt()
+        if (prefix !in 1..30) return null
+        val bytes = address.address
+        val value = ((bytes[0].toInt() and 0xFF) shl 24) or
+            ((bytes[1].toInt() and 0xFF) shl 16) or
+            ((bytes[2].toInt() and 0xFF) shl 8) or
+            (bytes[3].toInt() and 0xFF)
+        val mask = -1 shl (32 - prefix)
+        val gateway = (value and mask) + 1
+        if (gateway == value) return null
+        val gw = byteArrayOf(
+            ((gateway shr 24) and 0xFF).toByte(),
+            ((gateway shr 16) and 0xFF).toByte(),
+            ((gateway shr 8) and 0xFF).toByte(),
+            (gateway and 0xFF).toByte()
+        )
+        return runCatching { InetAddress.getByAddress(gw) }.getOrNull()
     }
 }

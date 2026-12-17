@@ -42,7 +42,13 @@ class NetworkMonitor(private val context: Context) {
         var otherIp: String? = null
 
         try {
-            for (iface in NetworkInterface.getNetworkInterfaces()) {
+            // Sort by name so the pick is stable when Wi-Fi and hotspot interfaces
+            // are both up and the OS lists them in a different order.
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+                ?.toList()
+                .orEmpty()
+                .sortedBy { it.name }
+            for (iface in interfaces) {
                 if (!iface.isUp || iface.isLoopback) continue
                 val name = iface.name.lowercase()
                 val addresses = iface.inetAddresses.toList().filterIsInstance<Inet4Address>()
@@ -127,7 +133,7 @@ class NetworkMonitor(private val context: Context) {
             name.startsWith("ap") ||
             name.contains("swlan") ||
             name.contains("softap") ||
-            name == "wlan1"
+            (name.startsWith("wlan") && name != "wlan0")
     }
 
     /** Opens the tethering / wireless settings screen, with fallbacks. */

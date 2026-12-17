@@ -132,18 +132,48 @@ object LanSender {
         onDone(true, null)
     }
 
+    private class OfferAttempt(val id: String?, val retry: Boolean)
+
+    /** A quick network switch can drop one try, so the offer is tried a few times. */
     private fun offer(url: String, body: String): String? {
-        val connection = open(url, "POST") ?: return null
+        var attempt = 0
+        while (attempt < 3) {
+            if (cancelled) return null
+            attempt++
+            val result = offerOnce(url, body)
+            if (result.id != null) return result.id
+            if (!result.retry) return null
+            if (attempt < 3) {
+                try {
+                    Thread.sleep(350L)
+                } catch (_: InterruptedException) {
+                    return null
+                }
+            }
+        }
+        return null
+    }
+
+    private fun offerOnce(url: String, body: String): OfferAttempt {
+        val connection = open(url, "POST") ?: return OfferAttempt(null, retry = true)
         var ok = false
         return try {
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write(body.toByteArray()) }
-            val text = connection.inputStream.bufferedReader().use { it.readText() }
-            JSONObject(text).optString("id").takeIf { it.isNotBlank() }.also { ok = it != null }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                runCatching { connection.errorStream?.use { it.readBytes() } }
+                OfferAttempt(null, retry = false)
+            } else {
+                val text = connection.inputStream.bufferedReader().use { it.readText() }
+                val id = JSONObject(text).optString("id").takeIf { it.isNotBlank() }
+                ok = id != null
+                OfferAttempt(id, retry = false)
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "Offer failed", e)
-            null
+            Log.w(TAG, "Offer failed: ${e.message}")
+            OfferAttempt(null, retry = true)
         } finally {
             // A clean request stays in the keep-alive pool, so the next file reuses the
             // same socket instead of opening a new one.
@@ -155,21 +185,38 @@ object LanSender {
         val deadline = System.currentTimeMillis() + ACCEPT_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             if (cancelled) return false
-            val connection = open(url, "GET") ?: return false
-            val state = try {
-                if (connection.responseCode !in 200..299) return false
-                JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    .optString("state")
+            val connection = open(url, "GET")
+            if (connection == null) {
+                try {
+                    Thread.sleep(300L)
+                } catch (_: InterruptedException) {
+                    return false
+                }
+                continue
+            }
+            try {
+                val code = connection.responseCode
+                if (code == 404 || code == 410) return false
+                if (code in 200..299) {
+                    val state = JSONObject(
+                        connection.inputStream.bufferedReader().use { it.readText() }
+                    ).optString("state")
+                    when (state) {
+                        "accepted" -> return true
+                        "rejected" -> return false
+                    }
+                }
             } catch (e: Exception) {
-                return false
+                // A network switch can drop one poll. Keep trying until the deadline.
+                Log.d(TAG, "Accept poll retry: ${e.message}")
             } finally {
                 connection.disconnect()
             }
-            when (state) {
-                "accepted" -> return true
-                "rejected" -> return false
+            try {
+                Thread.sleep(200L)
+            } catch (_: InterruptedException) {
+                return false
             }
-            Thread.sleep(200L)
         }
         return false
     }

@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.kineto.clipboard.ClipboardHandoff
 import com.example.kineto.model.QueuedItem
+import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.network.UsbLink
 import com.example.kineto.prefs.AppPreferences
@@ -197,10 +198,6 @@ class QueueViewModel : ViewModel() {
     fun startServerForLaunch(context: Context) {
         AppPreferences.ensureLoaded(context)
         if (!AppPreferences.autoStartServer.value) return
-        if (AppPreferences.usbOnlyServer.value && !UsbLink.isConnected(context)) {
-            Log.d(TAG, "USB only: no cable link, server stays stopped")
-            return
-        }
         if (TransferQueueRepository.serverRunning.value) return
         Log.d(TAG, "Auto-starting server")
         startServer(context)
@@ -215,31 +212,23 @@ class QueueViewModel : ViewModel() {
     fun onUsbStateChanged(context: Context, connected: Boolean) {
         _usbConnected.value = connected
         AppPreferences.ensureLoaded(context)
-        if (!AppPreferences.usbOnlyServer.value) return
-        if (connected) {
-            if (TransferQueueRepository.serverRunning.value) return
-            Log.d(TAG, "USB link up, starting server")
-            startServer(context)
-        } else if (TransferQueueRepository.serverRunning.value) {
-            Log.d(TAG, "USB link gone, stopping server")
-            stopServer(context)
-        }
+        // Unplugging the cable never stops a server that Wi-Fi or hotspot clients use.
+        if (!connected) return
+        if (!AppPreferences.autoStartServer.value) return
+        if (TransferQueueRepository.serverRunning.value) return
+        Log.d(TAG, "USB link up, starting server")
+        startServer(context)
     }
 
     fun setUsbOnlyServer(context: Context, enabled: Boolean) {
+        // Kept for the stored setting, but it no longer blocks Wi-Fi or hotspot access.
         AppPreferences.setUsbOnlyServer(context, enabled)
-        if (!enabled) return
-        // Turning the rule on stops a server that no cable is feeding.
-        if (!UsbLink.isConnected(context) && TransferQueueRepository.serverRunning.value) {
-            stopServer(context)
-        }
     }
 
     fun setAutoStartServer(context: Context, enabled: Boolean) {
         AppPreferences.setAutoStartServer(context, enabled)
         if (!enabled) return
         // Turning the server switch on brings the server up right away.
-        if (AppPreferences.usbOnlyServer.value && !UsbLink.isConnected(context)) return
         if (!TransferQueueRepository.serverRunning.value) startServer(context)
     }
 
@@ -276,10 +265,14 @@ class QueueViewModel : ViewModel() {
     }
 
     /** Builds the browser URL the PC should open, or null when not reachable. */
-    fun serverUrl(status: NetworkMonitor.ConnectionStatus, httpsEnabled: Boolean = useHttps.value): String? {
+    fun serverUrl(
+        status: NetworkMonitor.ConnectionStatus,
+        httpsEnabled: Boolean = useHttps.value,
+        httpPort: Int = LanInbox.activePort
+    ): String? {
         val ip = status.ipAddress ?: return null
         // HTTPS ends on a different port, so the link must carry that port.
-        val port = if (httpsEnabled) KinetoServerService.HTTPS_PORT else SERVER_PORT
+        val port = if (httpsEnabled) KinetoServerService.HTTPS_PORT else httpPort
         val scheme = if (httpsEnabled) "https" else "http"
         return "$scheme://$ip:$port"
     }

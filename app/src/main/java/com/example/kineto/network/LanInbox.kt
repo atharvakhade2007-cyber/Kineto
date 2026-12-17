@@ -33,6 +33,9 @@ object LanInbox {
     var activePort: Int = DEFAULT_PORT
         private set
 
+    private val _activePort = MutableStateFlow(DEFAULT_PORT)
+    val activePortFlow: StateFlow<Int> = _activePort.asStateFlow()
+
     /** True after the embedded server reports that it is listening. */
     @Volatile
     var serverListening: Boolean = false
@@ -57,7 +60,9 @@ object LanInbox {
     /** Called by [KinetoServerService] once its socket is bound on [LISTEN_HOST]. */
     fun noteServerStarted(port: Int = DEFAULT_PORT) {
         activePort = port
+        _activePort.value = port
         serverListening = true
+        Log.d(TAG, "Receiver server listening on $LISTEN_HOST:$port")
     }
 
     /** Called when the server stops, so callers know the socket is gone. */

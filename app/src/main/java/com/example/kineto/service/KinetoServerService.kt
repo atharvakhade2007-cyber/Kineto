@@ -29,9 +29,9 @@ import com.example.kineto.clipboard.ClipboardHandoff
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyFileStore
 import com.example.kineto.nearby.NearbyTransferManager
+import com.example.kineto.network.LanDiscovery
 import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
-import com.example.kineto.network.UsbLink
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
 import io.ktor.http.ContentType
@@ -68,7 +68,9 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.ServerSocket
 import java.net.URLEncoder
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -179,6 +181,10 @@ class KinetoServerService : Service() {
     @Volatile
     private var activeTransfer: ActiveTransfer? = null
 
+    /** The port the HTTP server is really bound to. Falls back if 8080 is busy. */
+    @Volatile
+    private var httpPort: Int = PORT
+
     @Volatile
     private var lastProgressNotify = 0L
 
@@ -222,15 +228,21 @@ class KinetoServerService : Service() {
         if (stopServerAction != null) return
 
         failedAttempts.clear()
+        releaseLocks()
 
         try {
             // Bind every interface (0.0.0.0), never localhost, so a PC on the same
-            // Wi-Fi or hotspot can reach the page.
-            val httpServer = embeddedServer(CIO, host = LanInbox.LISTEN_HOST, port = PORT) {
+            // Wi-Fi or hotspot can reach the page. Use 8080 when free, else the next
+            // free port, and publish the real port everywhere.
+            val port = chooseHttpPort()
+            val httpServer = embeddedServer(CIO, host = LanInbox.LISTEN_HOST, port = port) {
                 configureRoutes()
             }
             httpServer.start(wait = false)
-            LanInbox.noteServerStarted(PORT)
+            httpPort = port
+            LanInbox.noteServerStarted(port)
+            // mDNS must advertise the real bound port, including after a fallback.
+            LanDiscovery.refreshAdvertisement()
             stopServerAction = { httpServer.stop(500, 1500) }
 
             // Both listeners stay up: the switch only chooses which link the PC
@@ -241,7 +253,7 @@ class KinetoServerService : Service() {
 
             acquireLocks()
             TransferQueueRepository.setServerRunning(true)
-            Log.d(TAG, "Server started on ${LanInbox.LISTEN_HOST}:$PORT")
+            Log.d(TAG, "Server started on ${LanInbox.LISTEN_HOST}:$port")
             observePin()
             observeNetwork()
         } catch (e: Exception) {
@@ -253,6 +265,23 @@ class KinetoServerService : Service() {
         }
     }
 
+    /** Returns 8080 when free, else the next free port up to 8089. */
+    private fun chooseHttpPort(): Int {
+        for (port in PORT until PORT + 10) {
+            try {
+                ServerSocket().use { probe ->
+                    probe.reuseAddress = true
+                    probe.bind(InetSocketAddress(LanInbox.LISTEN_HOST, port))
+                }
+                if (port != PORT) Log.w(TAG, "Port $PORT is busy, using $port")
+                return port
+            } catch (_: Exception) {
+                Log.w(TAG, "Port $port is busy")
+            }
+        }
+        return PORT
+    }
+
     /**
      * Starts TLS in front of the working HTTP server. Ktor 2.3.6 CIO cannot serve
      * HTTPS, so a small relay ends TLS on port 8443 and forwards to 127.0.0.1:8080.
@@ -261,7 +290,7 @@ class KinetoServerService : Service() {
         if (tlsRelay != null) return
         val context = sslContext ?: return
         try {
-            val relay = TlsRelay(context, HTTPS_PORT, PORT)
+            val relay = TlsRelay(context, HTTPS_PORT, httpPort)
             relay.start(serviceScope)
             tlsRelay = relay
             Log.d(TAG, "HTTPS relay started on port $HTTPS_PORT")
@@ -1051,17 +1080,11 @@ class KinetoServerService : Service() {
     }
 
     /**
-     * The PC page is only served while the USB rule allows it. Phone-to-phone endpoints
-     * stay available, because they need no PC.
+     * The server listens on 0.0.0.0 and serves every LAN client while it runs.
+     * Phone-to-phone endpoints and the PC page are always open on Wi-Fi or hotspot;
+     * the old "Only when USB is connected" rule must never block a LAN client.
      */
-    private fun pcBrowserAllowed(): Boolean {
-        AppPreferences.ensureLoaded(this)
-        // Opening the PC tab or pressing Start is an explicit LAN request, so it also
-        // serves the page when the old "Only when USB is connected" rule is on.
-        if (pcAllowedManually) return true
-        if (!AppPreferences.usbOnlyServer.value) return true
-        return UsbLink.isConnected(this)
-    }
+    private fun pcBrowserAllowed(): Boolean = true
 
     private fun pcBrowserClosedText(): String =
         "Connect the USB cable to use the PC page, or turn off " +
@@ -1653,7 +1676,7 @@ class KinetoServerService : Service() {
             val ip = NetworkMonitor(this).currentStatus().ipAddress
             val https = AppPreferences.useHttps(this) && tlsRelay != null
             val url = ip?.let {
-                if (https) "https://$it:$HTTPS_PORT" else "http://$it:$PORT"
+                if (https) "https://$it:$HTTPS_PORT" else "http://$it:$httpPort"
             }
             val title = url ?: "Kineto is waiting for a network"
             val text = if (url != null) {
