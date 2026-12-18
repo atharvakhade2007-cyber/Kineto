@@ -2,9 +2,11 @@ package com.example.kineto.discovery
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import com.example.kineto.R
 import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.service.KinetoServerService
 
@@ -41,8 +43,10 @@ class ServerTileService : TileService() {
         val tile = qsTile ?: return
         val running = TransferQueueRepository.serverRunning.value
         tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.label = "Kineto server"
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_stat_kineto)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (running) "Server · On" else "Server · Off"
+            tile.subtitle = if (running) "On" else "Off"
         }
         tile.updateTile()
     }

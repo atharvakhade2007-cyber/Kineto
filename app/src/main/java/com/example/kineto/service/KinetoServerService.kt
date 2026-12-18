@@ -1557,10 +1557,10 @@ class KinetoServerService : Service() {
             android.graphics.Bitmap.Config.ARGB_8888
         )
         val canvas = android.graphics.Canvas(bitmap)
-        canvas.drawColor(0xFF0A1128.toInt())
+        canvas.drawColor(0xFF000000.toInt())
 
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        paint.color = 0xFF2563EB.toInt()
+        paint.color = 0xFF1C1C1E.toInt()
         val inset = size * 0.06f
         canvas.drawRoundRect(
             inset,
@@ -2028,7 +2028,7 @@ class KinetoServerService : Service() {
         val pcOn = TransferQueueRepository.serverRunning.value
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(com.example.kineto.R.drawable.ic_stat_kineto)
-            .setColor(0xFF172854.toInt())
+            .setColor(0xFFFFFFFF.toInt())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -2084,11 +2084,11 @@ class KinetoServerService : Service() {
             }
         } else if (!pcOn) {
             builder
-                .setContentTitle("Kineto receiver")
-                .setContentText("Phone-to-phone receiving is on")
+                .setContentTitle("Kineto")
+                .setContentText("Receiving on")
                 .setStyle(
                     NotificationCompat.BigTextStyle()
-                        .bigText("Kineto receiver\nPhone-to-phone receiving is on")
+                        .bigText("Kineto\nReceiving on")
                 )
                 .setProgress(0, 0, false)
         } else {
@@ -2098,16 +2098,16 @@ class KinetoServerService : Service() {
             val url = ip?.let {
                 if (https) "https://$it:$HTTPS_PORT" else "http://$it:$httpPort"
             }
-            val title = url ?: "Kineto is waiting for a network"
+            val title = url ?: "Kineto"
             val text = if (url != null) {
                 val fp = if (https) certificateFingerprint else null
                 if (fp != null) {
-                    "PIN $pin  •  open this link on your PC  •  fingerprint $fp"
+                    "Open on your PC · fingerprint $fp"
                 } else {
-                    "PIN $pin  •  open this link on your PC"
+                    "Open this link on your PC"
                 }
             } else {
-                "Connect to Wi-Fi or USB tethering"
+                "Waiting for a network"
             }
             builder
                 .setContentTitle(title)

@@ -155,11 +155,11 @@ object PortalWarp {
     }
 }
 
-private val PortalNavy = Color(0xFF0A1128)
-private val PortalCobalt = Color(0xFF2563EB)
-private val PortalCyan = Color(0xFF38BDF8)
-private val PortalCardTop = Color(0xFF16234A)
-private val PortalCardBottom = Color(0xFF0E1836)
+private val PortalNavy = Color(0xFF000000)
+private val PortalCobalt = Color(0xFF8E8E93)
+private val PortalCyan = Color(0xFFFFFFFF)
+private val PortalCardTop = Color(0xFF1C1C1E)
+private val PortalCardBottom = Color(0xFF111111)
 
 @Composable
 fun DirectionalTransferOverlay(
@@ -245,7 +245,7 @@ fun DirectionalTransferOverlay(
 
     val dark = LocalAppDark.current
     val scrim = if (dark) {
-        Color(0xFF0A1128).copy(alpha = 0.88f)
+        Color(0xFF000000).copy(alpha = 0.88f)
     } else {
         Color(0xFF172854).copy(alpha = 0.62f)
     }

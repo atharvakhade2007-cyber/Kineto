@@ -254,7 +254,7 @@ private fun TapPanel(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0A1128).copy(alpha = 0.60f))
+                .background(Color(0xFF000000).copy(alpha = 0.60f))
         )
         Column(
             modifier = Modifier

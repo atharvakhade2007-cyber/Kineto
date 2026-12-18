@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Kineto brand palette, shared by the launcher icon and the app windows. -->
-    <color name="kineto_navy">#0A1128</color>
-    <color name="kineto_navy_surface">#111C3D</color>
-    <color name="kineto_navy_accent">#172854</color>
-    <color name="kineto_cobalt">#2563EB</color>
-    <color name="kineto_cobalt_hover">#3B82F6</color>
-    <color name="kineto_slate">#94A3B8</color>
-    <color name="kineto_border">#1E293B</color>
+    <!-- Kineto OLED monochrome palette, shared by the launcher icon and the app windows. -->
+    <color name="kineto_navy">#000000</color>
+    <color name="kineto_navy_surface">#111111</color>
+    <color name="kineto_navy_accent">#1C1C1E</color>
+    <color name="kineto_cobalt">#FFFFFF</color>
+    <color name="kineto_cobalt_hover">#FFFFFF</color>
+    <color name="kineto_slate">#8E8E93</color>
+    <color name="kineto_border">#2C2C2E</color>
     <color name="kineto_ice">#FFFFFF</color>
 </resources>

@@ -136,14 +136,14 @@ class MainActivity : ComponentActivity() {
     private fun ApplyAppearance(dark: Boolean) {
         val activity = LocalContext.current as? ComponentActivity ?: return
         LaunchedEffect(dark) {
-            val page = if (dark) 0xFF0A1128.toInt() else 0xFFF8FAFC.toInt()
+            val page = 0xFF000000.toInt()
             activity.window.setBackgroundDrawable(ColorDrawable(page))
             val controller = WindowCompat.getInsetsController(
                 activity.window,
                 activity.window.decorView
             )
-            controller.isAppearanceLightStatusBars = !dark
-            controller.isAppearanceLightNavigationBars = !dark
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
         }
     }
 

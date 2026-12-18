@@ -57,17 +57,17 @@ fun fileKindFor(mimeType: String, fileName: String = ""): FileKind {
 }
 
 fun glyphColors(kind: FileKind): Pair<Color, Color> = when (kind) {
-    FileKind.IMAGE -> Color(0xFF3B82F6) to Color(0xFF2563EB)
-    FileKind.VIDEO -> Color(0xFF2DD4BF) to Color(0xFF0E7490)
-    FileKind.AUDIO -> Color(0xFFF5C265) to Color(0xFFB45309)
-    FileKind.PDF -> Color(0xFFF87171) to Color(0xFFB91C1C)
-    FileKind.SHEET -> Color(0xFF4ADE80) to Color(0xFF15803D)
-    FileKind.SLIDES -> Color(0xFFFB923C) to Color(0xFFC2410C)
-    FileKind.ARCHIVE -> Color(0xFFC084FC) to Color(0xFF7E22CE)
-    FileKind.APK -> Color(0xFF34D399) to Color(0xFF047857)
-    FileKind.CODE -> Color(0xFF818CF8) to Color(0xFF4338CA)
-    FileKind.DOC -> Color(0xFF94A3B8) to Color(0xFF475569)
-    FileKind.UNKNOWN -> Color(0xFF94A3B8) to Color(0xFF475569)
+    FileKind.IMAGE -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.VIDEO -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.AUDIO -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.PDF -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.SHEET -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.SLIDES -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.ARCHIVE -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.APK -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.CODE -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.DOC -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
+    FileKind.UNKNOWN -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
 }
 
 /** Rounded gradient tile with the mark of the file's own type. */

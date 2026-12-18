@@ -107,15 +107,18 @@ class VisibilityTileService : TileService() {
         val tile = qsTile ?: return
         val receiving = NearbyTransferManager.isAdvertising.value
         tile.state = if (receiving) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.label = "Kineto receiving"
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_stat_kineto)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val radio = when {
                 !receiving -> "Off"
-                runCatching { NetworkMonitor(this).isHotspot() }.getOrDefault(false) -> "Hotspot"
-                NearbyTransferManager.lanVisible.value -> "Wi-Fi"
-                NfcTapHandshakeManager.isEnabled(this) -> "NFC"
-                else -> "Nearby"
+                runCatching { NetworkMonitor(this).isHotspot() }.getOrDefault(false) ->
+                    "On · Hotspot"
+                NearbyTransferManager.lanVisible.value -> "On · Wi-Fi"
+                NfcTapHandshakeManager.isEnabled(this) -> "On · NFC"
+                else -> "On · Nearby"
             }
-            tile.subtitle = "Receiving · $radio"
+            tile.subtitle = radio
         }
         tile.updateTile()
     }
@@ -187,7 +190,7 @@ class VisibilityTileService : TileService() {
             runCatching {
                 manager.requestAddTileService(
                     ComponentName(context, VisibilityTileService::class.java),
-                    "Kineto",
+                    "Kineto receiving",
                     Icon.createWithResource(context, R.drawable.ic_stat_kineto),
                     context.mainExecutor,
                     Consumer<Int> { }

@@ -44,8 +44,8 @@ import com.example.kineto.network.LanPeer
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.theme.LocalGroupedColors
 
-private val LaserCyan = Color(0xFF38BDF8)
-private val LaserCobalt = Color(0xFF2563EB)
+private val LaserCyan = Color(0xFFFFFFFF)
+private val LaserCobalt = Color(0xFF8E8E93)
 
 /**
  * Nearby receivers as bubbles, the AirDrop way: tap the phone you want to send to.
@@ -224,10 +224,10 @@ private fun LaserRing(modifier: Modifier = Modifier) {
             val brush = Brush.sweepGradient(
                 colors = listOf(
                     Color.Transparent,
-                    LaserCobalt.copy(alpha = 0.05f),
-                    LaserCobalt.copy(alpha = 0.35f),
-                    LaserCyan.copy(alpha = 0.85f),
-                    Color.White.copy(alpha = 0.95f)
+                    LaserCobalt.copy(alpha = 0.08f),
+                    LaserCobalt.copy(alpha = 0.45f),
+                    LaserCyan.copy(alpha = 0.9f),
+                    Color.White
                 ),
                 center = center
             )

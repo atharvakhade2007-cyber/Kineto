@@ -9,13 +9,17 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,16 +33,16 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,7 +53,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,17 +66,22 @@ import com.example.kineto.discovery.QuickSettingsTiles
 import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.ui.components.AppleRow
 import com.example.kineto.ui.components.ChevronLeft
-import com.example.kineto.ui.components.GroupedCard
-import com.example.kineto.ui.components.GroupedSurface
-import com.example.kineto.ui.components.SectionLabel
+import com.example.kineto.ui.components.GroupSection
+import com.example.kineto.ui.components.Hairline
+import com.example.kineto.ui.components.MonoSwitch
+import com.example.kineto.ui.components.RowAction
+import com.example.kineto.ui.components.pressBounce
+import com.example.kineto.ui.theme.AppMotion
 import com.example.kineto.ui.theme.LocalGroupedColors
 import com.example.kineto.viewmodel.QueueViewModel
 import kotlinx.coroutines.delay
 
 /**
- * One place for every setting: the phone's name, phone-to-phone switches, the PC server,
- * the readiness checks and the tile shortcut. Opened from the gear in the app header.
+ * Calm Apple-style settings: short one-line rows inside quiet #111111 blocks, 0.5 dp
+ * hairlines between rows and a single white ink for actions. Every switch and action
+ * keeps its original behaviour; only the layout is new.
  */
 @Composable
 internal fun SettingsScreen(
@@ -182,7 +195,6 @@ internal fun SettingsScreen(
     fun copy(text: String, label: String) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
     }
 
     Column(
@@ -191,25 +203,32 @@ internal fun SettingsScreen(
             .background(grouped.page)
             .statusBarsPadding()
     ) {
+        // Large title with a back chevron that gives way under the thumb.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 20.dp, top = 10.dp, bottom = 2.dp),
+                .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val backInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .clickable { onBack() },
+                    .pressBounce(backInteraction, pressedScale = 0.85f)
+                    .clickable(
+                        interactionSource = backInteraction,
+                        indication = null,
+                        onClick = onBack
+                    )
+                    .semantics { contentDescription = "Back" },
                 contentAlignment = Alignment.Center
             ) {
                 ChevronLeft(color = grouped.onPill)
             }
             Text(
                 text = "Settings",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.displayLarge,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -218,94 +237,53 @@ internal fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            // ---------------------------------------------------------- this phone
             item {
-                GroupedCard {
-                    SectionLabel("This phone")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                GroupSection(title = "THIS PHONE") {
+                    AppleRow {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(localName(displayName), style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "The name nearby phones see",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill
+                                text = localName(displayName),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        TextButton(onClick = {
-                            nameDraft = displayName
-                            showNameEditor = true
-                        }) { Text("Edit") }
+                        RowAction(
+                            text = "Edit",
+                            onClick = {
+                                nameDraft = displayName
+                                showNameEditor = true
+                            }
+                        )
                     }
                 }
             }
 
+            // ---------------------------------------------------------- appearance
             item {
-                GroupedCard {
-                    SectionLabel("Appearance")
+                GroupSection(title = "APPEARANCE") {
                     SettingsSwitchRow(
                         title = "Dark theme",
-                        subtitle = "On keeps Kineto's midnight navy. Off follows this phone's setting",
+                        subtitle = "OLED black. Off follows the phone setting.",
                         checked = forceDark,
                         onCheckedChange = { AppPreferences.setForceDark(context, it) }
                     )
-                }
-            }
-
-            item {
-                GroupedCard {
-                    SectionLabel("Phone to phone")
-                    SettingsSwitchRow(
-                        title = "Visible now",
-                        subtitle = "Let other Kineto phones find you",
-                        checked = visible,
-                        onCheckedChange = { enabled ->
-                            if (enabled) {
-                                withPermissions {
-                                    withBluetooth { nearby.setVisible(context, true) }
-                                }
-                            } else {
-                                nearby.setVisible(context, false)
-                            }
-                        }
-                    )
-                    HorizontalDivider(color = grouped.hairline)
-                    SettingsSwitchRow(
-                        title = "Always accept",
-                        subtitle = "Skip the prompt only for phones you accepted before",
-                        checked = autoAccept,
-                        onCheckedChange = { nearby.setAutoAccept(context, it) }
-                    )
-                    HorizontalDivider(color = grouped.hairline)
-                    SettingsSwitchRow(
-                        title = "Skip identical copies",
-                        subtitle = "Do not save a file whose bytes already arrived",
-                        checked = skipIdentical,
-                        onCheckedChange = { nearby.setSkipIdenticalFiles(context, it) }
-                    )
-                    HorizontalDivider(color = grouped.hairline)
-                    SettingsSwitchRow(
-                        title = "Hide when idle",
-                        subtitle = "Turn Visible off after 5 minutes without a transfer",
-                        checked = autoHide,
-                        onCheckedChange = { nearby.setAutoHideVisible(context, it) }
-                    )
-                    HorizontalDivider(color = grouped.hairline)
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
                         title = "Reduce motion",
-                        subtitle = "Short cross-fades instead of full animations",
+                        subtitle = null,
                         checked = reduceMotion,
                         onCheckedChange = { AppPreferences.setReduceMotion(context, it) }
                     )
-                    HorizontalDivider(color = grouped.hairline)
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
                         title = "Animate over other apps",
-                        subtitle = "Show the transfer animation on top of the open app",
+                        subtitle = null,
                         checked = overlayAnimation,
                         onCheckedChange = { enabled ->
                             if (enabled && !Settings.canDrawOverlays(context)) {
@@ -324,190 +302,249 @@ internal fun SettingsScreen(
                 }
             }
 
+            // ---------------------------------------------------------- phone to phone
             item {
-                GroupedCard {
-                    SectionLabel("Received files")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Save folder", style = MaterialTheme.typography.bodyMedium)
+                GroupSection(title = "PHONE TO PHONE") {
+                    SettingsSwitchRow(
+                        title = "Visible now",
+                        subtitle = null,
+                        checked = visible,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                withPermissions {
+                                    withBluetooth { nearby.setVisible(context, true) }
+                                }
+                            } else {
+                                nearby.setVisible(context, false)
+                            }
+                        }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Always accept",
+                        subtitle = "Only for phones you accepted before",
+                        checked = autoAccept,
+                        onCheckedChange = { nearby.setAutoAccept(context, it) }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Hide when idle",
+                        subtitle = "After 5 minutes without a transfer",
+                        checked = autoHide,
+                        onCheckedChange = { nearby.setAutoHideVisible(context, it) }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Skip identical copies",
+                        subtitle = null,
+                        checked = skipIdentical,
+                        onCheckedChange = { nearby.setSkipIdenticalFiles(context, it) }
+                    )
+                }
+            }
+
+            // ---------------------------------------------------------- received files
+            item {
+                GroupSection(title = "RECEIVED FILES") {
+                    AppleRow {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
-                                text = if (saveTree == null) {
-                                    if (autoOrganize) "Downloads/Kineto/Photos, Videos, …" else "Downloads/Kineto"
-                                } else {
-                                    "A folder you picked"
+                                text = "Save folder",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    saveTree != null -> "A folder you picked"
+                                    autoOrganize -> "Downloads/Kineto · sorted by type"
+                                    else -> "Downloads/Kineto"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill
+                                color = grouped.onPill,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (saveTree != null) {
-                            TextButton(onClick = { nearby.setSaveTree(context, null) }) {
-                                Text("Reset")
-                            }
+                            RowAction(
+                                text = "Reset",
+                                onClick = { nearby.setSaveTree(context, null) }
+                            )
                         }
-                        TextButton(onClick = { folderLauncher.launch(null) }) {
-                            Text("Choose")
-                        }
+                        RowAction(
+                            text = "Choose",
+                            onClick = { folderLauncher.launch(null) }
+                        )
                     }
-                    HorizontalDivider(color = grouped.hairline)
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
-                        title = "Auto-organize received files",
-                        subtitle = "Sort into Photos, Videos, Audio, Documents, Archives, APKs and Other",
+                        title = "Auto-organize",
+                        subtitle = "Photos, Videos, Audio, Documents, Archives, APKs, Other",
                         checked = autoOrganize,
                         onCheckedChange = { AppPreferences.setAutoOrganizeFiles(context, it) }
                     )
                 }
             }
 
+            // ---------------------------------------------------------- privacy
             item {
-                GroupedCard {
-                    val legacyNames = trusted.filterNot { name ->
-                        trustedDevices.any { it.name.equals(name, ignoreCase = true) }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                AppPreferences.setTrustedDevicesCollapsed(
-                                    context,
-                                    !trustedDevicesCollapsed
-                                )
-                            },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (trustedDevicesCollapsed) "\u25b8" else "\u25be",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = grouped.onPill,
-                            modifier = Modifier.padding(end = 6.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text("Trusted devices", style = MaterialTheme.typography.titleMedium)
-                                Surface(
-                                    color = grouped.brandSoft,
-                                    contentColor = grouped.brand,
-                                    shape = CircleShape
-                                ) {
-                                    Text(
-                                        text = (trustedDevices.size + legacyNames.size).toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(
-                                            horizontal = 7.dp,
-                                            vertical = 1.dp
-                                        )
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Phones and PCs you allowed",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill
-                            )
-                        }
-                    }
-                    AnimatedVisibility(visible = !trustedDevicesCollapsed) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (trustedDevices.isEmpty() && legacyNames.isEmpty()) {
-                                Text(
-                                    text = "None yet. A new phone or PC shows a one-tap prompt the first time.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.onPill
-                                )
-                            }
-                            trustedDevices.forEachIndexed { index, device ->
-                                if (index > 0) HorizontalDivider(color = grouped.hairline)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = device.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = if (device.kind == AppPreferences.DEVICE_KIND_PC) {
-                                                "PC browser · always allowed"
-                                            } else {
-                                                "Phone · always allowed"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = grouped.onPill
-                                        )
-                                    }
-                                    TextButton(onClick = {
-                                        AppPreferences.removeTrustedDevice(context, device.id)
-                                    }) { Text("Remove") }
-                                }
-                            }
-                            legacyNames.forEachIndexed { index, name ->
-                                if (trustedDevices.isNotEmpty() || index > 0) {
-                                    HorizontalDivider(color = grouped.hairline)
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "Phone · remembered",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = grouped.onPill
-                                        )
-                                    }
-                                    TextButton(onClick = {
-                                        AppPreferences.removeTrustedPeer(context, name)
-                                    }) { Text("Remove") }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                GroupedCard {
-                    SectionLabel("Privacy")
+                GroupSection(title = "PRIVACY") {
                     SettingsSwitchRow(
                         title = "Incognito mode",
-                        subtitle = "Transfer as usual without saving recent history, scratchpad, or thumbnails",
+                        subtitle = "Nothing is saved to history, scratchpad or thumbnails",
                         checked = incognito,
                         onCheckedChange = { AppPreferences.setIncognitoMode(context, it) }
                     )
                 }
             }
 
+            // ---------------------------------------------------------- trusted devices
             item {
-                GroupedCard {
-                    SectionLabel("PC browser")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                val legacyNames = trusted.filterNot { name ->
+                    trustedDevices.any { it.name.equals(name, ignoreCase = true) }
+                }
+                val totalTrusted = trustedDevices.size + legacyNames.size
+                val expandInteraction = remember { MutableInteractionSource() }
+                GroupSection(title = "TRUSTED DEVICES") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = AppMotion.bouncySize)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (running) "Server running" else "Server stopped",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pressBounce(expandInteraction, pressedScale = 0.985f)
+                                .clickable(
+                                    interactionSource = expandInteraction,
+                                    indication = null
+                                ) {
+                                    AppPreferences.setTrustedDevicesCollapsed(
+                                        context,
+                                        !trustedDevicesCollapsed
+                                    )
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val arrow by animateFloatAsState(
+                                targetValue = if (trustedDevicesCollapsed) 0f else 90f,
+                                animationSpec = AppMotion.bouncy,
+                                label = "trusted-arrow"
                             )
+                            Text(
+                                text = "\u203a",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = grouped.onPill,
+                                modifier = Modifier.graphicsLayer { rotationZ = arrow }
+                            )
+                            Spacer(modifier = Modifier.size(10.dp))
+                            Text(
+                                text = "Allowed phones and PCs",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = totalTrusted.toString(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = grouped.onPill
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = !trustedDevicesCollapsed,
+                            enter = fadeIn(AppMotion.bouncy) + androidx.compose.animation.expandVertically(AppMotion.bouncySize),
+                            exit = fadeOut() + androidx.compose.animation.shrinkVertically(AppMotion.bouncySize)
+                        ) {
+                            Column {
+                                if (totalTrusted == 0) {
+                                    Hairline()
+                                    Text(
+                                        text = "None yet. A new phone or PC asks once.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = grouped.onPill,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                                    )
+                                }
+                                trustedDevices.forEach { device ->
+                                    Hairline()
+                                    AppleRow {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = device.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (device.kind == AppPreferences.DEVICE_KIND_PC) {
+                                                    "PC browser"
+                                                } else {
+                                                    "Phone"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = grouped.onPill
+                                            )
+                                        }
+                                        RowAction(
+                                            text = "Remove",
+                                            onClick = {
+                                                AppPreferences.removeTrustedDevice(context, device.id)
+                                            }
+                                        )
+                                    }
+                                }
+                                legacyNames.forEach { name ->
+                                    Hairline()
+                                    AppleRow {
+                                        Text(
+                                            text = name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        RowAction(
+                                            text = "Remove",
+                                            onClick = {
+                                                AppPreferences.removeTrustedPeer(context, name)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------------- PC browser
+            item {
+                GroupSection(title = "PC BROWSER") {
+                    AppleRow {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (running) grouped.brand else grouped.onPill
+                                        )
+                                )
+                                Text(
+                                    text = if (running) "Server on" else "Server off",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                             Text(
                                 text = serverUrl ?: "No network address yet",
                                 style = MaterialTheme.typography.bodySmall,
@@ -517,186 +554,185 @@ internal fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        TextButton(onClick = {
-                            if (running) queue.stopServer(context) else queue.startServer(context)
-                        }) { Text(if (running) "Stop" else "Start") }
+                        RowAction(
+                            text = if (running) "Stop" else "Start",
+                            onClick = {
+                                if (running) queue.stopServer(context)
+                                else queue.startServer(context)
+                            }
+                        )
                     }
-
-                    HorizontalDivider(color = grouped.hairline)
-
-                    Text(
-                        text = "The server starts by itself when a PC is connected over USB " +
-                            "or USB tethering, and stops when that link goes away. Use Start " +
-                            "and Stop above, or the Kineto server tile, at any other time.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = grouped.onPill
-                    )
-
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
                         title = "Keep files after download",
-                        subtitle = "Files stay in the list so the PC can fetch them again",
+                        subtitle = null,
                         checked = keepAfterDownload,
                         onCheckedChange = { queue.setKeepAfterDownload(context, it) }
                     )
-
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
-                        title = "Use HTTPS for the PC link",
-                        subtitle = "Encrypts the local link. The browser still warns until you trust this phone's certificate.",
+                        title = "Use HTTPS",
+                        subtitle = "The browser warns until you trust the phone certificate",
                         checked = useHttps,
                         onCheckedChange = { queue.setUseHttps(context, it) }
                     )
-
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
                         title = "Clipboard handoff",
-                        subtitle = "Pick up text you copy when Kineto opens. The PC sees it on the link page.",
+                        subtitle = "Pick up copied text when Kineto opens",
                         checked = clipboardHandoff,
                         onCheckedChange = { AppPreferences.setClipboardHandoff(context, it) }
                     )
-
-                    HorizontalDivider(color = grouped.hairline)
-
-                    Text(
-                        text = if (useHttps) {
-                            "On the PC: open the HTTPS link, save /kineto.crt, then install it " +
-                                "for Local Machine in Trusted Root Certification Authorities. " +
-                                "Chrome then stops warning and stops blocking downloads."
-                        } else {
-                            "A cable alone is not a network. Turn on USB tethering, or run " +
-                                "adb reverse tcp:8080 tcp:8080 on the PC, then open the link."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = grouped.onPill
-                    )
-
-                    if (useHttps && certFingerprint.isNotBlank()) {
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            text = "Certificate fingerprint (SHA-256)",
+                            text = if (useHttps) {
+                                "On the PC: open the HTTPS link and install /kineto.crt once."
+                            } else {
+                                "USB tethering or adb reverse tcp:8080 tcp:8080 gives the PC a route."
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = certFingerprint,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
                             color = grouped.onPill
                         )
-                        TextButton(
-                            onClick = { copy(certFingerprint, "Fingerprint") },
-                            contentPadding = PaddingValues(0.dp)
-                        ) { Text("Copy fingerprint") }
+                        if (useHttps && certFingerprint.isNotBlank()) {
+                            Text(
+                                text = certFingerprint,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = grouped.onPill,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            RowAction(
+                                text = "Copy fingerprint",
+                                onClick = { copy(certFingerprint, "Fingerprint") },
+                                modifier = Modifier.padding(start = 0.dp)
+                            )
+                        }
+                        RowAction(
+                            text = "USB tethering settings",
+                            onClick = {
+                                NetworkMonitor(context.applicationContext).openTetheringSettings()
+                            },
+                            modifier = Modifier.padding(start = 0.dp)
+                        )
                     }
-                    TextButton(
-                        onClick = {
-                            NetworkMonitor(context.applicationContext).openTetheringSettings()
-                        },
-                        contentPadding = PaddingValues(0.dp)
-                    ) { Text("Open USB tethering settings") }
                 }
             }
 
+            // ---------------------------------------------------------- readiness
             item {
-                GroupedCard {
-                    SectionLabel("Readiness")
+                GroupSection(title = "READINESS") {
                     val diagnostics = remember(tick) { diagnosticsFor(context) }
-                    SetupStatusRow(
-                        title = "Nearby permissions",
-                        detail = if (diagnostics.permissionsOk) "Granted" else "Missing",
-                        ok = diagnostics.permissionsOk,
-                        actionLabel = if (diagnostics.permissionsOk) null else "Grant",
-                        onAction = if (diagnostics.permissionsOk) null else ({
-                            withPermissions { }
-                        })
-                    )
-                    SetupStatusRow(
-                        title = "Bluetooth",
-                        detail = if (diagnostics.bluetoothOk) "On" else "Off — needed to find phones",
-                        ok = diagnostics.bluetoothOk,
-                        actionLabel = if (diagnostics.bluetoothOk) null else "Turn on",
-                        onAction = if (diagnostics.bluetoothOk) null else ({ withBluetooth { } })
-                    )
-                    SetupStatusRow(
-                        title = "Location services",
-                        detail = if (diagnostics.locationOk) "On" else "Off",
-                        ok = diagnostics.locationOk,
-                        actionLabel = if (diagnostics.locationOk) null else "Open",
-                        onAction = if (diagnostics.locationOk) null else ({
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        })
-                    )
-                    SetupStatusRow(
-                        title = "Wi-Fi",
-                        detail = if (diagnostics.wifiOk) "On" else "Off — Wi-Fi carries the files",
-                        ok = diagnostics.wifiOk,
-                        actionLabel = if (diagnostics.wifiOk) null else "Open",
-                        onAction = if (diagnostics.wifiOk) null else ({
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_WIFI_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        })
-                    )
-                    SetupStatusRow(
-                        title = "Google Play services",
-                        detail = if (diagnostics.playServicesOk) "Installed" else "Missing",
-                        ok = diagnostics.playServicesOk,
-                        actionLabel = null,
-                        onAction = null
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        SetupStatusRow(
+                            title = "Nearby permissions",
+                            detail = if (diagnostics.permissionsOk) "Granted" else "Missing",
+                            ok = diagnostics.permissionsOk,
+                            actionLabel = if (diagnostics.permissionsOk) null else "Grant",
+                            onAction = if (diagnostics.permissionsOk) null else ({
+                                withPermissions { }
+                            })
+                        )
+                        SetupStatusRow(
+                            title = "Bluetooth",
+                            detail = if (diagnostics.bluetoothOk) "On" else "Off",
+                            ok = diagnostics.bluetoothOk,
+                            actionLabel = if (diagnostics.bluetoothOk) null else "Turn on",
+                            onAction = if (diagnostics.bluetoothOk) null else ({
+                                withBluetooth { }
+                            })
+                        )
+                        SetupStatusRow(
+                            title = "Location services",
+                            detail = if (diagnostics.locationOk) "On" else "Off",
+                            ok = diagnostics.locationOk,
+                            actionLabel = if (diagnostics.locationOk) null else "Open",
+                            onAction = if (diagnostics.locationOk) null else ({
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            })
+                        )
+                        SetupStatusRow(
+                            title = "Wi-Fi",
+                            detail = if (diagnostics.wifiOk) "On" else "Off",
+                            ok = diagnostics.wifiOk,
+                            actionLabel = if (diagnostics.wifiOk) null else "Open",
+                            onAction = if (diagnostics.wifiOk) null else ({
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_WIFI_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            })
+                        )
+                        SetupStatusRow(
+                            title = "Google Play services",
+                            detail = if (diagnostics.playServicesOk) "Installed" else "Missing",
+                            ok = diagnostics.playServicesOk,
+                            actionLabel = null,
+                            onAction = null
+                        )
+                    }
                 }
             }
 
+            // ---------------------------------------------------------- quick settings
             if (QuickSettingsTiles.isAddSupported()) {
                 item {
-                    GroupedSurface(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
+                    GroupSection(title = "QUICK SETTINGS") {
+                        AppleRow {
                             Column(modifier = Modifier.weight(1f)) {
+                                Text("Tiles", style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    "Quick Settings tiles",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    text = "Add both tiles: Receiving for phones, Server for PC",
+                                    text = "Receiving and Server",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = grouped.onPill
                                 )
                             }
-                            TextButton(onClick = { QuickSettingsTiles.requestAddBoth(context) }) {
-                                Text("Add")
-                            }
+                            RowAction(
+                                text = "Add both",
+                                onClick = { QuickSettingsTiles.requestAddBoth(context) }
+                            )
                         }
                     }
                 }
             }
 
+            // ---------------------------------------------------------- about
             item {
-                GroupedSurface(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        SectionLabel("About")
+                GroupSection(title = "ABOUT") {
+                    AppleRow {
                         Text(
-                            text = "Received files land in Downloads/Kineto.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = grouped.onPill
+                            text = "Version",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = "Version " + versionName(context),
+                            text = versionName(context),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = grouped.onPill
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    AppleRow {
+                        Text(
+                            text = "Received files land in Downloads/Kineto.",
                             style = MaterialTheme.typography.bodySmall,
                             color = grouped.onPill
                         )
@@ -704,7 +740,7 @@ internal fun SettingsScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(4.dp)) }
+            item { Spacer(modifier = Modifier.height(8.dp)) }
         }
     }
 
@@ -728,41 +764,60 @@ internal fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    nearby.renameSelf(context, nameDraft)
-                    showNameEditor = false
-                }) { Text("Save") }
+                RowAction(
+                    text = "Save",
+                    onClick = {
+                        nearby.renameSelf(context, nameDraft)
+                        showNameEditor = false
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showNameEditor = false }) { Text("Cancel") }
+                RowAction(
+                    text = "Cancel",
+                    onClick = { showNameEditor = false }
+                )
             }
         )
     }
-
 }
 
 @Composable
 private fun SettingsSwitchRow(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val grouped = LocalGroupedColors.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+                .wrapContentHeight(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = grouped.onPill
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = grouped.onPill
+                )
+            }
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        MonoSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

@@ -16,14 +16,22 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +56,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -68,14 +77,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -95,13 +111,19 @@ import com.example.kineto.repository.FolderZip
 import com.example.kineto.transfer.PortalWarp
 import com.example.kineto.transfer.TransferFlowDirection
 import com.example.kineto.ui.components.AddFileTile
+import com.example.kineto.ui.components.AppleRow
 import com.example.kineto.ui.components.FilePreviewDialog
 import com.example.kineto.ui.components.DeviceRadar
 import com.example.kineto.ui.components.FileChip
 import com.example.kineto.ui.components.GlyphTile
+import com.example.kineto.ui.components.GroupSection
 import com.example.kineto.ui.components.GroupedCard
 import com.example.kineto.ui.components.GroupedSurface
+import com.example.kineto.ui.components.Hairline
+import com.example.kineto.ui.components.PillButton
 import com.example.kineto.ui.components.QrPair
+import com.example.kineto.ui.components.RowAction
+import com.example.kineto.ui.components.pressBounce
 import com.example.kineto.ui.components.QrScannerView
 import com.example.kineto.ui.components.TransferArrow
 import com.example.kineto.ui.theme.AppMotion
@@ -176,6 +198,23 @@ internal fun missingVisibilityPermissions(context: Context): List<String> {
     return needed
 }
 
+/** Compact monochrome trash glyph for the Clear queue action. */
+@Composable
+private fun ClearQueueGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.6.dp.toPx()
+        drawLine(color, Offset(w * 0.16f, h * 0.28f), Offset(w * 0.84f, h * 0.28f), sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.38f, h * 0.15f), Offset(w * 0.62f, h * 0.15f), sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.26f, h * 0.30f), Offset(w * 0.32f, h * 0.88f), sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.74f, h * 0.30f), Offset(w * 0.68f, h * 0.88f), sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.32f, h * 0.88f), Offset(w * 0.68f, h * 0.88f), sw, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.44f, h * 0.44f), Offset(w * 0.46f, h * 0.72f), sw * 0.85f, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.56f, h * 0.44f), Offset(w * 0.54f, h * 0.72f), sw * 0.85f, cap = StrokeCap.Round)
+    }
+}
+
 /**
  * One surface for phone-to-phone sharing, in the AirDrop shape: who you are, where the
  * other phone is, what you are sending, and who is nearby. The old Send/Receive tabs are
@@ -188,6 +227,7 @@ fun NearbyHome(
     queuedFiles: List<QueuedItem>,
     modifier: Modifier = Modifier,
     onRemoveQueued: (String) -> Unit = {},
+    onClearQueue: () -> Unit = {},
     onAddFile: (Uri, String, Long, String) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
@@ -207,8 +247,6 @@ fun NearbyHome(
     val trustedPeers by viewModel.trustedPeers.collectAsState()
     val autoHideVisible by viewModel.autoHideVisible.collectAsState()
     val skipIdentical by viewModel.skipIdenticalFiles.collectAsState()
-    val recentPeers by viewModel.recentPeers.collectAsState()
-    val recentPhonesCollapsed by AppPreferences.recentPhonesCollapsed.collectAsState()
     // Key of the device tile the user just picked, for the circular laser trace.
     var selectedTileKey by remember { mutableStateOf<String?>(null) }
     var selectedTileJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -258,12 +296,6 @@ fun NearbyHome(
             delay(1200)
             setupTick++
         }
-    }
-
-    val listState = rememberLazyListState()
-    LaunchedEffect(choosingDevice) {
-        // Bring the radar into view instead of leaving it below the fold.
-        if (choosingDevice) listState.animateScrollToItem(1)
     }
 
     val direction = AppPreferences.flowDirection.value
@@ -614,476 +646,337 @@ fun NearbyHome(
         }
     }
 
-    Column(modifier = modifier) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                GroupedSurface {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // ------------------------------------------------ nearby (AirDrop list)
+        GroupSection(title = "NEARBY") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        Text(
+                            text = localName(displayName),
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                connected != null -> "Connected to $connected"
+                                visible && lanVisible ->
+                                    if (hotspotActive) "Visible on Hotspot" else "Visible on Wi-Fi"
+                                visible -> "Visible to nearby phones"
+                                else -> "Tap to receive files"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = grouped.onPill
+                        )
+                    }
+                    VisibilityPill(
+                        visible = visible,
+                        onChange = { enabled ->
+                            if (enabled) {
+                                val monitor = NetworkMonitor(context.applicationContext)
+                                if (monitor.hasLanAddress()) {
+                                    // Wi-Fi first: no Bluetooth check and no prompt.
+                                    val missing = missingVisibilityPermissions(context)
+                                    if (missing.isEmpty()) {
+                                        viewModel.setVisibleOnLan(context)
+                                    } else {
+                                        pendingAction = { viewModel.setVisibleOnLan(context) }
+                                        lanPermissionLauncher.launch(missing.toTypedArray())
+                                    }
+                                } else {
+                                    // Offline fallback: Bluetooth + Nearby.
+                                    withPermissions { viewModel.setVisible(context, true) }
+                                }
+                            } else {
+                                viewModel.setVisible(context, false)
+                            }
+                        }
+                    )
+                }
+
+                // The radar takes no space until it is useful.
+                if (choosingDevice ||
+                    (visible && (devices.isNotEmpty() || lanPeers.isNotEmpty()))
+                ) {
+                    Hairline()
+                    if (choosingDevice) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Files",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "Nearby phones",
+                                style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.weight(1f)
                             )
-                            Box {
-                                TextButton(onClick = { pickMenu = true }) { Text("Choose") }
-                                DropdownMenu(
-                                    expanded = pickMenu,
-                                    onDismissRequest = { pickMenu = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Files") },
-                                        onClick = {
-                                            pickMenu = false
-                                            pickLauncher.launch(arrayOf("*/*"))
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Folder (sent as one .zip)") },
-                                        onClick = {
-                                            pickMenu = false
-                                            folderLauncher.launch(null)
-                                        }
-                                    )
-                                }
-                            }
+                            RowAction(onClick = {
+                                choosingDevice = false
+                                selectedTileKey = null
+                                selectedTileJob?.cancel()
+                                viewModel.stopSearch()
+                            }, text = "Cancel")
                         }
+                    }
+                    DeviceRadar(
+                        devices = devices,
+                        searching = searching,
+                        onPick = { device ->
+                            val key = "dev:" + device.endpointId
+                            selectedTileKey = key
+                            selectedTileJob?.cancel()
+                            selectedTileJob = scope.launch {
+                                // Short laser trace on the picked tile, then send.
+                                delay(260)
+                                PortalWarp.cancelPending()
+                                viewModel.sendTo(context, device, shareUris, direction)
+                                choosingDevice = false
+                                delay(850)
+                                if (selectedTileKey == key) selectedTileKey = null
+                            }
+                        },
+                        peers = lanPeers,
+                        onPickPeer = { peer ->
+                            val key = "peer:" + peer.id
+                            selectedTileKey = key
+                            selectedTileJob?.cancel()
+                            selectedTileJob = scope.launch {
+                                delay(260)
+                                PortalWarp.cancelPending()
+                                viewModel.sendToLan(context, peer, shareUris, direction)
+                                choosingDevice = false
+                                delay(850)
+                                if (selectedTileKey == key) selectedTileKey = null
+                            }
+                        },
+                        selectedPeerId = selectedTileKey
+                            ?.takeIf { it.startsWith("peer:") }
+                            ?.removePrefix("peer:"),
+                        selectedDeviceId = selectedTileKey
+                            ?.takeIf { it.startsWith("dev:") }
+                            ?.removePrefix("dev:")
+                    )
+                }
 
+                Hairline()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PairingPill(label = "QR Code", onClick = {
+                        pairTab = 0
+                        showPairSheet = true
+                    })
+                    PairingPill(
+                        label = if (nfcListening) "Waiting" else "NFC Tap",
+                        enabled = nfcAvailable,
+                        onClick = { startNfcTap() }
+                    )
+                    PairingPill(label = "Hotspot", onClick = { showHotspot = true })
+                }
+            }
+        }
+
+        // ------------------------------------------------ send files
+        GroupSection(title = "SEND TO A PHONE") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Files to send",
+                            style = MaterialTheme.typography.titleMedium
+                        )
                         val fileCount = sendableFiles.size
                         val totalBytes = sendableFiles.sumOf { it.sizeBytes }
-
-                        if (fileCount == 0) {
-                            Text(
-                                text = "No files selected",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill
-                            )
-                            Button(
-                                onClick = { pickLauncher.launch(arrayOf("*/*")) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = PillShape
-                            ) {
-                                Text(
-                                    text = "Choose files to share",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = (if (fileCount == 1) "1 file" else "$fileCount files") +
-                                    " \u00b7 " + humanBytes(totalBytes),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(sendableFiles, key = { it.id }) { item ->
-                                    FileChip(
-                                        fileName = item.fileName,
-                                        mimeType = item.mimeType,
-                                        sizeBytes = item.sizeBytes,
-                                        uri = item.contentUri,
-                                        onPreview = {
-                                            previewFile = PreviewTarget(
-                                                item.contentUri,
-                                                item.mimeType,
-                                                item.fileName
-                                            )
-                                        },
-                                        onRemove = { onRemoveQueued(item.id) }
-                                    )
-                                }
-                                item { AddFileTile(onClick = { pickMenu = true }) }
-                            }
-                            Button(
-                                onClick = { beginShare() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp),
-                                shape = PillShape
-                            ) {
-                                Text(
-                                    text = if (shareUris.size == 1) {
-                                        "Share 1 file"
-                                    } else {
-                                        "Share ${shareUris.size} files"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        }
+                        Text(
+                            text = if (fileCount == 0) {
+                                "No files selected"
+                            } else {
+                                (if (fileCount == 1) "1 file" else "$fileCount files") +
+                                    " \u00b7 " + humanBytes(totalBytes)
+                            },
+                            style = MaterialTheme.typography.bodySmall.withTabularNumbers(),
+                            fontFamily = FontFamily.Monospace,
+                            color = grouped.onPill
+                        )
                     }
-                }
-            }
-
-            if (sharedPhoneFiles.isNotEmpty()) {
-                item {
-                    GroupedSurface {
-                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Shared files",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Surface(
-                                    color = grouped.brandSoft,
-                                    contentColor = grouped.brand,
-                                    shape = CircleShape
-                                ) {
-                                    Text(
-                                        text = sharedPhoneFiles.size.toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(
-                                            horizontal = 7.dp,
-                                            vertical = 1.dp
-                                        )
-                                    )
-                                }
-                            }
-                            sharedPhoneFiles.takeLast(8).reversed()
-                                .forEachIndexed { index, item ->
-                                    if (index > 0) {
-                                        HorizontalDivider(
-                                            color = grouped.hairline,
-                                            modifier = Modifier.padding(start = 16.dp)
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = item.fileName,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = (if (item.status == QueuedItem.STATUS_RECEIVED) {
-                                                    "Received"
-                                                } else {
-                                                    "Sent"
-                                                }) + " \u00b7 " + humanBytes(item.sizeBytes),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = grouped.onPill
-                                            )
-                                        }
-                                        TextButton(onClick = {
-                                            if (!openReceiptFile(context, item)) {
-                                                viewModel.showMessage(
-                                                    "Open ${item.fileName} from Downloads/Kineto."
-                                                )
-                                            }
-                                        }) { Text("Open") }
-                                    }
-                                }
-                        }
-                    }
-                }
-            }
-
-            item {
-                GroupedSurface {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = localName(displayName),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = when {
-                                        connected != null -> "Connected to $connected"
-                                        visible && lanVisible ->
-                                            if (hotspotActive) "Visible on Hotspot" else "Visible on Wi-Fi"
-                                        visible -> "Visible to nearby phones"
-                                        else -> "Tap to receive files"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.onPill
-                                )
-                            }
-                            VisibilityPill(
-                                visible = visible,
-                                onChange = { enabled ->
-                                    if (enabled) {
-                                        val monitor = NetworkMonitor(context.applicationContext)
-                                        if (monitor.hasLanAddress()) {
-                                            // Wi-Fi first: no Bluetooth check and no prompt.
-                                            val missing = missingVisibilityPermissions(context)
-                                            if (missing.isEmpty()) {
-                                                viewModel.setVisibleOnLan(context)
-                                            } else {
-                                                pendingAction = { viewModel.setVisibleOnLan(context) }
-                                                lanPermissionLauncher.launch(missing.toTypedArray())
-                                            }
-                                        } else {
-                                            // Offline fallback: Bluetooth + Nearby.
-                                            withPermissions { viewModel.setVisible(context, true) }
-                                        }
-                                    } else {
-                                        viewModel.setVisible(context, false)
-                                    }
-                                }
-                            )
-                        }
-
-                        // The radar takes no space until it is useful.
-                        if (choosingDevice ||
-                            (visible && (devices.isNotEmpty() || lanPeers.isNotEmpty()))
-                        ) {
-                            HorizontalDivider(color = grouped.hairline)
-                            if (choosingDevice) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Nearby phones",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = {
-                                        choosingDevice = false
-                                        selectedTileKey = null
-                                        selectedTileJob?.cancel()
-                                        viewModel.stopSearch()
-                                    }) { Text("Cancel") }
-                                }
-                            }
-                            DeviceRadar(
-                                devices = devices,
-                                searching = searching,
-                                onPick = { device ->
-                                    val key = "dev:" + device.endpointId
-                                    selectedTileKey = key
-                                    selectedTileJob?.cancel()
-                                    selectedTileJob = scope.launch {
-                                        // Short laser trace on the picked tile, then send.
-                                        delay(260)
-                                        PortalWarp.cancelPending()
-                                        viewModel.sendTo(context, device, shareUris, direction)
-                                        choosingDevice = false
-                                        delay(850)
-                                        if (selectedTileKey == key) selectedTileKey = null
-                                    }
-                                },
-                                peers = lanPeers,
-                                onPickPeer = { peer ->
-                                    val key = "peer:" + peer.id
-                                    selectedTileKey = key
-                                    selectedTileJob?.cancel()
-                                    selectedTileJob = scope.launch {
-                                        delay(260)
-                                        PortalWarp.cancelPending()
-                                        viewModel.sendToLan(context, peer, shareUris, direction)
-                                        choosingDevice = false
-                                        delay(850)
-                                        if (selectedTileKey == key) selectedTileKey = null
-                                    }
-                                },
-                                selectedPeerId = selectedTileKey
-                                    ?.takeIf { it.startsWith("peer:") }
-                                    ?.removePrefix("peer:"),
-                                selectedDeviceId = selectedTileKey
-                                    ?.takeIf { it.startsWith("dev:") }
-                                    ?.removePrefix("dev:")
-                            )
-                        }
-
-                        HorizontalDivider(color = grouped.hairline)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PairingPill(label = "QR Code", onClick = {
-                                pairTab = 0
-                                showPairSheet = true
-                            })
-                            PairingPill(
-                                label = if (nfcListening) "Waiting" else "NFC Tap",
-                                enabled = nfcAvailable,
-                                onClick = { startNfcTap() }
-                            )
-                            PairingPill(label = "Hotspot", onClick = { showHotspot = true })
-                        }
-                    }
-                }
-            }
-
-            if (recentPeers.isNotEmpty()) {
-                item {
-                    GroupedCard {
-                        Row(
+                    if (phoneFiles.isNotEmpty()) {
+                        IconButton(
+                            onClick = onClearQueue,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    AppPreferences.setRecentPhonesCollapsed(
-                                        context,
-                                        !recentPhonesCollapsed
+                                .size(36.dp)
+                                .semantics { contentDescription = "Clear queue" }
+                        ) {
+                            ClearQueueGlyph(
+                                color = grouped.onPill,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    Box {
+                        RowAction(onClick = { pickMenu = true }, text = "Choose")
+                        DropdownMenu(
+                            expanded = pickMenu,
+                            onDismissRequest = { pickMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Files") },
+                                onClick = {
+                                    pickMenu = false
+                                    pickLauncher.launch(arrayOf("*/*"))
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Folder as one .zip") },
+                                onClick = {
+                                    pickMenu = false
+                                    folderLauncher.launch(null)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (sendableFiles.isEmpty()) {
+                    PillButton(
+                        text = "Choose files",
+                        onClick = { pickLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(sendableFiles, key = { it.id }) { item ->
+                            FileChip(
+                                fileName = item.fileName,
+                                mimeType = item.mimeType,
+                                sizeBytes = item.sizeBytes,
+                                uri = item.contentUri,
+                                onPreview = {
+                                    previewFile = PreviewTarget(
+                                        item.contentUri,
+                                        item.mimeType,
+                                        item.fileName
                                     )
                                 },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (recentPhonesCollapsed) "\u25b8" else "\u25be",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = grouped.onPill,
-                                modifier = Modifier.padding(end = 6.dp)
+                                onRemove = { onRemoveQueued(item.id) }
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text("Recent phones", style = MaterialTheme.typography.titleMedium)
-                                    Surface(
-                                        color = grouped.brandSoft,
-                                        contentColor = grouped.brand,
-                                        shape = CircleShape
-                                    ) {
-                                        Text(
-                                            text = recentPeers.size.toString(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(
-                                                horizontal = 7.dp,
-                                                vertical = 1.dp
-                                            )
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "Send the chosen files again with one tap",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.onPill
-                                )
-                            }
-                            TextButton(onClick = { viewModel.forgetRecentPeers(context) }) {
-                                Text("Forget")
-                            }
                         }
-                        AnimatedVisibility(visible = !recentPhonesCollapsed) {
-                            Column {
-                                recentPeers.forEach { peer ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(peer.name, style = MaterialTheme.typography.bodyMedium)
-                                            Text(
-                                                text = "Wi-Fi, fast",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = grouped.onPill
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                if (shareUris.isEmpty()) {
-                                                    viewModel.showMessage("Choose files first.")
-                                                } else {
-                                                    PortalWarp.cancelPending()
-                                                    viewModel.sendToLan(context, peer, shareUris, direction)
-                                                }
-                                            },
-                                            enabled = shareUris.isNotEmpty()
-                                        ) { Text("Send again") }
-                                    }
-                                }
-                            }
-                        }
+                        item { AddFileTile(onClick = { pickMenu = true }) }
                     }
-                }
-            }
-
-            if (transfers.isNotEmpty()) {
-                item {
-                    GroupedSurface {
-                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Recent",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
-                                )
-                                TextButton(onClick = { viewModel.clearHistory() }) {
-                                    Text("Clear")
-                                }
-                            }
-                            transfers.takeLast(8).forEachIndexed { index, transfer ->
-                                if (index > 0) {
-                                    HorizontalDivider(
-                                        color = grouped.hairline,
-                                        modifier = Modifier.padding(start = 64.dp)
-                                    )
-                                }
-                                TransferRow(transfer)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (message != null) {
-                item {
-                    Text(
-                        text = message.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = grouped.brand
+                    PillButton(
+                        text = if (shareUris.size == 1) {
+                            "Share 1 file"
+                        } else {
+                            "Share ${shareUris.size} files"
+                        },
+                        onClick = { beginShare() },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
-
-            item { Spacer(modifier = Modifier.height(4.dp)) }
         }
+
+        // ------------------------------------------------ shared files
+        if (sharedPhoneFiles.isNotEmpty()) {
+            GroupSection(title = "SHARED FILES") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    sharedPhoneFiles.takeLast(8).reversed()
+                        .forEachIndexed { index, item ->
+                            if (index > 0) Hairline()
+                            AppleRow {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.fileName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = (if (item.status == QueuedItem.STATUS_RECEIVED) {
+                                            "Received"
+                                        } else {
+                                            "Sent"
+                                        }) + " \u00b7 " + humanBytes(item.sizeBytes),
+                                        style = MaterialTheme.typography.bodySmall.withTabularNumbers(),
+                                        fontFamily = FontFamily.Monospace,
+                                        color = grouped.onPill
+                                    )
+                                }
+                                RowAction(
+                                    text = "Open",
+                                    onClick = {
+                                        if (!openReceiptFile(context, item)) {
+                                            viewModel.showMessage(
+                                                "Open \${item.fileName} from Downloads/Kineto."
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                }
+            }
+        }
+
+        // ------------------------------------------------ recent transfers
+        if (transfers.isNotEmpty()) {
+            GroupSection(title = "RECENT") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    transfers.takeLast(8).forEachIndexed { index, transfer ->
+                        if (index > 0) {
+                            Hairline(startIndent = 64.dp)
+                        }
+                        TransferRow(transfer)
+                    }
+                    Hairline()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        RowAction(
+                            text = "Clear history",
+                            onClick = { viewModel.clearHistory() }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (message != null) {
+            Text(
+                text = message.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = grouped.onPill,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
     }
 
     if (showPairSheet) {
@@ -1163,8 +1056,8 @@ fun NearbyHome(
                         onClick = { openQrScanner() },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
-                        shape = PillShape
+                            .height(48.dp),
+                        shape = MaterialTheme.shapes.medium
                     ) {
                         Text("Open scanner", style = MaterialTheme.typography.labelLarge)
                     }
@@ -1181,7 +1074,7 @@ fun NearbyHome(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF0A1128))
+                    .background(Color(0xFF000000))
             ) {
                 QrScannerView(
                     modifier = Modifier.fillMaxSize(),
@@ -1243,8 +1136,8 @@ fun NearbyHome(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
-                    shape = PillShape
+                        .height(48.dp),
+                    shape = MaterialTheme.shapes.medium
                 ) {
                     Text("Open hotspot settings", style = MaterialTheme.typography.labelLarge)
                 }
@@ -1571,27 +1464,29 @@ internal fun SetupStatusRow(
 ) {
     val grouped = LocalGroupedColors.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(9.dp)
+                .size(8.dp)
                 .clip(CircleShape)
-                .background(if (ok) grouped.success else MaterialTheme.colorScheme.error)
+                .background(if (ok) Color.White else grouped.onPill)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = grouped.onPill)
         }
         if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction) { Text(actionLabel) }
+            RowAction(text = actionLabel, onClick = onAction)
         }
     }
 }
 
-/** A compact action pill for the pairing strip. */
+/** A compact monochrome action pill for the pairing strip. */
 @Composable
 private fun RowScope.PairingPill(
     label: String,
@@ -1599,19 +1494,26 @@ private fun RowScope.PairingPill(
     onClick: () -> Unit
 ) {
     val grouped = LocalGroupedColors.current
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .weight(1f)
             .height(44.dp)
             .clip(PillShape)
-            .background(grouped.pill)
-            .clickable(enabled = enabled, onClick = onClick),
+            .background(grouped.cardSoft)
+            .pressBounce(interaction, pressedScale = 0.93f)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (enabled) MaterialTheme.colorScheme.primary else grouped.onPill,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (enabled) Color.White else grouped.onPill,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1622,19 +1524,25 @@ private fun RowScope.PairingPill(
 @Composable
 private fun RowScope.PairTab(label: String, selected: Boolean, onClick: () -> Unit) {
     val grouped = LocalGroupedColors.current
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .weight(1f)
-            .height(42.dp)
+            .height(44.dp)
             .clip(PillShape)
-            .background(if (selected) grouped.brand else grouped.pill)
-            .clickable(onClick = onClick),
+            .background(if (selected) Color.White else grouped.cardSoft)
+            .pressBounce(interaction, pressedScale = 0.93f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else grouped.onPill
+            color = if (selected) Color.Black else grouped.onPill
         )
     }
 }
@@ -1653,28 +1561,33 @@ private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
         label = "visible-dot"
     )
     val dotAlpha = if (reduceMotion) 1f else pulse
+    val interaction = remember { MutableInteractionSource() }
 
     Row(
         modifier = Modifier
             .clip(PillShape)
-            .background(if (visible) grouped.brand else grouped.pill)
-            .clickable { onChange(!visible) }
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .background(if (visible) Color.White else grouped.cardSoft)
+            .pressBounce(interaction, pressedScale = 0.93f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null
+            ) { onChange(!visible) }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(9.dp)
+                .size(8.dp)
                 .clip(CircleShape)
                 .background(
-                    if (visible) Color.White.copy(alpha = dotAlpha) else grouped.onPill
+                    if (visible) Color.Black.copy(alpha = dotAlpha) else grouped.onPill
                 )
         )
         Text(
             text = if (visible) "Visible" else "Off",
             style = MaterialTheme.typography.labelLarge,
-            color = if (visible) MaterialTheme.colorScheme.onPrimary else grouped.onPill
+            color = if (visible) Color.Black else grouped.onPill
         )
     }
 }
@@ -1700,7 +1613,10 @@ private fun SetupToggle(
                 color = grouped.onPill
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        com.example.kineto.ui.components.MonoSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }
 

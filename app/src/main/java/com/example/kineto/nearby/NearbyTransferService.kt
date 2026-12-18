@@ -201,7 +201,7 @@ class NearbyTransferService : Service() {
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_kineto)
-            .setColor(0xFF172854.toInt())
+            .setColor(0xFFFFFFFF.toInt())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -210,8 +210,8 @@ class NearbyTransferService : Service() {
         val session = NearbyTransferManager.session.value
         if (session == null) {
             builder
-                .setContentTitle("Phone sharing is active")
-                .setContentText("Kineto can receive and send files nearby")
+                .setContentTitle("Kineto")
+                .setContentText("Receiving on")
         } else {
             val outgoing = session.outgoing
             val title = when (session.phase) {

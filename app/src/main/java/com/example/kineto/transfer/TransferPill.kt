@@ -1,13 +1,16 @@
 package com.example.kineto.transfer
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,28 +36,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.components.FileTypeMark
 import com.example.kineto.ui.components.TransferArrow
+import com.example.kineto.ui.theme.AppMotion
 import com.example.kineto.ui.theme.LocalTransferGlowColors
 import kotlinx.coroutines.delay
 
-private val PortalNavy = Color(0xFF0A1128)
-private val PortalCobalt = Color(0xFF2563EB)
-private val PortalCyan = Color(0xFF38BDF8)
+private val PillSurface = Color(0xFF1C1C1E)
+private val PillInk = Color(0xFFFFFFFF)
 
 /**
  * The compact NFC portal confirmation pill.
  *
- * Midnight navy capsule with a cobalt-to-cyan border, a direction arrow and the peer name.
- * It stays for exactly one second, then slides up and fades out. Long transfers keep
- * running in the foreground notification after the pill has gone.
+ * Monochrome #1C1C1E capsule with a white arrow and the peer name. It stays for exactly
+ * one second, pops in with a rubber spring and springs out. Long transfers keep running
+ * in the foreground notification after the pill has gone.
  */
 @Composable
 fun TransferPill(
@@ -83,41 +85,42 @@ fun TransferPill(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(140)) +
-            slideInVertically(tween(180)) { -it / 4 },
+        enter = fadeIn(tween(120)) +
+            scaleIn(animationSpec = AppMotion.bouncy, initialScale = 0.7f) +
+            slideInVertically(animationSpec = AppMotion.bouncyOffset) { -it / 3 },
         exit = fadeOut(tween(AirDropStyle.PORTAL_PILL_EXIT_MS.toInt())) +
-            slideOutVertically(tween(AirDropStyle.PORTAL_PILL_EXIT_MS.toInt())) { -it },
+            scaleOut(animationSpec = AppMotion.pop, targetScale = 0.82f) +
+            slideOutVertically(
+                animationSpec = tween(
+                    AirDropStyle.PORTAL_PILL_EXIT_MS.toInt(),
+                    easing = AppMotion.glide
+                )
+            ) { -it },
         modifier = modifier
     ) {
         Column(
             modifier = Modifier
                 .width(IntrinsicSize.Max)
-                .shadow(8.dp, shape, clip = false)
                 .clip(shape)
-                .background(PortalNavy)
-                .border(
-                    width = 1.5.dp,
-                    brush = Brush.horizontalGradient(listOf(PortalCobalt, PortalCyan)),
-                    shape = shape
-                )
-                .padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .background(PillSurface)
+                .padding(horizontal = 18.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = if (outgoing) "\u2191" else "\u2193",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = PortalCyan
+                    color = PillInk
                 )
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFFF8FAFC),
+                    fontWeight = FontWeight.SemiBold,
+                    color = PillInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 240.dp)
@@ -130,13 +133,13 @@ fun TransferPill(
                     .fillMaxWidth()
                     .height(2.5.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.14f))
+                    .background(Color.White.copy(alpha = 0.16f))
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progress.coerceIn(0.04f, 1f))
                         .height(2.5.dp)
-                        .background(Brush.horizontalGradient(listOf(PortalCobalt, PortalCyan)))
+                        .background(PillInk)
                 )
             }
         }
@@ -164,7 +167,6 @@ fun ProgressTransferPill(
         modifier = modifier
             .clip(shape)
             .background(glow.capsuleScrim)
-            .border(1.dp, accent.copy(alpha = 0.35f), shape)
             .clickable(onClick = onToggle)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -174,7 +176,7 @@ fun ProgressTransferPill(
             modifier = Modifier
                 .size(28.dp)
                 .clip(RoundedCornerShape(9.dp))
-                .background(accent),
+                .background(Color(0xFF2C2C2E)),
             contentAlignment = Alignment.Center
         ) {
             FileTypeMark(

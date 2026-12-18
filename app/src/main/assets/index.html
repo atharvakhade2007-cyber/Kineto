@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0A1128">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='24' fill='%230A1128'/%3E%3Cpath fill='%23FFFFFF' fill-rule='evenodd' d='M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='24' fill='%23000000'/%3E%3Cpath fill='%23FFFFFF' fill-rule='evenodd' d='M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z'/%3E%3C/svg%3E">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -16,20 +16,19 @@
 <style>
     :root {
         color-scheme: dark;
-        /* Kineto: midnight navy page, elevated navy cards, cobalt actions, ice text. */
-        --bg-primary: #0A1128;
-        --bg-radial: #172854;
-        --surface-card: #111C3D;
-        --surface-hover: #172854;
-        --accent: #2563EB;
-        --accent-hover: #3B82F6;
+        /* Kineto: true OLED black, Apple grouped surfaces, strict monochrome. */
+        --bg-primary: #000000;
+        --surface-card: #111111;
+        --surface-hover: #1C1C1E;
+        --accent: #FFFFFF;
+        --accent-ink: #000000;
+        --accent-hover: #E5E5EA;
+        --blue: #FFFFFF;
         --text-primary: #FFFFFF;
-        --text-secondary: #94A3B8;
-        --border-subtle: rgba(148, 163, 184, 0.18);
-        --origami-light: #E2E8F0;
-        --origami-mid: #CBD5E1;
+        --text-secondary: #8E8E93;
+        --border-subtle: #2C2C2E;
 
-        /* Names the rest of the sheet already uses, mapped to the palette above. */
+        /* Names the JS and old sheet use. */
         --bg: var(--bg-primary);
         --panel: var(--surface-card);
         --panel-soft: var(--surface-hover);
@@ -37,107 +36,130 @@
         --muted: var(--text-secondary);
         --line: var(--border-subtle);
         --brand: var(--accent);
-        --brand-soft: rgba(37, 99, 235, 0.18);
-        --brand-ink: #FFFFFF;
-        --ok: #2DD4BF;
-        --ok-soft: rgba(45, 212, 191, 0.16);
-        --warn: var(--origami-light);
-        --warn-soft: rgba(226, 232, 240, 0.12);
-        --danger: #F87171;
-        --danger-soft: rgba(248, 113, 113, 0.14);
-        --shadow: 0 1px 0 rgba(255, 255, 255, .03), 0 18px 40px rgba(0, 0, 0, .55);
-        --radius: 22px;
-        --control-radius: 14px;
+        --brand-soft: rgba(255, 255, 255, 0.12);
+        --brand-ink: var(--accent-ink);
+        --ok: #FFFFFF;
+        --ok-soft: rgba(255, 255, 255, 0.12);
+        --warn: #8E8E93;
+        --warn-soft: rgba(142, 142, 147, 0.16);
+        --danger: #FFFFFF;
+        --danger-soft: rgba(255, 255, 255, 0.10);
+        --shadow: none;
+        --radius: 18px;
+        --control-radius: 999px;
+
+        /* Elastic rubber curve for presses, hover and collapsibles. */
+        --spring: cubic-bezier(.34, 1.56, .64, 1);
         --ease: cubic-bezier(.22, 1, .36, 1);
+        --hairline: 0.5px solid var(--border-subtle);
     }
 
     * { box-sizing: border-box; }
 
     [hidden] { display: none !important; }
 
+    html, body { height: 100%; }
+
     body {
         margin: 0;
-        min-height: 100vh;
-        background: radial-gradient(circle at 50% 0%, var(--bg-radial) 0%, var(--bg-primary) 65%);
-        background-attachment: fixed;
+        height: 100vh;
+        overflow: hidden;
+        background: var(--bg-primary);
         color: var(--text);
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-        font-size: 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 15px;
         line-height: 1.45;
         letter-spacing: -.01em;
         -webkit-font-smoothing: antialiased;
         text-rendering: optimizeLegibility;
     }
 
-    h1, h2, h3 { margin: 0; line-height: 1.22; letter-spacing: -.022em; }
+    h1, h2, h3 { margin: 0; line-height: 1.15; letter-spacing: -.025em; font-weight: 700; }
 
-    /* ---------- brand ---------- */
-    /* The origami paper-plane "K" mark, the same shape as the Android launcher icon. */
-    .mark {
-        width: 40px;
-        height: 40px;
-        flex: none;
-        display: block;
-        filter: drop-shadow(0 8px 18px rgba(37, 99, 235, .40));
+    .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-variant-numeric: tabular-nums;
     }
 
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .brand strong { font-size: 17px; letter-spacing: .2px; }
-    .brand small { display: block; color: var(--muted); font-size: 12.5px; }
+    /* ---------- thin monochrome scrollbars ---------- */
+    .queue-scroll, .upload-list, .clipboard-input, #scratchpadInput {
+        scrollbar-width: thin;
+        scrollbar-color: #3A3A3C transparent;
+    }
+    .queue-scroll::-webkit-scrollbar,
+    .upload-list::-webkit-scrollbar,
+    .clipboard-input::-webkit-scrollbar,
+    #scratchpadInput::-webkit-scrollbar { width: 6px; height: 6px; }
+    .queue-scroll::-webkit-scrollbar-track,
+    .upload-list::-webkit-scrollbar-track,
+    .clipboard-input::-webkit-scrollbar-track,
+    #scratchpadInput::-webkit-scrollbar-track { background: transparent; }
+    .queue-scroll::-webkit-scrollbar-thumb,
+    .upload-list::-webkit-scrollbar-thumb,
+    .clipboard-input::-webkit-scrollbar-thumb,
+    #scratchpadInput::-webkit-scrollbar-thumb {
+        background: #3A3A3C;
+        border-radius: 999px;
+    }
+    .queue-scroll::-webkit-scrollbar-thumb:hover { background: #636366; }
 
-    /* ---------- pin screen ---------- */
+    /* ---------- brand mark ---------- */
+    .mark {
+        width: 32px;
+        height: 32px;
+        flex: none;
+        display: block;
+    }
+    .mark rect { fill: #000000; }
+
+    .brand { display: flex; align-items: center; gap: 11px; }
+    .brand strong { font-size: 18px; letter-spacing: -.02em; }
+    .brand small { display: block; color: var(--muted); font-size: 12px; margin-top: 1px; }
+
+    /* ---------- trust / pin screen ---------- */
     .pin-shell {
-        min-height: 100vh;
+        height: 100vh;
+        overflow-y: auto;
         display: grid;
         place-items: center;
         padding: 24px;
+        padding-top: max(24px, env(safe-area-inset-top));
     }
 
     .pin-card {
         width: 100%;
         max-width: 420px;
         background: var(--panel);
-        border: 0.75px solid var(--line);
-        border-radius: 26px;
-        box-shadow: var(--shadow);
-        padding: 34px 28px 28px;
+        border-radius: 28px;
+        padding: 34px 26px 26px;
         text-align: center;
-        backdrop-filter: blur(18px) saturate(160%);
     }
 
-    .pin-card .brand { justify-content: center; margin-bottom: 22px; }
-    .pin-card h1 { font-size: 22px; margin-bottom: 6px; }
+    .pin-card .brand { justify-content: center; margin-bottom: 26px; }
+    .pin-card h1 { font-size: 28px; margin-bottom: 8px; }
     .pin-card .sub { color: var(--muted); font-size: 14px; margin: 0 0 22px; }
 
     .pin-input {
         width: 100%;
-        padding: 14px 12px;
-        font: 600 30px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        letter-spacing: .55em;
-        text-indent: .55em;
+        padding: 16px 12px;
+        font: 600 28px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        letter-spacing: .5em;
+        text-indent: .5em;
         text-align: center;
         color: var(--text);
         background: var(--panel-soft);
-        border: 1.5px solid var(--line);
-        border-radius: var(--control-radius);
+        border: 1px solid transparent;
+        border-radius: 16px;
         outline: none;
-        transition: border-color .32s var(--ease), box-shadow .32s var(--ease);
+        transition: border-color .2s var(--ease), transform .35s var(--spring);
     }
+    .pin-input:focus { border-color: rgba(255, 255, 255, .55); }
 
-    .pin-input:focus {
-        border-color: var(--brand);
-        box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 18%, transparent);
-    }
+    .pin-actions { margin-top: 16px; }
 
-    .pin-actions { margin-top: 18px; }
-
-    .hint {
-        margin: 16px 0 0;
-        font-size: 13px;
-        color: var(--muted);
-    }
-
-    .hint.warn { color: var(--danger); }
+    .hint { margin: 12px 0 0; font-size: 12.5px; color: var(--muted); }
+    .hint.warn { color: var(--text); }
+    .hint a { color: var(--text); }
 
     /* ---------- buttons ---------- */
     .btn {
@@ -145,231 +167,493 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        /* A finger needs a target of at least 40px, also on a phone browser. */
         min-height: 40px;
-        border: 0.75px solid var(--line);
+        border: 0;
         border-radius: var(--control-radius);
-        padding: 10px 16px;
+        padding: 8px 18px;
         font: inherit;
         font-weight: 600;
-        font-size: 15px;
+        font-size: 14px;
         cursor: pointer;
         background: var(--panel-soft);
         color: var(--text);
-        transition: transform .32s var(--ease), background .32s var(--ease),
-            border-color .32s var(--ease), opacity .32s var(--ease);
+        transition: transform .32s var(--spring), background .2s var(--ease),
+            color .2s var(--ease), opacity .2s var(--ease);
         white-space: nowrap;
     }
+    .btn:hover:not(:disabled) { background: #2C2C2E; transform: translateY(-1px); }
+    .btn:active:not(:disabled) { transform: scale(.93); }
+    .btn:disabled { opacity: .35; cursor: not-allowed; transform: none; }
 
-    .btn:active { transform: scale(.97); }
-    .btn:disabled { opacity: .45; cursor: not-allowed; }
-
-    .btn.primary {
-        border-color: transparent;
-        background: var(--accent);
-        color: #FFFFFF;
-        box-shadow: 0 8px 20px rgba(37, 99, 235, .30);
-    }
-
-    .btn.primary:hover { background: var(--accent-hover); }
-
-    /* Play, Download and Copy: the cobalt action colour of the logo. */
+    .btn.primary,
     .btn.accent {
-        border-color: transparent;
-        background: var(--accent);
-        color: #FFFFFF;
+        background: #FFFFFF;
+        color: #000000;
+        font-weight: 700;
     }
+    .btn.primary:hover:not(:disabled),
+    .btn.accent:hover:not(:disabled) { background: var(--accent-hover); }
 
-    .btn.accent:hover { background: var(--accent-hover); }
-
-    .btn.ghost {
-        background: transparent;
-        border-color: var(--line);
-        color: var(--muted);
-    }
-
-    .btn.ghost:hover { border-color: var(--brand); color: var(--brand); }
-    .btn.ghost.danger:hover { border-color: var(--danger); color: var(--danger); }
-    .btn.tiny { padding: 6px 12px; font-size: 13px; border-radius: 9px; }
+    .btn.ghost { background: transparent; color: var(--muted); }
+    .btn.ghost:hover:not(:disabled) { background: var(--panel-soft); color: var(--text); }
+    .btn.ghost.danger:hover:not(:disabled) { color: var(--text); background: var(--danger-soft); }
+    .btn.tiny { min-height: 30px; padding: 5px 12px; font-size: 12.5px; }
     .btn.wide { width: 100%; }
+
+    .icon-btn {
+        appearance: none;
+        width: 34px;
+        height: 34px;
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        border-radius: 999px;
+        padding: 0;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+        transition: transform .32s var(--spring), background .2s var(--ease),
+            color .2s var(--ease), opacity .2s var(--ease);
+    }
+    .icon-btn:hover:not(:disabled) {
+        background: var(--surface-hover);
+        color: var(--text);
+        transform: translateY(-1px);
+    }
+    .icon-btn:active:not(:disabled) { transform: scale(.9); }
+    .icon-btn:disabled { opacity: .35; cursor: not-allowed; transform: none; }
+    .icon-btn svg { width: 17px; height: 17px; display: block; }
 
     .link {
         appearance: none;
         border: none;
         background: none;
-        color: var(--brand);
+        color: var(--text);
         font: inherit;
         font-weight: 600;
         cursor: pointer;
         padding: 0;
         text-decoration: underline;
+        text-decoration-color: rgba(255, 255, 255, .35);
         text-underline-offset: 3px;
+        transition: text-decoration-color .2s var(--ease), transform .32s var(--spring);
+    }
+    .link:hover { text-decoration-color: var(--text); }
+    .link:active { transform: scale(.96); }
+
+    /* ---------- desktop workspace shell ---------- */
+    #appView {
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: var(--bg-primary);
     }
 
-    /* ---------- app ---------- */
-    .wrap {
-        max-width: 980px;
-        margin: 0 auto;
-        padding: 22px 18px 90px;
-    }
-
-    header {
-        position: sticky;
-        top: 12px;
-        z-index: 10;
+    .topbar {
+        flex: none;
+        height: 52px;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 16px;
-        padding: 14px 16px;
-        background: color-mix(in srgb, var(--panel) 82%, transparent);
-        border: 0.75px solid var(--line);
-        border-radius: 20px;
-        box-shadow: var(--shadow);
-        backdrop-filter: blur(18px) saturate(170%);
-        margin-bottom: 18px;
+        padding: 0 18px;
+        border-bottom: var(--hairline);
+        background: var(--bg-primary);
+    }
+    .topbar-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+    }
+    .topbar-left .mark { width: 24px; height: 24px; }
+    .topbar-left strong { font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
+    .topbar-left .phone-name {
+        color: var(--muted);
+        font-size: 13px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .topbar-right {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12.5px;
+        color: var(--muted);
+        white-space: nowrap;
     }
 
-    .header-actions { display: flex; align-items: center; gap: 10px; }
+    .workspace {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 50%;
+        transition: grid-template-columns .32s var(--ease);
+    }
+    .workspace.scratch-collapsed {
+        grid-template-columns: minmax(0, 1fr) 40px;
+    }
+    /* Full-height dotted divider aligned between the two panes. */
+    .workspace::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        right: 50%;
+        width: 0;
+        border-left: 1px dotted #2C2C2E;
+        pointer-events: none;
+        z-index: 1;
+        transition: right .32s var(--ease);
+    }
+    .workspace.scratch-collapsed::before {
+        right: 40px;
+    }
+
+    .col-left {
+        min-width: 0;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        padding: 18px 18px 16px;
+        overflow: hidden;
+    }
+
+    .col-right {
+        min-width: 0;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        transition: background .25s var(--ease);
+    }
+    .workspace.scratch-collapsed .col-right {
+        background: var(--surface-card);
+        border-top: var(--hairline);
+        border-right: var(--hairline);
+        border-bottom: var(--hairline);
+        border-left: 0;
+    }
+    .workspace.scratch-collapsed .scratch-head,
+    .workspace.scratch-collapsed #scratchpadBody {
+        display: none;
+    }
+
+    .scratch-rail {
+        display: none;
+        appearance: none;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        padding: 16px 0;
+        margin: 0;
+        background: transparent;
+        color: var(--text-secondary);
+        font: inherit;
+        cursor: pointer;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        transition: background .2s var(--ease), color .2s var(--ease);
+    }
+    .workspace.scratch-collapsed .scratch-rail {
+        display: flex;
+    }
+    .scratch-rail:hover {
+        background: var(--surface-hover);
+        color: var(--text-primary);
+    }
+    .scratch-rail:active {
+        background: #2C2C2E;
+    }
+    .scratch-rail-label {
+        writing-mode: vertical-rl;
+        transform: rotate(180deg);
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: .08em;
+        line-height: 1;
+        white-space: nowrap;
+        user-select: none;
+    }
 
     .dot {
-        width: 8px;
-        height: 8px;
+        width: 7px;
+        height: 7px;
         border-radius: 50%;
-        background: var(--ok);
-        box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 18%, transparent);
+        background: #FFFFFF;
         display: inline-block;
         margin-right: 6px;
+        vertical-align: 1px;
+        transition: background .25s var(--ease), transform .35s var(--spring);
     }
-
-    .dot.off { background: var(--danger); box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent); }
+    .dot.off { background: var(--muted); }
 
     .pill {
-        font-size: 12.5px;
-        font-weight: 600;
+        font-size: 11.5px;
+        font-weight: 500;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         color: var(--muted);
-        background: var(--panel-soft);
-        border: 1px solid var(--line);
-        border-radius: 999px;
-        padding: 5px 12px;
+        background: transparent;
+        border: 0;
+        border-radius: 6px;
+        padding: 4px 6px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
     }
 
-    main { display: grid; gap: 18px; }
+    /* ---------- drop zone ---------- */
+    .zone {
+        flex: none;
+        background: transparent;
+        border: 1px dashed var(--line);
+        border-radius: 16px;
+        overflow: hidden;
+        transition: border-color .25s var(--ease), background .25s var(--ease);
+    }
+    .zone:hover { border-color: #48484A; }
 
+    .drop {
+        margin: 0;
+        min-height: 92px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 2px;
+        padding: 20px 18px;
+        border: 0;
+        background: transparent;
+        text-align: center;
+        transition: background .25s var(--ease);
+    }
+    .drop.over { background: rgba(255, 255, 255, .05); }
+    .drop p { margin: 0; }
+    .drop strong { font-size: 14px; font-weight: 600; }
+    .drop .hint { margin-top: 4px; font-size: 12px; }
+
+    /* ---------- uploads ---------- */
+    .upload-list {
+        list-style: none;
+        margin: 0;
+        padding: 0 10px 10px;
+        display: grid;
+        gap: 6px;
+        max-height: 96px;
+        overflow-y: auto;
+    }
+    .upload-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 10px;
+        align-items: center;
+        font-size: 12.5px;
+        background: var(--panel-soft);
+        border: 0;
+        border-radius: 12px;
+        padding: 8px 12px;
+    }
+    .upload-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .upload-row .state {
+        color: var(--muted);
+        font-size: 11.5px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .upload-row .state.ok { color: var(--text); }
+    .upload-row .state.bad { color: var(--muted); }
+
+    /* ---------- queue ---------- */
+    .queue {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+    }
+    .queue-head {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 0 2px 8px;
+    }
+    .queue-title { display: flex; align-items: baseline; gap: 8px; }
+    .queue-title h2 { font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
+    .queue-title .count { font-size: 12px; color: var(--muted); }
+
+    .row-actions { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+
+    .option-row {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 2px;
+        border-top: var(--hairline);
+        border-bottom: var(--hairline);
+        flex-wrap: wrap;
+    }
+    .option-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 500;
+        font-size: 13px;
+        cursor: pointer;
+    }
+    .option-toggle input[type="checkbox"] {
+        width: 16px;
+        height: 16px;
+        accent-color: #FFFFFF;
+        cursor: pointer;
+    }
+    .option-hint { margin: 0; font-size: 11.5px; color: var(--muted); }
+
+    .queue-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        padding-right: 4px;
+        overscroll-behavior: contain;
+    }
+
+    /* ---------- file list ---------- */
+    .file-list { list-style: none; margin: 0; padding: 0; }
+
+    .file-row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 4px;
+        border-top: var(--hairline);
+        transition: background .2s var(--ease);
+        animation: row-in .4s var(--spring);
+    }
+    .file-row:first-child { border-top: 0; }
+    @keyframes row-in {
+        from { transform: translateX(-6px); opacity: 0; }
+        to { transform: translateX(0); opacity: 1; }
+    }
+    .file-row:hover { background: rgba(255, 255, 255, .03); }
+
+    .checkbox {
+        appearance: none;
+        width: 18px;
+        height: 18px;
+        border: 1.5px solid #48484A;
+        border-radius: 50%;
+        background: transparent;
+        cursor: pointer;
+        position: relative;
+        flex: none;
+        transition: background .25s var(--spring), border-color .2s var(--ease),
+            transform .3s var(--spring);
+    }
+    .checkbox:active { transform: scale(.88); }
+    .checkbox:checked {
+        background: #FFFFFF;
+        border-color: #FFFFFF;
+    }
+    .checkbox:checked::after {
+        content: "";
+        position: absolute;
+        left: 5px;
+        top: 2px;
+        width: 4px;
+        height: 9px;
+        border: solid #000000;
+        border-width: 0 2px 2px 0;
+        transform: rotate(42deg);
+    }
+
+    .file-info { min-width: 0; }
+    .file-name {
+        display: block;
+        font-weight: 550;
+        font-size: 14px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .file-meta {
+        font-size: 11.5px;
+        color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .badge {
+        font-size: 10px;
+        font-weight: 650;
+        letter-spacing: .07em;
+        text-transform: uppercase;
+        padding: 0;
+        border-radius: 0;
+        white-space: nowrap;
+        background: none;
+        color: var(--muted);
+    }
+    .badge.queued { color: var(--muted); }
+    .badge.sending { color: var(--text); }
+    .badge.sent { color: var(--text); }
+
+    .file-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+
+    /* ---------- cards (player, clipboard) ---------- */
     .card {
         background: var(--panel);
-        border: 0.75px solid var(--line);
-        border-radius: var(--radius);
-        box-shadow: var(--shadow);
+        border: 0;
+        border-radius: 16px;
         overflow: hidden;
+    }
+    #playerCard { margin-bottom: 12px; animation: card-in .45s var(--spring); }
+    #clipboardCard { margin-top: 18px; animation: card-in .45s var(--spring); }
+    #clipboardCard .card-head { padding: 14px 16px 12px; }
+    @keyframes card-in {
+        from { transform: translateY(10px) scale(.985); opacity: 0; }
+        to { transform: translateY(0) scale(1); opacity: 1; }
     }
 
     .card-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
-        padding: 16px 18px;
-        border-bottom: 1px solid var(--line);
+        gap: 10px;
+        padding: 12px 14px 10px;
         flex-wrap: wrap;
     }
-
-    .card-head h2 { font-size: 16px; }
-    .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-
-    /* ---------- file list ---------- */
-    .file-list { list-style: none; margin: 0; padding: 6px 0; }
-
-    .file-row {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto auto;
-        align-items: center;
-        gap: 14px;
-        padding: 12px 18px;
-        border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
-    }
-
-    .file-row:last-child { border-bottom: none; }
-    .file-row:hover { background: var(--panel-soft); }
-
-    .checkbox {
-        appearance: none;
-        width: 18px;
-        height: 18px;
-        border: 1.5px solid var(--line);
-        border-radius: 6px;
-        background: var(--panel-soft);
-        cursor: pointer;
-        position: relative;
-        flex: none;
-        transition: background .12s, border-color .12s;
-    }
-
-    .checkbox:checked {
-        background: var(--brand);
-        border-color: var(--brand);
-    }
-
-    .checkbox:checked::after {
-        content: "";
-        position: absolute;
-        left: 5px;
-        top: 1px;
-        width: 5px;
-        height: 10px;
-        border: solid #fff;
-        border-width: 0 2px 2px 0;
-        transform: rotate(42deg);
-    }
-
-    .file-info { min-width: 0; }
-
-    .file-name {
-        display: block;
-        font-weight: 600;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .file-meta { font-size: 12.5px; color: var(--muted); }
-
-    .badge {
-        font-size: 11.5px;
+    .card-head h2 {
+        font-size: 14px;
         font-weight: 700;
-        letter-spacing: .3px;
-        text-transform: uppercase;
-        padding: 4px 9px;
-        border-radius: 999px;
-        white-space: nowrap;
+        letter-spacing: -.02em;
+        color: var(--text);
     }
-
-    .badge.queued { background: var(--panel-soft); color: var(--muted); border: 1px solid var(--line); }
-    .badge.sending { background: var(--warn-soft); color: var(--warn); }
-    .badge.sent { background: var(--ok-soft); color: var(--ok); }
-
-    .file-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
     /* ---------- media player ---------- */
-    .player-body { padding: 14px 18px 18px; display: grid; gap: 10px; }
-
+    .player-body { padding: 0 14px 14px; display: grid; gap: 8px; }
     .player-body video,
     .player-body audio {
         width: 100%;
         display: block;
-        border-radius: 14px;
+        border-radius: 12px;
         background: #000;
     }
-
     .player-body audio { background: var(--surface-hover); }
-
-    #playerCard { border-color: #1E293B; }
-    #playerCard .card-head { border-bottom-color: #1E293B; }
-
     .player-name {
         margin: 0;
-        font-size: 13.5px;
+        font-size: 11.5px;
         color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -377,78 +661,123 @@
 
     /* ---------- empty ---------- */
     .empty {
-        padding: 46px 24px;
+        padding: 30px 18px;
         text-align: center;
         display: grid;
         justify-items: center;
-        gap: 10px;
+        gap: 6px;
     }
-
-    .empty .mark { width: 58px; height: 58px; opacity: .95; }
+    .empty .mark { width: 30px; height: 30px; opacity: .55; margin-bottom: 4px; }
     .empty h3 { font-size: 16px; }
-    .empty p { margin: 0; color: var(--muted); font-size: 13.5px; max-width: 380px; }
+    .empty p { margin: 0; color: var(--muted); font-size: 12.5px; max-width: 340px; }
 
     /* ---------- clipboard ---------- */
-    .clipboard-body { padding: 14px 18px 18px; display: grid; gap: 10px; }
+    .clipboard-body { padding: 0 16px 18px; display: grid; gap: 12px; }
 
     .clipboard-input {
         width: 100%;
-        min-height: 96px;
+        min-height: 68px;
         margin: 0;
-        padding: 12px 14px;
+        padding: 10px 12px;
         resize: vertical;
         color: var(--text);
         background: var(--panel-soft);
-        border: 1px solid var(--line);
+        border: 1px solid transparent;
         border-radius: 12px;
         outline: none;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 13.5px;
+        font-size: 13px;
         line-height: 1.5;
+        transition: border-color .2s var(--ease), transform .35s var(--spring);
     }
-
-    .clipboard-input:focus {
-        border-color: var(--brand);
-        box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 18%, transparent);
-    }
+    .clipboard-input::placeholder { color: #636366; }
+    .clipboard-input:focus { border-color: rgba(255, 255, 255, .45); }
 
     #clipboardStatus { white-space: nowrap; }
-
     .clipboard-meta { margin: 0; }
-
     .clip-link-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .clip-link-note { font-size: 12.5px; color: var(--muted); }
+    .clip-link-note { font-size: 11.5px; color: var(--muted); }
 
-    /* ---------- auto-save option ---------- */
-    .option-row {
+    /* ---------- scratchpad (right column) ---------- */
+    .scratch-head {
+        flex: none;
+        height: 52px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
-        padding: 10px 18px;
-        border-bottom: 1px solid var(--line);
-        flex-wrap: wrap;
+        gap: 10px;
+        padding: 0 12px 0 18px;
+        border-bottom: var(--hairline);
     }
-
-    .option-toggle {
+    .scratch-toggle {
         display: inline-flex;
         align-items: center;
-        gap: 10px;
-        font-weight: 600;
+        gap: 8px;
+        background: none;
+        border: 0;
+        padding: 4px 0;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        transition: transform .3s var(--spring);
+    }
+    .scratch-toggle:active { transform: scale(.96); }
+    .scratch-toggle h2 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
+    .scratch-chevron {
+        color: var(--muted);
         font-size: 14px;
-        cursor: pointer;
+        line-height: 1;
+        display: inline-block;
+        transition: transform .4s var(--spring);
+    }
+    .scratch-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #FFFFFF;
+        display: inline-block;
+        animation: pop-in .35s var(--spring);
+    }
+    .scratch-actions { display: flex; align-items: center; gap: 2px; }
+    .scratch-status {
+        font-size: 11.5px;
+        color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        margin-right: 6px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 190px;
     }
 
-    .option-toggle input[type="checkbox"] {
-        width: 18px;
-        height: 18px;
-        accent-color: var(--accent);
-        cursor: pointer;
+    #scratchpadBody {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 16px 14px;
     }
+    #scratchpadInput {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        margin: 0;
+        padding: 0;
+        resize: none;
+        background: transparent;
+        border: 0;
+        outline: none;
+        color: var(--text);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 14px;
+        line-height: 1.6;
+        letter-spacing: 0;
+    }
+    #scratchpadInput::placeholder { color: #636366; }
+    #scratchpadMeta { flex: none; }
 
-    .option-hint { margin: 0; font-size: 12.5px; color: var(--muted); }
-
-    /* ---------- full page drop overlay ---------- */
+    /* ---------- full-screen drop overlay ---------- */
     .drop-overlay {
         position: fixed;
         inset: 0;
@@ -456,93 +785,65 @@
         display: grid;
         place-items: center;
         padding: 24px;
-        background: rgba(10, 17, 40, .84);
-        backdrop-filter: blur(6px);
+        background: rgba(0, 0, 0, .92);
         pointer-events: none;
+        animation: fade-in .18s var(--ease);
     }
+    @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
     .drop-overlay-inner {
         display: grid;
-        gap: 8px;
+        gap: 6px;
         justify-items: center;
         text-align: center;
         width: min(460px, 100%);
-        padding: 36px 28px;
-        border: 2px dashed var(--accent-hover);
-        border-radius: 22px;
-        background: color-mix(in srgb, var(--accent) 14%, var(--surface-card));
-        box-shadow: var(--shadow);
+        padding: 44px 28px;
+        border: 1px dashed #48484A;
+        border-radius: 24px;
+        background: rgba(17, 17, 17, .85);
+        animation: pop-in .45s var(--spring);
     }
-
+    @keyframes pop-in {
+        from { transform: scale(.88); opacity: 0; }
+        to { transform: scale(1); opacity: 1; }
+    }
     .drop-overlay-inner strong { font-size: 19px; }
-    .drop-overlay-inner span { font-size: 13.5px; color: var(--muted); }
-
-    /* ---------- upload ---------- */
-    .drop {
-        margin: 16px 18px;
-        padding: 26px 20px;
-        border: 1.5px dashed color-mix(in srgb, var(--brand) 45%, var(--line));
-        border-radius: 14px;
-        background: color-mix(in srgb, var(--brand) 4%, transparent);
-        text-align: center;
-        transition: background .15s, border-color .15s;
-    }
-
-    .drop.over {
-        background: color-mix(in srgb, var(--brand) 12%, transparent);
-        border-color: var(--brand);
-    }
-
-    .drop p { margin: 0; }
-    .drop .hint { margin-top: 6px; }
-
-    .upload-list { list-style: none; margin: 0; padding: 0 18px 16px; display: grid; gap: 8px; }
-
-    .upload-row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 10px;
-        align-items: center;
-        font-size: 13.5px;
-        background: var(--panel-soft);
-        border: 1px solid var(--line);
-        border-radius: 11px;
-        padding: 10px 12px;
-    }
-
-    .upload-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .upload-row .state { color: var(--muted); font-size: 12.5px; }
-    .upload-row .state.ok { color: var(--ok); }
-    .upload-row .state.bad { color: var(--danger); }
+    .drop-overlay-inner span { font-size: 13px; color: var(--muted); }
 
     /* ---------- progress ---------- */
     .progress-wrap {
         position: fixed;
         left: 50%;
-        bottom: 20px;
+        bottom: 22px;
         transform: translateX(-50%);
-        width: min(560px, calc(100vw - 36px));
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 14px;
-        box-shadow: var(--shadow);
+        width: min(540px, calc(100vw - 36px));
+        background: var(--panel-soft);
+        border: 0;
+        border-radius: 18px;
         padding: 12px 16px;
         display: grid;
         gap: 8px;
         z-index: 20;
+        animation: slide-up .4s var(--spring);
     }
-
-    .progress { height: 6px; background: var(--panel-soft); border-radius: 999px; overflow: hidden; }
-
+    @keyframes slide-up {
+        from { transform: translate(-50%, 16px) scale(.96); opacity: 0; }
+        to { transform: translate(-50%, 0) scale(1); opacity: 1; }
+    }
+    .progress { height: 4px; background: rgba(255, 255, 255, .14); border-radius: 2px; overflow: hidden; }
     .progress > div {
         height: 100%;
         width: 0;
-        border-radius: 999px;
-        background: linear-gradient(90deg, var(--accent), var(--accent-hover));
-        transition: width .32s var(--ease);
+        border-radius: 2px;
+        background: #FFFFFF;
+        transition: width .35s var(--spring);
     }
-
-    #progressText { font-size: 12.5px; color: var(--muted); }
+    #progressText {
+        font-size: 11.5px;
+        color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+    }
 
     /* ---------- toasts ---------- */
     .toasts {
@@ -554,101 +855,90 @@
         z-index: 40;
         max-width: min(360px, calc(100vw - 36px));
     }
-
     .toast {
-        background: var(--panel);
-        border: 0.75px solid var(--line);
-        border-left: 3px solid var(--brand);
-        border-radius: 16px;
-        padding: 11px 15px;
-        font-size: 14px;
-        box-shadow: var(--shadow);
-        animation: slide-in .32s var(--ease);
+        background: var(--panel-soft);
+        border: 0;
+        border-radius: 14px;
+        padding: 10px 14px;
+        font-size: 13px;
+        animation: toast-in .42s var(--spring);
+    }
+    .toast.error { color: var(--text); }
+    .toast.ok { color: var(--text); }
+    .toast.out { opacity: 0; transform: translateY(6px) scale(.96); transition: opacity .2s var(--ease), transform .3s var(--ease); }
+
+    @keyframes toast-in {
+        from { transform: translateY(14px) scale(.9); opacity: 0; }
+        to { transform: translateY(0) scale(1); opacity: 1; }
     }
 
-    .toast.error { border-left-color: var(--danger); }
-    .toast.ok { border-left-color: var(--ok); }
-    .toast.out { opacity: 0; transition: opacity .32s var(--ease); }
-
-    @keyframes slide-in {
-        from { transform: translateY(6px); opacity: 0; }
-        to { transform: translateY(0); opacity: 1; }
+    /* ---------- mobile / narrow fallback ---------- */
+    @media (max-width: 820px) {
+        html, body { height: auto; }
+        body {
+            height: auto;
+            min-height: 100vh;
+            overflow-y: auto;
+            padding-bottom: env(safe-area-inset-bottom);
+        }
+        #appView { height: auto; min-height: 100vh; overflow: visible; }
+        .topbar { height: 48px; padding: 0 14px; }
+        .workspace { display: flex; flex-direction: column; }
+        .workspace::before { display: none; }
+        .workspace.scratch-collapsed .col-right {
+            background: transparent;
+            border: 0;
+            min-height: 0;
+        }
+        .workspace.scratch-collapsed .scratch-head { display: flex; }
+        .workspace.scratch-collapsed .scratch-rail { display: none; }
+        .col-left {
+            border-bottom: var(--hairline);
+            overflow: visible;
+            gap: 14px;
+            padding: 14px 14px 16px;
+        }
+        .queue { flex: none; }
+        .queue-scroll { overflow: visible; padding-right: 0; }
+        .col-right { min-height: 360px; }
+        #scratchpadBody { min-height: 280px; }
+        #scratchpadInput { min-height: 220px; }
+        .pin-input, input, select, textarea { font-size: max(16px, 1em); }
+        .scratch-status { max-width: 120px; }
     }
 
     @media (max-width: 640px) {
         .file-row { grid-template-columns: auto minmax(0, 1fr) auto; }
         .file-row .badge { display: none; }
-        header { flex-wrap: wrap; }
-        .pin-card { padding: 26px 20px; }
+        .pin-card { padding: 26px 20px 22px; }
     }
 
-    /* Phone and small tablet: stack the file actions, keep the toasts on screen. */
     @media (max-width: 520px) {
-        .wrap { padding: 14px 12px 96px; }
-        header { top: 8px; padding: 12px; gap: 10px; }
-        .header-actions { width: 100%; justify-content: space-between; }
-        .card-head { padding: 14px; }
-        .file-row { grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; padding: 12px 14px; }
+        .card-head { padding: 12px 12px 10px; }
+        .file-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; padding: 10px 2px; }
         .file-row .file-actions { grid-column: 2; justify-content: flex-start; }
         .file-actions { width: 100%; }
         .file-actions .btn { flex: 1 1 auto; }
-        .player-body, .upload-list { padding-left: 14px; padding-right: 14px; }
-        .toasts { left: 12px; right: 12px; bottom: 12px; max-width: none; }
-        .progress-wrap { bottom: 12px; }
+        .player-body, .clipboard-body { padding-left: 12px; padding-right: 12px; }
+        .toasts { left: 14px; right: 14px; bottom: 14px; max-width: none; }
+        .progress-wrap { bottom: 14px; }
     }
 
-    /* ---------- iPhone and home screen ---------- */
-    /* The page installed on the home screen fills the screen, so keep the controls off
-       the notch and the home bar, and use the real window height. */
-    body {
-        padding-left: env(safe-area-inset-left);
-        padding-right: env(safe-area-inset-right);
-        padding-bottom: env(safe-area-inset-bottom);
-    }
-
-    .pin-shell {
-        min-height: 100vh;
-        min-height: 100dvh;
-        padding-top: max(24px, env(safe-area-inset-top));
-    }
-
-    /* Safari zooms a field below 16px, so never go under it. */
-    .pin-input, input, select, textarea { font-size: max(16px, 1em); }
-
-    /* ---------- Collapsible Scratchpad header ---------- */
-    .scratch-toggle {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        background: none;
-        border: 0;
-        padding: 0;
-        color: inherit;
-        font: inherit;
-        cursor: pointer;
-    }
-    .scratch-toggle h2 { margin: 0; }
-    .scratch-chevron {
-        color: #94a3b8;
-        font-size: 14px;
-        line-height: 1;
-    }
-    .scratch-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: #38bdf8;
-        display: inline-block;
+    @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+            animation-duration: .01ms !important;
+            transition-duration: .01ms !important;
+        }
     }
 </style>
 </head>
 <body>
 
-<!-- PIN screen -->
+<!-- Trust / PIN screen -->
 <div id="pinView" class="pin-shell">
     <div class="pin-card">
         <div class="brand">
-            <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#2563EB"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
+            <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#000000"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
             <div>
                 <strong>Kineto</strong>
                 <small>Phone to PC, no cable app</small>
@@ -690,121 +980,147 @@
     </div>
 </div>
 
-<!-- Main app -->
-<div id="appView" class="wrap" hidden>
-    <header>
-        <div class="brand">
-            <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#2563EB"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
-            <div>
-                <strong>Kineto</strong>
-                <small><span id="connDot" class="dot"></span><span id="connText">Connected</span></small>
-            </div>
+<!-- Main app: slim top bar + two-column workspace (left: drop zone + queue, right: scratchpad) -->
+<div id="appView" hidden>
+    <div class="topbar">
+        <div class="topbar-left">
+            <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#000000"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
+            <strong>Kineto</strong>
+            <span class="phone-name">Your phone</span>
         </div>
-        <div class="header-actions">
-            <span class="pill" id="fileCount">0 files</span>
-            <button id="pinBtn" class="btn ghost tiny" type="button">Change PIN</button>
+        <div class="topbar-right">
+            <span id="connDot" class="dot"></span><span id="connText">Connected</span>
         </div>
-    </header>
+    </div>
 
-    <main>
-        <section class="card" id="playerCard" hidden>
-            <div class="card-head">
-                <h2>Now playing</h2>
-                <div class="row-actions">
-                    <button id="playerCloseBtn" class="btn ghost danger tiny" type="button">Close</button>
+    <div id="workspace" class="workspace scratch-collapsed">
+        <!-- Left column: drop zone + received files queue -->
+        <section class="col-left" aria-label="Send and receive files">
+            <section class="zone" aria-label="Send files to your phone">
+                <div id="drop" class="drop">
+                    <p><strong>Drop files to send</strong></p>
+                    <p class="hint">or <button id="chooseBtn" class="link" type="button">browse your PC</button> ·
+                        Ctrl+V outside the Scratchpad pastes files or images.</p>
+                    <input id="fileInput" type="file" multiple hidden>
                 </div>
-            </div>
-            <div class="player-body">
-                <div id="playerSlot"></div>
-                <p id="playerName" class="player-name"></p>
-            </div>
+                <ul id="uploadList" class="upload-list" hidden></ul>
+            </section>
+
+            <section class="queue" aria-label="Received files">
+                <div class="queue-head">
+                    <div class="queue-title">
+                        <h2>Received files</h2>
+                        <span id="fileCount" class="count mono">0 files</span>
+                    </div>
+                    <div class="row-actions">
+                        <button id="downloadAllBtn" class="btn tiny primary" type="button" disabled>Save all</button>
+                        <button id="downloadSelectedBtn" class="btn tiny" type="button" disabled>Save selected</button>
+                        <button id="refreshBtn" class="btn ghost tiny" type="button">Refresh</button>
+                        <button id="clearBtn" class="btn ghost danger tiny" type="button">Clear queue</button>
+                    </div>
+                </div>
+
+                <div class="option-row">
+                    <label class="option-toggle" for="autoSaveToggle">
+                        <input id="autoSaveToggle" type="checkbox">
+                        <span>Auto-save incoming files</span>
+                    </label>
+                    <span id="autoSaveHint" class="option-hint">Off: press Save on each file.</span>
+                </div>
+
+                <div class="queue-scroll">
+                    <section class="card" id="playerCard" hidden>
+                        <div class="card-head">
+                            <h2>Now playing</h2>
+                            <div class="row-actions">
+                                <button id="playerCloseBtn" class="btn ghost danger tiny" type="button">Close</button>
+                            </div>
+                        </div>
+                        <div class="player-body">
+                            <div id="playerSlot"></div>
+                            <p id="playerName" class="player-name"></p>
+                        </div>
+                    </section>
+
+                    <div id="emptyState" class="empty">
+                        <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#000000"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
+                        <h3>No files yet</h3>
+                        <p>Open any app on your phone, tap Share and choose Kineto. Files appear here instantly.</p>
+                    </div>
+
+                    <ul id="fileList" class="file-list" hidden></ul>
+
+                    <section class="card" id="clipboardCard">
+                        <div class="card-head">
+                            <h2>Clipboard</h2>
+                            <div class="row-actions">
+                                <span class="pill" id="clipboardStatus">Ready</span>
+                                <button id="clipboardCopyBtn" class="btn tiny primary" type="button">Copy</button>
+                                <button id="clipboardClearBtn" class="btn ghost danger tiny" type="button">Clear</button>
+                            </div>
+                        </div>
+                        <div class="clipboard-body">
+                            <textarea id="clipboardInput" class="clipboard-input" rows="3"
+                                      placeholder="Type, paste or send clipboard text or a link"></textarea>
+                            <div id="clipboardLinkActions" class="clip-link-actions" hidden>
+                                <button id="clipboardOpenLinkBtn" class="btn tiny primary" type="button">Open link</button>
+                                <button id="clipboardSaveLinkBtn" class="btn tiny" type="button" hidden>Save</button>
+                                <span id="clipboardLinkNote" class="clip-link-note"></span>
+                            </div>
+                            <div class="row-actions">
+                                <button id="clipboardSendBtn" class="btn primary" type="button">Send clipboard</button>
+                            </div>
+                            <p id="clipboardMeta" class="hint clipboard-meta">Ctrl+Enter sends your clipboard or the text in the box.</p>
+                        </div>
+                    </section>
+                </div>
+            </section>
         </section>
 
-        <section class="card">
-            <div class="card-head">
-                <h2>Files from your phone</h2>
-                <div class="row-actions">
-                    <button id="downloadAllBtn" class="btn tiny" type="button" disabled>Save all</button>
-                    <button id="downloadSelectedBtn" class="btn tiny" type="button" disabled>Save selected</button>
-                    <button id="refreshBtn" class="btn ghost tiny" type="button">Refresh</button>
-                    <button id="clearBtn" class="btn ghost danger tiny" type="button">Clear queue</button>
-                </div>
-            </div>
-
-            <div class="option-row">
-                <label class="option-toggle" for="autoSaveToggle">
-                    <input id="autoSaveToggle" type="checkbox">
-                    <span>Auto-save incoming files</span>
-                </label>
-                <span id="autoSaveHint" class="option-hint">Off: press Save on each file.</span>
-            </div>
-
-            <div id="emptyState" class="empty">
-                <svg class="mark" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#2563EB"/><path fill="#FFFFFF" fill-rule="evenodd" d="M26,52 L82,29 L62,79 L49,68 L41,75 L41,61 Z M48,40 H52.5 V52.2 L62.5,42 H68 L57.5,52.5 L68.5,64.5 H63 L52.5,53.2 V64.5 H48 Z"/></svg>
-                <h3>No files yet</h3>
-                <p>Open any app on your phone, tap Share and choose Kineto. Files appear here instantly.</p>
-            </div>
-
-            <ul id="fileList" class="file-list" hidden></ul>
-        </section>
-
-        <section class="card" id="clipboardCard">
-            <div class="card-head">
-                <h2>Clipboard</h2>
-                <div class="row-actions">
-                    <span class="pill" id="clipboardStatus">Ready</span>
-                    <button id="clipboardCopyBtn" class="btn tiny accent" type="button">Copy</button>
-                    <button id="clipboardClearBtn" class="btn ghost danger tiny" type="button">Clear</button>
-                </div>
-            </div>
-            <div class="clipboard-body">
-                <textarea id="clipboardInput" class="clipboard-input" rows="4"
-                          placeholder="Type, paste or send clipboard text or a link"></textarea>
-                <div id="clipboardLinkActions" class="clip-link-actions" hidden>
-                    <button id="clipboardOpenLinkBtn" class="btn tiny accent" type="button">Open link</button>
-                    <button id="clipboardSaveLinkBtn" class="btn tiny" type="button" hidden>Save</button>
-                    <span id="clipboardLinkNote" class="clip-link-note"></span>
-                </div>
-                <div class="row-actions">
-                    <button id="clipboardSendBtn" class="btn accent" type="button">Send clipboard</button>
-                </div>
-                <p id="clipboardMeta" class="hint clipboard-meta">Ctrl+Enter sends your clipboard or the text in the box.</p>
-            </div>
-        </section>
-
-        <section class="card" id="scratchpadCard">
-            <div class="card-head">
+        <!-- Right column: full-height Scratchpad -->
+        <section class="col-right" aria-label="Scratchpad">
+            <button id="scratchpadRailBtn" class="scratch-rail" type="button"
+                    aria-expanded="false" aria-controls="scratchpadBody"
+                    aria-label="Expand Scratchpad (Alt+S)" title="Expand Scratchpad (Alt+S)">
+                <span class="scratch-rail-label">Scratchpad</span>
+                <span id="scratchpadRailDot" class="scratch-dot" hidden></span>
+            </button>
+            <div class="scratch-head">
                 <button id="scratchpadToggleBtn" class="scratch-toggle" type="button"
                         aria-expanded="true" aria-controls="scratchpadBody">
-                    <span id="scratchpadChevron" class="scratch-chevron">\u25be</span>
+                    <span id="scratchpadChevron" class="scratch-chevron">▾</span>
                     <h2>Scratchpad</h2>
                     <span id="scratchpadDot" class="scratch-dot" hidden></span>
                 </button>
-                <div class="row-actions">
-                    <span class="pill" id="scratchpadStatus">Empty</span>
-                    <button id="scratchpadCopyBtn" class="btn tiny accent" type="button">Copy</button>
-                    <button id="scratchpadClearBtn" class="btn ghost danger tiny" type="button">Clear</button>
+                <div class="scratch-actions">
+                    <span id="scratchpadStatus" class="scratch-status">Empty</span>
+                    <button id="scratchpadCopyBtn" class="icon-btn" type="button"
+                            aria-label="Copy scratchpad" title="Copy scratchpad">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="9" y="9" width="11" height="11" rx="2.5"/>
+                            <path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/>
+                        </svg>
+                    </button>
+                    <button id="scratchpadClearBtn" class="icon-btn" type="button"
+                            aria-label="Clear scratchpad" title="Clear scratchpad">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M4 7h16"/>
+                            <path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/>
+                            <path d="M6.5 7l1 12A1.5 1.5 0 0 0 9 20.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12"/>
+                            <path d="M10 11v6M14 11v6"/>
+                        </svg>
+                    </button>
                 </div>
             </div>
-            <div class="clipboard-body" id="scratchpadBody">
-                <textarea id="scratchpadInput" class="clipboard-input" rows="4"
+            <div id="scratchpadBody">
+                <textarea id="scratchpadInput" rows="4"
                           placeholder="Notes and links shared live between phone and PC"></textarea>
                 <p id="scratchpadMeta" class="hint clipboard-meta">Changes sync live with the Scratchpad on your phone.</p>
             </div>
         </section>
-
-        <section class="card">
-            <div class="card-head">
-                <h2>Send files to your phone</h2>
-            </div>
-            <div id="drop" class="drop">
-                <p><strong>Drop files anywhere on this page</strong> or <button id="chooseBtn" class="link" type="button">browse your PC</button></p>
-                <p class="hint">Saved to Downloads/Kineto on the phone. Ctrl+V outside a text box pastes an image or text to the phone too.</p>
-                <input id="fileInput" type="file" multiple hidden>
-            </div>
-            <ul id="uploadList" class="upload-list" hidden></ul>
-        </section>
-    </main>
+    </div>
 
     <div id="progressWrap" class="progress-wrap" hidden>
         <div class="progress"><div id="progressFill"></div></div>
@@ -814,11 +1130,11 @@
     <div id="toasts" class="toasts" aria-live="polite"></div>
 </div>
 
-<!-- Full-page drag target: dropping files anywhere on the app queues them. -->
+<!-- Full-screen drag target: dropping files anywhere on the app queues them. -->
 <div id="dropOverlay" class="drop-overlay" hidden aria-hidden="true">
     <div class="drop-overlay-inner">
-        <strong>Drop files anywhere to send to your phone</strong>
-        <span>They upload straight to the phone queue.</span>
+        <strong>Drop to send</strong>
+        <span>Files upload straight to the phone queue.</span>
     </div>
 </div>
 
@@ -845,7 +1161,7 @@
         scratchIncognito: false,
         scratchDirty: false,
         scratchTimer: null,
-        scratchCollapsed: false,
+        scratchCollapsed: true,
         autoSave: false,
         filesReady: false,
         seenFileIds: new Set(),
@@ -902,7 +1218,6 @@
     const downloadSelectedBtn = el("downloadSelectedBtn");
     const refreshBtn = el("refreshBtn");
     const clearBtn = el("clearBtn");
-    const pinBtn = el("pinBtn");
     const drop = el("drop");
     const chooseBtn = el("chooseBtn");
     const fileInput = el("fileInput");
@@ -931,6 +1246,9 @@
     const scratchpadChevron = el("scratchpadChevron");
     const scratchpadDot = el("scratchpadDot");
     const scratchpadBody = el("scratchpadBody");
+    const workspace = el("workspace");
+    const scratchpadRailBtn = el("scratchpadRailBtn");
+    const scratchpadRailDot = el("scratchpadRailDot");
     const autoSaveToggle = el("autoSaveToggle");
     const autoSaveHint = el("autoSaveHint");
     const dropOverlay = el("dropOverlay");
@@ -1842,14 +2160,28 @@
     const SCRATCH_COLLAPSED_KEY = "kineto_scratchpad_collapsed";
 
     function loadScratchCollapsed() {
-        try { return localStorage.getItem(SCRATCH_COLLAPSED_KEY) === "1"; } catch (error) { return false; }
+        try {
+            const saved = localStorage.getItem(SCRATCH_COLLAPSED_KEY);
+            return saved === null ? true : saved === "1";
+        } catch (error) {
+            return true;
+        }
     }
 
     function applyScratchCollapsed() {
+        if (workspace) workspace.classList.toggle("scratch-collapsed", state.scratchCollapsed);
         scratchpadBody.style.display = state.scratchCollapsed ? "none" : "";
         scratchpadChevron.textContent = state.scratchCollapsed ? "\u25b8" : "\u25be";
         scratchpadToggleBtn.setAttribute("aria-expanded", String(!state.scratchCollapsed));
-        scratchpadDot.hidden = !(state.scratchCollapsed && !!scratchpadInput.value.trim());
+        if (scratchpadRailBtn) {
+            scratchpadRailBtn.setAttribute("aria-expanded", String(!state.scratchCollapsed));
+        }
+        const showDot = state.scratchCollapsed && !!scratchpadInput.value.trim();
+        scratchpadDot.hidden = !showDot;
+        if (scratchpadRailDot) scratchpadRailDot.hidden = !showDot;
+        if (state.scratchCollapsed && document.activeElement === scratchpadInput) {
+            scratchpadInput.blur();
+        }
     }
 
     function toggleScratchpad() {
@@ -1893,6 +2225,9 @@
             : "Changes sync live with the Scratchpad on your phone.";
         if (typeof scratchpadDot !== "undefined" && scratchpadDot) {
             scratchpadDot.hidden = !(state.scratchCollapsed && hasText);
+        }
+        if (typeof scratchpadRailDot !== "undefined" && scratchpadRailDot) {
+            scratchpadRailDot.hidden = !(state.scratchCollapsed && hasText);
         }
     }
 
@@ -2322,11 +2657,13 @@
 
     function handlePaste(event) {
         if (!hasAccess() || appView.hidden) return;
-        if (isEditableTarget(event.target)) return;
         const data = event.clipboardData;
         if (!data) return;
-        const stamp = pastedStamp();
+        const editable = isEditableTarget(event.target);
         const files = pastedFilesFrom(data);
+        // Files and images paste anywhere except inside the Scratchpad textarea.
+        if (editable && (event.target === scratchpadInput || !files.length)) return;
+        const stamp = pastedStamp();
         if (files.length) {
             event.preventDefault();
             const uploads = files.map((file, index) => {
@@ -2441,10 +2778,6 @@
         pinInput.value = pinInput.value.replace(/\D/g, "").slice(0, 4);
     });
 
-    pinBtn.addEventListener("click", () => {
-        requirePin("Enter the PIN shown in the app.");
-    });
-
     usePinBtn.addEventListener("click", () => {
         showPinBox("Enter the 4-digit PIN shown in the app.", false);
         pinInput.value = "";
@@ -2482,6 +2815,9 @@
     scratchpadCopyBtn.addEventListener("click", copyScratchpad);
     scratchpadClearBtn.addEventListener("click", clearScratchpad);
     scratchpadToggleBtn.addEventListener("click", toggleScratchpad);
+    if (scratchpadRailBtn) {
+        scratchpadRailBtn.addEventListener("click", toggleScratchpad);
+    }
 
     autoSaveToggle.addEventListener("change", () => {
         state.autoSave = autoSaveToggle.checked;
@@ -2518,10 +2854,21 @@
 
     // Escape closes the player at once. Clearing src and calling load() drops the open
     // range request, so the phone stops sending bytes for a video nobody watches.
+    // Alt+S toggles the Scratchpad rail/panel anywhere on the page.
     document.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && !playerCard.hidden) {
             event.preventDefault();
             closePlayer();
+            return;
+        }
+        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+            (event.key === "s" || event.key === "S")) {
+            if (!hasAccess() || appView.hidden) return;
+            event.preventDefault();
+            toggleScratchpad();
+            if (!state.scratchCollapsed) {
+                scratchpadInput.focus();
+            }
         }
     });
 

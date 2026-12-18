@@ -281,7 +281,7 @@ fun QrScannerView(
                     )
                 )
             }
-            drawPath(path, Color(0xFF0A1128).copy(alpha = 0.55f * (1f - collapse)))
+            drawPath(path, Color(0xFF000000).copy(alpha = 0.55f * (1f - collapse)))
 
             // Lock pulls each corner 10 dp inward. Collapse shrinks the whole square
             // toward the center and fades the strokes out.
@@ -299,8 +299,8 @@ fun QrScannerView(
             val bracket = (30.dp.toPx() - 6.dp.toPx() * lock).coerceAtLeast(8.dp.toPx())
             val stroke = 4.dp.toPx() + 1.5.dp.toPx() * lock
             val alpha = (1f - collapse).coerceIn(0f, 1f)
-            val color = Color(0xFF38BDF8).copy(alpha = alpha)
-            val accent = Color(0xFF2563EB).copy(alpha = alpha)
+            val color = Color(0xFFFFFFFF).copy(alpha = alpha)
+            val accent = Color(0xFF8E8E93).copy(alpha = alpha)
             fun line(start: Offset, end: Offset, tint: Color = color) {
                 drawLine(
                     brush = androidx.compose.ui.graphics.Brush.linearGradient(
@@ -339,7 +339,7 @@ fun QrScannerView(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 40.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color(0xCC0A1128))
+                .background(Color(0xCC000000))
         ) {
             Text(
                 text = if (torchOn) "Torch off" else "Torch on",

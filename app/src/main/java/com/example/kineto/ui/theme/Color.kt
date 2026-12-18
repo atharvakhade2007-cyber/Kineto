@@ -5,120 +5,134 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// ---------------------------------------------------------------- brand palette
+// ------------------------------------------------------------------ OLED monochrome
 
 /**
- * The Kineto palette, taken from the origami paper-plane logo. The launcher icon, the
- * app windows, every screen and the PC page use these same values.
+ * Kineto palette: true OLED black canvas, Apple iOS dark-mode grouped surfaces, one
+ * white ink for actions and strict monochrome greys for everything else.
+ *
+ * Old token names stay so untouched code keeps compiling; every value is monochrome.
  */
 
-/** Deep midnight navy: the page, the launcher icon and the browser page. */
-val MidnightNavy = Color(0xFF0A1128)
+/** True OLED black: the page canvas. */
+val MidnightNavy = Color(0xFF000000)
 
-/** Elevated navy for cards, sheets and containers. */
-val NavySurface = Color(0xFF111C3D)
+/** Grouped card surface on the black canvas. */
+val NavySurface = Color(0xFF111111)
 
-/** Royal navy for secondary containers, hover states and the icon glow. */
-val NavyAccent = Color(0xFF172854)
+/** Raised surface for inputs, tracks, chips and hairline rows. */
+val NavyAccent = Color(0xFF1C1C1E)
 
-/** Electric cobalt: the primary action colour and the PIN badge. */
-val CobaltBlue = Color(0xFF2563EB)
+/** Monochrome secondary ink (legacy name kept for callers). */
+val CobaltBlue = Color(0xFF8E8E93)
 
-/** Lighter cobalt for hover, waves, focus rings and progress. */
-val CobaltHover = Color(0xFF3B82F6)
+/** The single primary action colour: pure white. */
+val CobaltHover = Color(0xFFFFFFFF)
 
-/** Crisp ice white: primary text and the foreground mark. */
+/** Primary text and marks. */
 val IceWhite = Color(0xFFFFFFFF)
 
-/** Cool slate for secondary text. */
-val CoolSlate = Color(0xFF94A3B8)
+/** iOS secondary label grey. */
+val CoolSlate = Color(0xFF8E8E93)
 
-/** Subtle border between stacked navy surfaces. */
-val SubtleBorder = Color(0xFF1E293B)
+/** Hairline divider. */
+val SubtleBorder = Color(0xFF2C2C2E)
 
-/** Origami fold highlights, used for soft tints. */
-val OrigamiLight = Color(0xFFE2E8F0)
-val OrigamiMid = Color(0xFFCBD5E1)
+/** Neutral highlights. */
+val OrigamiLight = Color(0xFFFFFFFF)
+val OrigamiMid = Color(0xFF2C2C2E)
 
-/** Completion accent, kept apart from the brand blue so "done" reads as done. */
-val FoldTeal = Color(0xFF2DD4BF)
+/** Completion ink, kept monochrome. */
+val FoldTeal = Color(0xFFFFFFFF)
 
-// ---------------------------------------------------------------- light page
+/** Ink used on top of the white primary pill. */
+val AccentInk = Color(0xFF000000)
 
-val PaperBackground = Color(0xFFF8FAFC)
-val PaperSurface = Color(0xFFFFFFFF)
-val PaperContainer = Color(0xFFE2E8F0)
-val PaperInk = Color(0xFF0A1128)
-val PaperMuted = Color(0xFF475569)
+// ---------------------------------------------------------------- app tokens
+
+/** OLED page canvas. */
+val OledBlack = Color(0xFF000000)
+
+/** Grouped surface. */
+val AppleSurface = Color(0xFF111111)
+
+/** Raised grouped surface: inputs, chips, pressed rows. */
+val AppleSurfaceRaised = Color(0xFF1C1C1E)
+
+/** 0.5 dp divider. */
+val AppleHairline = Color(0xFF2C2C2E)
+
+/** Secondary label grey. */
+val AppleSecondary = Color(0xFF8E8E93)
 
 // ---------------------------------------------------------------- schemes
 
 /**
- * Default scheme. Midnight navy page, elevated navy cards, cobalt actions, ice white
- * text and slate secondary text, exactly as the logo reads.
+ * Both schemes are the same OLED monochrome palette: the app always reads as Apple
+ * dark mode, so the old navy and cyan can never leak back.
  */
-val KinetoDarkColorScheme = darkColorScheme(
+private val MonochromeDark = darkColorScheme(
     primary = CobaltHover,
-    onPrimary = IceWhite,
-    primaryContainer = NavyAccent,
+    onPrimary = AccentInk,
+    primaryContainer = AppleSurfaceRaised,
     onPrimaryContainer = IceWhite,
-    secondary = CobaltBlue,
-    onSecondary = IceWhite,
-    secondaryContainer = NavyAccent,
-    onSecondaryContainer = OrigamiLight,
-    tertiary = FoldTeal,
-    onTertiary = Color(0xFF04121C),
-    tertiaryContainer = Color(0xFF0F3B3A),
-    onTertiaryContainer = Color(0xFFB8F5EC),
-    background = MidnightNavy,
+    secondary = AppleSecondary,
+    onSecondary = AccentInk,
+    secondaryContainer = AppleSurfaceRaised,
+    onSecondaryContainer = IceWhite,
+    tertiary = IceWhite,
+    onTertiary = AccentInk,
+    tertiaryContainer = AppleSurfaceRaised,
+    onTertiaryContainer = IceWhite,
+    background = OledBlack,
     onBackground = IceWhite,
-    surface = NavySurface,
+    surface = AppleSurface,
     onSurface = IceWhite,
-    surfaceVariant = NavyAccent,
+    surfaceVariant = AppleSurfaceRaised,
     onSurfaceVariant = CoolSlate,
-    outline = SubtleBorder,
-    outlineVariant = SubtleBorder,
-    error = Color(0xFFF87171),
-    onError = Color(0xFF330000),
-    errorContainer = Color(0xFF41100E),
-    onErrorContainer = Color(0xFFFFDAD6),
+    outline = AppleHairline,
+    outlineVariant = AppleHairline,
+    error = Color(0xFFFFFFFF),
+    onError = Color(0xFF000000),
+    errorContainer = AppleSurfaceRaised,
+    onErrorContainer = Color(0xFFFFFFFF),
     scrim = Color(0xFF000000)
 )
 
-/** Light scheme for phones that stay in light mode: paper page, navy ink. */
+val KinetoDarkColorScheme = MonochromeDark
+
 val KinetoLightColorScheme = lightColorScheme(
-    primary = NavyAccent,
+    primary = AccentInk,
     onPrimary = IceWhite,
-    primaryContainer = PaperContainer,
-    onPrimaryContainer = PaperInk,
-    secondary = CobaltBlue,
+    primaryContainer = Color(0xFFE5E5EA),
+    onPrimaryContainer = AccentInk,
+    secondary = AccentInk,
     onSecondary = IceWhite,
-    secondaryContainer = PaperContainer,
-    onSecondaryContainer = PaperInk,
-    tertiary = Color(0xFF0F766E),
+    secondaryContainer = Color(0xFFE5E5EA),
+    onSecondaryContainer = AccentInk,
+    tertiary = AccentInk,
     onTertiary = IceWhite,
-    tertiaryContainer = Color(0xFFCFF7F0),
-    onTertiaryContainer = Color(0xFF00201B),
-    background = PaperBackground,
-    onBackground = PaperInk,
-    surface = PaperSurface,
-    onSurface = PaperInk,
-    surfaceVariant = PaperContainer,
-    onSurfaceVariant = PaperMuted,
-    outline = OrigamiMid,
-    outlineVariant = PaperContainer,
-    error = Color(0xFFB3261E),
-    onError = IceWhite,
-    errorContainer = Color(0xFFFFDAD6),
-    onErrorContainer = Color(0xFF410002),
+    tertiaryContainer = Color(0xFFE5E5EA),
+    onTertiaryContainer = AccentInk,
+    background = Color(0xFFF2F2F7),
+    onBackground = AccentInk,
+    surface = Color(0xFFFFFFFF),
+    onSurface = AccentInk,
+    surfaceVariant = Color(0xFFE5E5EA),
+    onSurfaceVariant = Color(0xFF6C6C70),
+    outline = Color(0xFFC7C7CC),
+    outlineVariant = Color(0xFFD1D1D6),
+    error = Color(0xFF000000),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFE5E5EA),
+    onErrorContainer = Color(0xFF000000),
     scrim = Color(0xFF000000)
 )
 
 // ---------------------------------------------------------------- transfer glow
 
 /**
- * Accents for the transfer animation. They never follow a wallpaper, so the origami
- * fold always reads as cobalt light on navy.
+ * Accents for the transfer animation. Strictly monochrome: white wave on charcoal.
  */
 data class TransferGlowColors(
     val wave: Color,
@@ -129,20 +143,14 @@ data class TransferGlowColors(
 )
 
 private val DarkGlow = TransferGlowColors(
-    wave = CobaltHover,
-    waveSecondary = CobaltBlue,
-    success = FoldTeal,
-    shockwave = CobaltHover.copy(alpha = 0.55f),
-    capsuleScrim = Color(0xF2111C3D)
+    wave = Color(0xFFFFFFFF),
+    waveSecondary = Color(0xFF8E8E93),
+    success = Color(0xFFFFFFFF),
+    shockwave = Color(0xFFFFFFFF).copy(alpha = 0.35f),
+    capsuleScrim = Color(0xF21C1C1E)
 )
 
-private val LightGlow = TransferGlowColors(
-    wave = CobaltBlue,
-    waveSecondary = NavyAccent,
-    success = Color(0xFF0F766E),
-    shockwave = CobaltBlue.copy(alpha = 0.35f),
-    capsuleScrim = Color(0xF7FFFFFF)
-)
+private val LightGlow = DarkGlow
 
 internal fun transferGlowColors(darkTheme: Boolean): TransferGlowColors =
     if (darkTheme) DarkGlow else LightGlow
@@ -152,9 +160,8 @@ val LocalTransferGlowColors = staticCompositionLocalOf { DarkGlow }
 // ---------------------------------------------------------------- grouped surfaces
 
 /**
- * Grouped-list surfaces on top of the Material colour roles: a navy page, inset cards,
- * hairline separators and a cobalt accent. Values follow the active scheme, so the
- * grouped look and the Material components never drift apart.
+ * Tonal grouped surfaces: OLED black page, #111111 cards, #1C1C1E raised tone, 0.5 dp
+ * hairline and a single white ink for primary actions.
  */
 data class GroupedColors(
     val page: Color,
@@ -169,39 +176,26 @@ data class GroupedColors(
     val onPill: Color
 )
 
+private fun monochromeGrouped(): GroupedColors = GroupedColors(
+    page = OledBlack,
+    card = AppleSurface,
+    cardSoft = AppleSurfaceRaised,
+    hairline = AppleHairline,
+    brand = Color(0xFFFFFFFF),
+    brandSoft = Color(0xFFFFFFFF).copy(alpha = 0.12f),
+    success = Color(0xFFFFFFFF),
+    warning = AppleSecondary,
+    pill = AppleSurfaceRaised,
+    onPill = AppleSecondary
+)
+
 internal fun groupedColors(
     surface: Color,
     outlineVariant: Color,
     primary: Color,
     darkTheme: Boolean
-): GroupedColors = if (darkTheme) {
-    GroupedColors(
-        page = MidnightNavy,
-        card = surface,
-        cardSoft = NavyAccent,
-        hairline = SubtleBorder,
-        brand = primary,
-        brandSoft = primary.copy(alpha = 0.20f),
-        success = FoldTeal,
-        warning = OrigamiLight,
-        pill = NavyAccent,
-        onPill = CoolSlate
-    )
-} else {
-    GroupedColors(
-        page = PaperBackground,
-        card = surface,
-        cardSoft = PaperContainer,
-        hairline = outlineVariant,
-        brand = NavyAccent,
-        brandSoft = NavyAccent.copy(alpha = 0.10f),
-        success = Color(0xFF0F766E),
-        warning = PaperMuted,
-        pill = PaperContainer,
-        onPill = PaperMuted
-    )
-}
+): GroupedColors = monochromeGrouped()
 
 val LocalGroupedColors = staticCompositionLocalOf {
-    groupedColors(NavySurface, SubtleBorder, CobaltHover, true)
+    monochromeGrouped()
 }

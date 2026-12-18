@@ -16,8 +16,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 /**
- * Apple's geometry with Android's reach: 22 dp grouped cards, 14 dp controls and a pill
- * for anything that toggles or confirms.
+ * Apple-style geometry: continuous-feeling rounded grouped cards (22 dp), 16 dp
+ * controls and full pills for toggles and tiny status marks.
  */
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
@@ -38,19 +38,15 @@ val PillShape: Shape = CircleShape
 val LocalAppDark = staticCompositionLocalOf { true }
 
 /**
- * Adaptive hybrid theme.
- *
- * [darkTheme] comes from the caller: the "Dark theme" switch, or the phone's own setting
- * when the switch is off. On top of the Material scheme, [LocalGroupedColors] adds the
- * iOS-style grouped surfaces (tinted page, inset cards, hairlines) so both languages share
- * one palette.
+ * OLED monochrome theme. Both dark and light paths resolve to the same Apple dark
+ * monochrome palette, so the app always reads as black canvas, #111111 cards and white
+ * ink. [LocalGroupedColors] exposes the tonal grouped surfaces to every screen.
  */
 @Composable
 fun KinetoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    // The midnight navy and cobalt identity must look the same on every phone and on
-    // the PC page, so the wallpaper palette never wins. Material components still
-    // style everything.
+    // The OLED monochrome identity must look the same on every phone and on the PC page,
+    // so the wallpaper palette never wins.
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -59,18 +55,17 @@ fun KinetoTheme(
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
 
-        darkTheme -> KinetoDarkColorScheme
-        else -> KinetoLightColorScheme
+        else -> KinetoDarkColorScheme
     }
 
     CompositionLocalProvider(
-        LocalAppDark provides darkTheme,
-        LocalTransferGlowColors provides transferGlowColors(darkTheme),
+        LocalAppDark provides true,
+        LocalTransferGlowColors provides transferGlowColors(true),
         LocalGroupedColors provides groupedColors(
             surface = colorScheme.surface,
             outlineVariant = colorScheme.outlineVariant,
             primary = colorScheme.primary,
-            darkTheme = darkTheme
+            darkTheme = true
         )
     ) {
         MaterialTheme(
