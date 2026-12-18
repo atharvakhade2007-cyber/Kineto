@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import com.example.kineto.discovery.ServerTileService
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.prefs.AppPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -134,6 +135,20 @@ object TransferQueueRepository {
         _queue.value = emptyList()
         incognitoIds.clear()
         setPausedInternal(false)
+        bump()
+        removed.map { it.contentUri }.distinct().forEach { uri ->
+            releaseResourcesIfUnused(uri)
+        }
+    }
+
+    /** Clears only the items that belong to one section (for example the PC list). */
+    @Synchronized
+    fun clearSource(source: String) {
+        val removed = _queue.value.filter { it.source == source }
+        if (removed.isEmpty()) return
+        _queue.value = _queue.value.filterNot { it.source == source }
+        removed.forEach { incognitoIds.remove(it.id) }
+        if (_queue.value.isEmpty()) setPausedInternal(false)
         bump()
         removed.map { it.contentUri }.distinct().forEach { uri ->
             releaseResourcesIfUnused(uri)
@@ -303,6 +318,7 @@ object TransferQueueRepository {
         if (_serverRunning.value == running) return
         _serverRunning.value = running
         revision++
+        ServerTileService.requestRefresh(appContext)
     }
 
     private fun bump() {
@@ -373,6 +389,7 @@ object TransferQueueRepository {
                         .put("status", item.status)
                         .put("bytesTransferred", item.bytesTransferred)
                         .put("error", item.error ?: JSONObject.NULL)
+                        .put("source", item.source)
                 )
             }
 
@@ -417,6 +434,12 @@ object TransferQueueRepository {
                     bytesTransferred = obj.optLong("bytesTransferred", 0L),
                     error = obj.optString("error").takeIf {
                         it.isNotBlank() && it != "null"
+                    },
+                    // Older saved queues had no source; keep them in the phone section.
+                    source = if (obj.optString("source") == QueuedItem.SOURCE_PC) {
+                        QueuedItem.SOURCE_PC
+                    } else {
+                        QueuedItem.SOURCE_PHONE
                     }
                 )
             }

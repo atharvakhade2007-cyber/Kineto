@@ -1,14 +1,12 @@
 package com.example.kineto.viewmodel
 
 import android.content.Context
-import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.kineto.clipboard.ClipboardHandoff
@@ -46,8 +44,6 @@ class QueueViewModel : ViewModel() {
     val queuePaused: StateFlow<Boolean> = TransferQueueRepository.paused
     val sessionPin: StateFlow<String> = TransferQueueRepository.sessionPin
     val isServerRunning: StateFlow<Boolean> = TransferQueueRepository.serverRunning
-    val autoStartServer: StateFlow<Boolean> = AppPreferences.autoStartServer
-    val usbOnlyServer: StateFlow<Boolean> = AppPreferences.usbOnlyServer
     val keepAfterDownload: StateFlow<Boolean> = AppPreferences.keepAfterDownload
     val useHttps: StateFlow<Boolean> = AppPreferences.useHttps
     val httpsEnabled: StateFlow<Boolean> = AppPreferences.useHttps
@@ -58,6 +54,10 @@ class QueueViewModel : ViewModel() {
     /** True while a cable is in and a PC has negotiated the link. */
     private val _usbConnected = MutableStateFlow(false)
     val usbConnected: StateFlow<Boolean> = _usbConnected.asStateFlow()
+
+    /** Previous PC-link state, so USB/tethering events only act on real transitions. */
+    private val _pcLinkActive = MutableStateFlow(false)
+    private val pcLinkLock = Any()
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var connectivityManager: ConnectivityManager? = null
@@ -114,11 +114,17 @@ class QueueViewModel : ViewModel() {
                 NetworkMonitor(appContext).currentStatus()
             }
             _connectionStatus.value = status
+            syncPcLink(appContext, UsbLink.isConnected(appContext), status.isUsbTethering)
         }
     }
 
     /** Reads metadata from a content URI and adds the file to the queue. */
-    fun enqueue(context: Context, uri: Uri, mimeType: String?) {
+    fun enqueue(
+        context: Context,
+        uri: Uri,
+        mimeType: String?,
+        source: String = QueuedItem.SOURCE_PHONE
+    ) {
         val key = uri.toString()
         if (key in pendingShares) return
         if (TransferQueueRepository.queue.value.any { it.contentUri == uri }) return
@@ -128,7 +134,7 @@ class QueueViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val item = withContext(Dispatchers.IO) {
-                    readMetadata(appContext, uri, mimeType)
+                    readMetadata(appContext, uri, mimeType, source)
                 }
                 val added = TransferQueueRepository.enqueue(item)
                 if (!added) {
@@ -172,19 +178,31 @@ class QueueViewModel : ViewModel() {
     }
 
     /** Adds a file the app made itself, such as a folder packed into one .zip. */
-    fun enqueueCreated(uri: Uri, name: String, size: Long, mimeType: String) {
+    fun enqueueCreated(
+        uri: Uri,
+        name: String,
+        size: Long,
+        mimeType: String,
+        source: String = QueuedItem.SOURCE_PHONE
+    ) {
         TransferQueueRepository.enqueue(
             QueuedItem(
                 fileName = name,
                 mimeType = mimeType,
                 sizeBytes = size,
-                contentUri = uri
+                contentUri = uri,
+                source = source
             )
         )
     }
 
     fun clearQueue() {
         TransferQueueRepository.clear()
+    }
+
+    /** Clears the PC section without touching phone-to-phone items. */
+    fun clearPcQueue() {
+        TransferQueueRepository.clearSource(QueuedItem.SOURCE_PC)
     }
 
     /** Removes one file from the shared list. The original file is never touched. */
@@ -218,44 +236,51 @@ class QueueViewModel : ViewModel() {
     }
 
     /**
-     * Starts the server on app launch. When "only on USB" is on (the default), the
-     * server stays stopped unless a PC has negotiated the USB link.
+     * Re-reads the PC link state. The server auto-starts only when a PC data link
+     * (USB configured host) or USB tethering is active, and stops when both go away.
      */
-    fun startServerForLaunch(context: Context) {
-        AppPreferences.ensureLoaded(context)
-        if (!AppPreferences.autoStartServer.value) return
-        if (TransferQueueRepository.serverRunning.value) return
-        Log.d(TAG, "Auto-starting server")
-        startServer(context)
-    }
-
-    /** Re-reads the cable state, for the first frame after a launch. */
     fun refreshUsbState(context: Context) {
-        _usbConnected.value = UsbLink.isConnected(context)
+        val appContext = context.applicationContext
+        val usb = UsbLink.isConnected(appContext)
+        val tethering = runCatching {
+            NetworkMonitor(appContext).currentStatus().isUsbTethering
+        }.getOrDefault(false)
+        syncPcLink(appContext, usb, tethering)
     }
 
-    /** Reacts to a cable plug-in or unplug while the app is open. */
-    fun onUsbStateChanged(context: Context, connected: Boolean) {
-        _usbConnected.value = connected
-        AppPreferences.ensureLoaded(context)
-        // Unplugging the cable never stops a server that Wi-Fi or hotspot clients use.
-        if (!connected) return
-        if (!AppPreferences.autoStartServer.value) return
-        if (TransferQueueRepository.serverRunning.value) return
-        Log.d(TAG, "USB link up, starting server")
-        startServer(context)
-    }
-
-    fun setUsbOnlyServer(context: Context, enabled: Boolean) {
-        // Kept for the stored setting, but it no longer blocks Wi-Fi or hotspot access.
-        AppPreferences.setUsbOnlyServer(context, enabled)
-    }
-
-    fun setAutoStartServer(context: Context, enabled: Boolean) {
-        AppPreferences.setAutoStartServer(context, enabled)
-        if (!enabled) return
-        // Turning the server switch on brings the server up right away.
-        if (!TransferQueueRepository.serverRunning.value) startServer(context)
+    /**
+     * Applies a PC-link transition. Manual starts/stops are left alone while the PC
+     * link state is unchanged; a real USB/tethering connect or disconnect overrides
+     * manual state.
+     */
+    private fun syncPcLink(context: Context, usbConnected: Boolean, usbTethering: Boolean) {
+        val pcConnected = usbConnected || usbTethering
+        var startAuto = false
+        var stopAuto = false
+        synchronized(pcLinkLock) {
+            val previous = _pcLinkActive.value
+            _usbConnected.value = usbConnected
+            _pcLinkActive.value = pcConnected
+            if (pcConnected && !previous) {
+                startAuto = true
+            } else if (!pcConnected && previous) {
+                stopAuto = true
+            }
+        }
+        when {
+            startAuto -> {
+                Log.d(TAG, "PC link up, starting server")
+                if (!TransferQueueRepository.serverRunning.value) {
+                    startServer(context)
+                }
+            }
+            stopAuto -> {
+                Log.d(TAG, "PC link down, stopping server")
+                if (TransferQueueRepository.serverRunning.value) {
+                    stopServer(context)
+                }
+            }
+        }
     }
 
     fun setKeepAfterDownload(context: Context, enabled: Boolean) {
@@ -267,21 +292,11 @@ class QueueViewModel : ViewModel() {
     }
 
     fun startServer(context: Context) {
-        val intent = Intent(context, KinetoServerService::class.java)
-            .setAction(KinetoServerService.ACTION_START)
-            .putExtra(KinetoServerService.EXTRA_ALLOW_PC, true)
-        ContextCompat.startForegroundService(context.applicationContext, intent)
+        KinetoServerService.startPc(context)
     }
 
     fun stopServer(context: Context) {
-        val intent = Intent(context, KinetoServerService::class.java)
-            .setAction(KinetoServerService.ACTION_STOP)
-        try {
-            context.applicationContext.startService(intent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not stop service", e)
-        }
-        TransferQueueRepository.setServerRunning(false)
+        KinetoServerService.stopPc(context)
     }
 
     fun regeneratePin() {
@@ -303,7 +318,12 @@ class QueueViewModel : ViewModel() {
         return "$scheme://$ip:$port"
     }
 
-    private fun readMetadata(context: Context, uri: Uri, mimeType: String?): QueuedItem {
+    private fun readMetadata(
+        context: Context,
+        uri: Uri,
+        mimeType: String?,
+        source: String
+    ): QueuedItem {
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
         var size = 0L
 
@@ -356,7 +376,8 @@ class QueueViewModel : ViewModel() {
             fileName = name,
             mimeType = type,
             sizeBytes = size,
-            contentUri = storedUri
+            contentUri = storedUri,
+            source = source
         )
     }
 

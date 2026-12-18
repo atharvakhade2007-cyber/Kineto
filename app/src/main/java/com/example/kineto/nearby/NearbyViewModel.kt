@@ -8,6 +8,7 @@ import com.example.kineto.network.LanPeer
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
+import com.example.kineto.service.KinetoServerService
 import com.example.kineto.transfer.TransferFlowDirection
 import kotlinx.coroutines.flow.StateFlow
 
@@ -56,6 +57,8 @@ class NearbyViewModel : ViewModel() {
             ) {
                 NearbyTransferService.stop(context)
             }
+            // Stop the HTTP service too when the PC server is off.
+            KinetoServerService.stopIfUnused(context)
         }
     }
 

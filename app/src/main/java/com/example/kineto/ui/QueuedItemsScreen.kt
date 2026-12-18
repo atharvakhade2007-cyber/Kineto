@@ -82,7 +82,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -146,7 +145,6 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val haptics = LocalHapticFeedback.current
     val queue by viewModel.queue.collectAsState()
     val status by viewModel.connectionStatus.collectAsState()
-    val pin by viewModel.sessionPin.collectAsState()
     val running by viewModel.isServerRunning.collectAsState()
     val usbConnected by viewModel.usbConnected.collectAsState()
     val clipState by ClipboardHandoff.state.collectAsState()
@@ -162,9 +160,14 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var query by remember { mutableStateOf("") }
-    val visibleQueue = remember(queue, query) {
-        if (query.isBlank()) queue
-        else queue.filter { it.fileName.contains(query.trim(), ignoreCase = true) }
+    // The PC section only shows files shared from the PC side; phone-to-phone items
+    // live on the Phone tab even though both use one underlying persisted queue.
+    val pcFiles = remember(queue) {
+        queue.filter { it.source == QueuedItem.SOURCE_PC }
+    }
+    val visibleQueue = remember(pcFiles, query) {
+        if (query.isBlank()) pcFiles
+        else pcFiles.filter { it.fileName.contains(query.trim(), ignoreCase = true) }
     }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showNotifRationale by remember { mutableStateOf(false) }
@@ -178,8 +181,12 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     var scratchDraft by remember { mutableStateOf(scratchpad.text) }
     var scratchFocused by remember { mutableStateOf(false) }
     var scratchDirty by remember { mutableStateOf(false) }
-    LaunchedEffect(scratchpad.version) {
-        if (!scratchFocused && !scratchDirty) scratchDraft = scratchpad.text
+    LaunchedEffect(scratchpad.version, scratchFocused, scratchDirty) {
+        // Never overwrite mid-edit, but pick up any remote change once the keyboard
+        // leaves the field (a skipped version change must not be lost).
+        if (!scratchFocused && !scratchDirty && scratchDraft != scratchpad.text) {
+            scratchDraft = scratchpad.text
+        }
     }
     LaunchedEffect(scratchDraft, scratchDirty) {
         if (scratchDirty && scratchDraft != scratchpad.text) {
@@ -198,16 +205,12 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val nearbyViewModel = remember { NearbyViewModel() }
     val activePort by LanInbox.activePortFlow.collectAsState()
 
-    // Opening the PC browser tab always brings the local server up and refreshes the
-    // LAN address, so the shown URL works right away. Poll while the tab is visible:
-    // turning on a hotspot does not always change the phone's default network, so a
-    // callback alone can miss a Wi-Fi <-> hotspot switch.
+    // The PC tab just refreshes the LAN address/status while visible. The server is
+    // controlled by the PC-link auto start/stop or the explicit Start/Stop buttons,
+    // never by opening or swiping to this tab.
     LaunchedEffect(pagerState.currentPage) {
         if (pagerState.currentPage == MODE_PC) {
             viewModel.refreshConnection(context)
-            // Send START even when already running, so the service records that the
-            // PC page was requested and serves it over Wi-Fi or hotspot.
-            viewModel.startServer(context)
             while (true) {
                 kotlinx.coroutines.delay(2_000L)
                 viewModel.refreshConnection(context)
@@ -239,7 +242,10 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
-        uris.forEach { uri -> viewModel.enqueue(context, uri, null) }
+        // Files picked from the PC tab are PC-sharing items.
+        uris.forEach { uri ->
+            viewModel.enqueue(context, uri, null, QueuedItem.SOURCE_PC)
+        }
         scope.launch {
             snackbarHostState.showSnackbar(
                 if (uris.size == 1) "1 file queued" else "${uris.size} files queued"
@@ -399,7 +405,13 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                             modifier = Modifier.fillMaxSize(),
                             onRemoveQueued = { viewModel.removeQueued(it) },
                             onAddFile = { uri, name, size, mime ->
-                                viewModel.enqueueCreated(uri, name, size, mime)
+                                viewModel.enqueueCreated(
+                                    uri,
+                                    name,
+                                    size,
+                                    mime,
+                                    QueuedItem.SOURCE_PHONE
+                                )
                             }
                         )
                     } else {
@@ -419,7 +431,6 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                     status = status,
                                     usbConnected = usbConnected,
                                     serverUrl = serverUrl,
-                                    pin = pin,
                                     onStart = startServer,
                                     onStop = stopServer,
                                     onCopyUrl = { pairUrl?.let { copy(it, "Link") } },
@@ -440,7 +451,6 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                             }
                                         }
                                     },
-                                    onCopyPin = { copy(pin, "PIN") },
                                     onOpenTethering = {
                                         feedback()
                                         NetworkMonitor(context.applicationContext)
@@ -461,14 +471,14 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                         fontWeight = FontWeight.Bold
                                     )
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (queue.isNotEmpty()) {
+                                        if (pcFiles.isNotEmpty()) {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.secondaryContainer,
                                                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                                 shape = CircleShape
                                             ) {
                                                 Text(
-                                                    text = queue.size.toString(),
+                                                    text = pcFiles.size.toString(),
                                                     style = MaterialTheme.typography.labelLarge,
                                                     modifier = Modifier.padding(
                                                         horizontal = 12.dp,
@@ -491,7 +501,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                                     )
                                                 }
                                             }
-                                            if (queue.any {
+                                            if (pcFiles.any {
                                                     QueuedItem.isPending(it.status) ||
                                                         QueuedItem.isActive(it.status)
                                                 }
@@ -512,7 +522,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                             if (!selecting) {
                                                 TextButton(onClick = {
                                                     feedback()
-                                                    viewModel.clearQueue()
+                                                    viewModel.clearPcQueue()
                                                     scope.launch {
                                                         snackbarHostState.showSnackbar("Queue cleared")
                                                     }
@@ -528,7 +538,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                 }
                             }
 
-                            if (queue.isNotEmpty()) {
+                            if (pcFiles.isNotEmpty()) {
                                 item {
                                     OutlinedTextField(
                                         value = query,
@@ -547,7 +557,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                 }
                             }
 
-                            if (queue.isEmpty()) {
+                            if (pcFiles.isEmpty()) {
                                 item { EmptyQueueCard(onPickFiles = { filePicker.launch(arrayOf("*/*")) }) }
                             } else if (visibleQueue.isEmpty()) {
                                 item {
@@ -614,7 +624,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                             viewModel.requeueItem(item.id)
                                             scope.launch {
                                                 snackbarHostState.showSnackbar(
-                                                    "${item.fileName} is back in the queue. Pick a phone on the Phone tab."
+                                                    "${item.fileName} is back in the queue. Open the PC link to fetch it."
                                                 )
                                             }
                                         }
@@ -724,7 +734,8 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                                         saved.uri,
                                                         saved.fileName,
                                                         saved.sizeBytes,
-                                                        saved.mimeType
+                                                        saved.mimeType,
+                                                        QueuedItem.SOURCE_PC
                                                     )
                                                     snackbarHostState.showSnackbar(
                                                         "Saved ${saved.fileName} and added it to the queue"
@@ -866,7 +877,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
 
 /**
  * The one card at the top of the PC tab. It has three faces: waiting to start, live with
- * the link, PIN and QR code, and a cable hint when tethering is still off.
+ * the link, and a cable hint when tethering is still off.
  */
 @Composable
 private fun StatusHeroCard(
@@ -874,18 +885,13 @@ private fun StatusHeroCard(
     status: NetworkMonitor.ConnectionStatus,
     usbConnected: Boolean,
     serverUrl: String?,
-    pin: String,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onCopyUrl: () -> Unit,
     onShareLink: () -> Unit,
-    onCopyPin: () -> Unit,
     onOpenTethering: () -> Unit
 ) {
     val grouped = LocalGroupedColors.current
-    val qrBitmap = remember(serverUrl) {
-        serverUrl?.let { runCatching { generateQrBitmap(it, 720) }.getOrNull() }
-    }
     val interfaceLabel = when {
         status.isUsbTethering -> "USB Tethering"
         status.isConnected -> "Wi-Fi LAN"
@@ -932,7 +938,7 @@ private fun StatusHeroCard(
                     Text("Start Server")
                 }
             } else {
-                // State B: live, with the link, the PIN and a scan-to-open code.
+                // State B: live, with the link and the share actions.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -978,30 +984,16 @@ private fun StatusHeroCard(
                     Surface(
                         color = grouped.cardSoft,
                         shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable(onClick = onCopyUrl)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = serverUrl,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "Copy",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        Text(
+                            text = serverUrl,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1020,62 +1012,6 @@ private fun StatusHeroCard(
                     }
                 }
 
-                // Session PIN: the largest thing on the page, because it is what the
-                // user reads and types on the PC.
-                Surface(color = NavyAccent, shape = RoundedCornerShape(18.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Session PIN",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = CoolSlate
-                            )
-                            Text(
-                                text = pin,
-                                fontSize = 38.sp,
-                                letterSpacing = 8.sp,
-                                lineHeight = 44.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = CobaltHover
-                            )
-                        }
-                        Button(
-                            onClick = onCopyPin,
-                            modifier = Modifier.heightIn(min = 40.dp)
-                        ) { Text("Copy PIN") }
-                    }
-                }
-
-                if (qrBitmap != null) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(color = Color.White, shape = RoundedCornerShape(16.dp)) {
-                            Image(
-                                bitmap = qrBitmap.asImageBitmap(),
-                                contentDescription = "QR code that opens the Kineto PC page",
-                                modifier = Modifier
-                                    .padding(10.dp)
-                                    .size(180.dp)
-                            )
-                        }
-                        Text(
-                            text = "Scan the code, then approve this PC on your phone in one tap. No PIN to type.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CoolSlate,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
             }
 
             // State C: a cable is in but the PC still has no route to this phone.
@@ -1833,50 +1769,6 @@ internal fun openReceiptFolder(context: Context, item: QueuedItem): Boolean {
         .setDataAndType(root, DocumentsContract.Document.MIME_TYPE_DIR)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     return runCatching { context.startActivity(fallback) }.isSuccess
-}
-
-@Composable
-internal fun QrDialog(url: String, pin: String, onDismiss: () -> Unit) {
-    val bitmap = remember(url) {
-        runCatching { generateQrBitmap(url, 640) }.getOrNull()
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Scan from your PC") },
-        text = {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "QR code for $url",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp)
-                    )
-                } else {
-                    Text("Could not create the QR code.")
-                }
-                Text(
-                    text = url,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = "Approve this PC on the phone in one tap. PIN $pin is only a backup.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
-    )
 }
 
 internal fun generateQrBitmap(text: String, size: Int): Bitmap {

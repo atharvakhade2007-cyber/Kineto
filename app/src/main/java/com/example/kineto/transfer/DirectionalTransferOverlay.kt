@@ -359,6 +359,7 @@ private fun NfcPortalTransfer(
                     sessionId = sessionId,
                     outgoing = session.outgoing,
                     peerName = session.deviceName,
+                    progress = if (session.isTerminal) 1f else session.progress.coerceIn(0f, 1f),
                     onDismissed = {
                         PortalWarp.markFinished(sessionId)
                         pillDone = true
@@ -390,22 +391,21 @@ private fun PortalWarpCanvas(
     modifier: Modifier = Modifier,
     onAnimationFinished: () -> Unit
 ) {
-    val slit = remember(sessionId) { Animatable(0f) }
+    val opening = remember(sessionId) { Animatable(0f) }
     val flight = remember(sessionId) { Animatable(0f) }
     val collapse = remember(sessionId) { Animatable(0f) }
-    val context = LocalContext.current
     val view = LocalView.current
     val finish = rememberUpdatedState(onAnimationFinished)
 
     LaunchedEffect(sessionId) {
-        portalHaptic(context, view, stage = 0)
+        portalHaptic(view, stage = 0)
         val secondHaptic = launch {
             delay(AirDropStyle.PORTAL_HAPTIC_CLICK_MS)
-            portalHaptic(context, view, stage = 1)
+            portalHaptic(view, stage = 1)
         }
 
         val started = SystemClock.elapsedRealtime()
-        slit.animateTo(
+        opening.animateTo(
             targetValue = 1f,
             animationSpec = tween(durationMillis = AirDropStyle.PORTAL_OPEN_MS, easing = AirDropStyle.portalOpen)
         )
@@ -436,9 +436,9 @@ private fun PortalWarpCanvas(
 
     Canvas(modifier = modifier.fillMaxSize()) {
         drawPortalWarp(
-            slit = slit.value,
+            opening = opening.value,
             flight = flight.value,
-            collapse = collapse.value,
+            closing = collapse.value,
             sending = sending,
             cardCount = cardCount
         )
@@ -447,228 +447,327 @@ private fun PortalWarpCanvas(
 
 /** Stage 1 + 2 + 3 of the Portal Warp, drawn in one hardware-accelerated Canvas pass. */
 private fun DrawScope.drawPortalWarp(
-    slit: Float,
+    opening: Float,
     flight: Float,
-    collapse: Float,
+    closing: Float,
     sending: Boolean,
     cardCount: Int
 ) {
     val widthPx = size.width
     val heightPx = size.height
     val cx = widthPx / 2f
-    val slitY = 30.dp.toPx()
-    val opening = slit.coerceIn(0f, 1f)
-    val closing = collapse.coerceIn(0f, 1f)
+    // The circular portal opens at the top center, then squashes into the small
+    // horizontal progress bar where the confirmation pill lands.
+    val portalCenter = Offset(cx, 80.dp.toPx())
+    val barCenter = Offset(cx, 56.dp.toPx())
+    val maxRadius = 74.dp.toPx()
+    val barHalfWidth = 86.dp.toPx()
+    val barHalfHeight = 5.dp.toPx()
+    val open = opening.coerceIn(0f, 1f)
+    val close = closing.coerceIn(0f, 1f)
+    val morph = close * close * (3f - 2f * close)
+    val fade = if (close > 0.82f) {
+        (1f - (close - 0.82f) / 0.18f).coerceIn(0f, 1f)
+    } else {
+        1f
+    }
+    val alpha = (open * fade).coerceIn(0f, 1f)
+    val flash = if (close > 0f) (1f - close * 2.2f).coerceIn(0f, 1f) else 0f
+    val baseRadius = (maxRadius * open).coerceAtLeast(0f)
+    val center = Offset(
+        lerpF(portalCenter.x, barCenter.x, morph),
+        lerpF(portalCenter.y, barCenter.y, morph)
+    )
+    val rx = lerpF(baseRadius, barHalfWidth * open, morph).coerceAtLeast(0f)
+    val ry = lerpF(baseRadius, barHalfHeight * open, morph).coerceAtLeast(0f)
 
-    // Subtle 25% Midnight Navy scrim while the burst runs, fading out as it closes.
-    val scrimAlpha = if (closing > 0f) (1f - closing).coerceIn(0f, 1f) else 1f
-    drawRect(PortalNavy.copy(alpha = 0.25f * scrimAlpha))
+    // Subtle midnight scrim that fades out as the portal closes into the pill.
+    if (open > 0.002f && close < 1f) {
+        drawRect(PortalNavy.copy(alpha = 0.22f * open * (1f - close)))
+    }
+    if (alpha <= 0.002f || rx <= 0.5f || ry <= 0.5f) return
 
-    val halfWidth = AirDropStyle.PORTAL_SLIT_MAX_DP.dp.toPx() * 0.5f * opening * (1f - closing)
-    val portalAlpha = (opening * (1f - closing)).coerceIn(0f, 1f)
-    val flash = if (closing > 0f) (1f - closing * 2.2f).coerceIn(0f, 1f) else 0f
-    if (portalAlpha <= 0.002f) return
+    val portalSize = Size(rx * 2f, ry * 2f)
+    val portalTopLeft = Offset(center.x - rx, center.y - ry)
 
-    // Soft halo behind the slit.
-    val glowRadius = halfWidth * 1.8f + 40.dp.toPx()
-    val glowCenterY = slitY + 2.dp.toPx()
+    // Soft halo bleeding from the top-center portal (squashes with it).
+    val haloRadius = maxOf(rx, ry) * 1.9f
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
-                PortalCyan.copy(alpha = (0.42f + 0.40f * flash) * portalAlpha),
-                PortalCobalt.copy(alpha = 0.18f * portalAlpha),
+                PortalCyan.copy(alpha = (0.34f + 0.30f * flash) * alpha),
+                PortalCobalt.copy(alpha = 0.16f * alpha),
                 Color.Transparent
             ),
-            center = Offset(cx, glowCenterY),
-            radius = glowRadius
+            center = center,
+            radius = haloRadius
         ),
-        topLeft = Offset(cx - glowRadius, glowCenterY - glowRadius * 0.45f),
-        size = Size(glowRadius * 2f, glowRadius * 0.9f)
+        topLeft = Offset(center.x - haloRadius, center.y - haloRadius * 0.72f),
+        size = Size(haloRadius * 2f, haloRadius * 1.44f)
     )
 
-    // Downward volumetric light cone: Sky Cyan into Electric Cobalt.
-    val coneHeight = heightPx * 0.48f
-    val coneTopHalf = halfWidth * 0.95f
-    val coneBottomHalf = halfWidth * 1.9f + 48.dp.toPx()
-    val cone = Path().apply {
-        moveTo(cx - coneTopHalf, slitY)
-        lineTo(cx + coneTopHalf, slitY)
-        lineTo(cx + coneBottomHalf, slitY + coneHeight)
-        lineTo(cx - coneBottomHalf, slitY + coneHeight)
-        close()
-    }
-    drawPath(
-        path = cone,
-        brush = Brush.verticalGradient(
-            colors = listOf(
-                PortalCyan.copy(alpha = (0.34f + 0.24f * flash) * portalAlpha),
-                PortalCyan.copy(alpha = 0.14f * portalAlpha),
-                PortalCobalt.copy(alpha = 0.08f * portalAlpha),
-                PortalCobalt.copy(alpha = 0f)
-            ),
-            startY = slitY,
-            endY = slitY + coneHeight
+    // Sender files are drawn first so the portal maw swallows them as they arrive.
+    if (sending && flight > 0f) {
+        drawPortalCards(
+            sending = true,
+            flight = flight,
+            closing = close,
+            cardCount = cardCount,
+            portalCenter = portalCenter,
+            widthPx = widthPx,
+            heightPx = heightPx
         )
+    }
+
+    // Dark circular maw with a cobalt-to-cyan inner rim; it becomes the progress bar.
+    drawOval(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color(0xFF030816),
+                Color(0xFF07112B),
+                PortalNavy
+            ),
+            center = center,
+            radius = maxOf(rx, ry)
+        ),
+        topLeft = portalTopLeft,
+        size = portalSize
+    )
+    drawOval(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.Transparent,
+                PortalCobalt.copy(alpha = 0.24f * alpha),
+                PortalCyan.copy(alpha = 0.58f * alpha)
+            ),
+            center = center,
+            radius = maxOf(rx, ry) * 0.98f
+        ),
+        topLeft = portalTopLeft,
+        size = portalSize
     )
 
-    // Files stay inside the screen below the slit; the slit edge cuts them as they cross.
+    // Receiver files are drawn after the maw so they shoot out toward the screen.
+    if (!sending && flight > 0f) {
+        drawPortalCards(
+            sending = false,
+            flight = flight,
+            closing = close,
+            cardCount = cardCount,
+            portalCenter = portalCenter,
+            widthPx = widthPx,
+            heightPx = heightPx
+        )
+    }
+
+    // Small energy ticks around the rim, fading away as the circle becomes a bar.
+    val tickAlpha = (alpha * (1f - morph)).coerceIn(0f, 1f)
+    if (tickAlpha > 0.01f) {
+        val tickCount = 12
+        for (i in 0 until tickCount) {
+            val angle = Math.toRadians((i * 360f / tickCount + flight * 90f).toDouble())
+            val dir = Offset(
+                kotlin.math.cos(angle).toFloat(),
+                kotlin.math.sin(angle).toFloat()
+            )
+            val inner = Offset(center.x + dir.x * (rx + 7.dp.toPx()), center.y + dir.y * (ry + 7.dp.toPx()))
+            val outer = inner + dir * (7.dp.toPx() + 9.dp.toPx() * flash) * open
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        PortalCyan.copy(alpha = (0.34f + 0.35f * flash) * tickAlpha),
+                        PortalCyan.copy(alpha = 0f)
+                    ),
+                    start = inner,
+                    end = outer
+                ),
+                start = inner,
+                end = outer,
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+
+    // Glowing rim: bright cyan head and tapering cobalt tail, rotating once.
+    val ringWidth = (5.5.dp.toPx() + 2.5.dp.toPx() * flash) * open * (1f - morph * 0.35f)
+    if (ringWidth > 0.4f) {
+        val glow = ringWidth * 0.85f
+        drawOval(
+            color = PortalCobalt.copy(alpha = 0.32f * alpha),
+            topLeft = Offset(center.x - rx - glow, center.y - ry - glow),
+            size = Size((rx + glow) * 2f, (ry + glow) * 2f),
+            style = Stroke(width = ringWidth * 1.9f)
+        )
+        withTransform({
+            rotate(degrees = 45f * open + 140f * flight - 50f * close, pivot = center)
+        }) {
+            drawOval(
+                brush = Brush.sweepGradient(
+                    colors = listOf(
+                        PortalCobalt.copy(alpha = 0.55f * alpha),
+                        PortalCyan.copy(alpha = 0.95f * alpha),
+                        Color.White.copy(alpha = (0.80f + 0.20f * flash) * alpha),
+                        PortalCyan.copy(alpha = 0.90f * alpha),
+                        PortalCobalt.copy(alpha = 0.55f * alpha)
+                    ),
+                    center = center
+                ),
+                topLeft = portalTopLeft,
+                size = portalSize,
+                style = Stroke(width = ringWidth, cap = StrokeCap.Round)
+            )
+        }
+        drawOval(
+            color = Color.White.copy(alpha = (0.45f + 0.45f * flash) * alpha),
+            topLeft = portalTopLeft,
+            size = portalSize,
+            style = Stroke(width = ringWidth * 0.32f)
+        )
+    }
+}
+
+/** File cards swallowed by the portal (sender) or thrown out of it (receiver). */
+private fun DrawScope.drawPortalCards(
+    sending: Boolean,
+    flight: Float,
+    closing: Float,
+    cardCount: Int,
+    portalCenter: Offset,
+    widthPx: Float,
+    heightPx: Float
+) {
     val count = cardCount.coerceIn(1, 3)
-    val cardW = 78.dp.toPx()
-    val cardH = 100.dp.toPx()
-    val centerFraction = if (sending) 0.54f else 0.52f
-    clipRect(
-        left = 0f,
-        top = slitY + 2.dp.toPx(),
-        right = widthPx,
-        bottom = heightPx
-    ) {
-        for (index in 0 until count) {
-            val stagger = index * 0.07f
-            val localRaw = ((flight - stagger) / (1f - stagger)).coerceAtLeast(0f)
-            if (localRaw <= 0f) continue
-            val local = if (sending) localRaw.coerceAtMost(1f) else localRaw.coerceAtMost(1.08f)
-            val settle = local.coerceIn(0f, 1f)
-            val fanX = (index - (count - 1) / 2f) * 16.dp.toPx()
-            val fanY = index * 6.dp.toPx()
+    val cardW = 68.dp.toPx()
+    val cardH = 88.dp.toPx()
+    val cx = widthPx / 2f
 
-            val pos: Offset
-            val scaleX: Float
-            val scaleY: Float
-            val rotation: Float
-            if (sending) {
-                val start = Offset(cx + fanX, heightPx * centerFraction + fanY)
-                val target = Offset(cx + fanX * 0.12f, slitY - cardH * 0.65f)
-                pos = Offset(
-                    lerpF(start.x, target.x, local),
-                    lerpF(start.y, target.y, local)
-                )
-                // Elongate along Y and narrow slightly for kinetic speed.
-                scaleX = 1f - 0.08f * local
-                scaleY = 1f + 0.18f * local
-                rotation = (index - (count - 1) / 2f) * -4f * (1f - local * 0.7f)
+    for (index in 0 until count) {
+        val stagger = index * 0.07f
+        val localRaw = ((flight - stagger) / (1f - stagger)).coerceAtLeast(0f)
+        if (localRaw <= 0f) continue
+        val fanX = (index - (count - 1) / 2f) * 18.dp.toPx()
+        val fanY = index * 7.dp.toPx()
 
-                // Fading cyan light streaks trailing below each card.
-                val trailLen = (36.dp.toPx() + 170.dp.toPx() * local) * settle
-                val trailTop = pos.y + cardH * scaleY * 0.42f
-                val trailAlpha = local * 0.62f
-                if (trailLen > 1f && trailAlpha > 0.01f) {
-                    for (lane in -1..1) {
-                        val sx = pos.x + lane * cardW * 0.24f
-                        drawLine(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    PortalCyan.copy(alpha = 0.55f * trailAlpha),
-                                    PortalCyan.copy(alpha = 0f)
-                                ),
-                                startY = trailTop,
-                                endY = trailTop + trailLen
+        if (sending) {
+            val local = localRaw.coerceIn(0f, 1f)
+            val start = Offset(cx + fanX, heightPx * 0.64f + fanY)
+            // Converge into the portal center with a slight inward swirl.
+            val swirl = kotlin.math.sin(local * Math.PI).toFloat() *
+                ((index - (count - 1) / 2f) * 22.dp.toPx())
+            val pos = Offset(
+                lerpF(start.x, portalCenter.x, local) + swirl,
+                lerpF(start.y, portalCenter.y, local)
+            )
+            val shrink = local * local
+            val scale = lerpF(1f, 0.08f, shrink)
+            val alpha = if (local < 0.78f) 1f else (1f - (local - 0.78f) / 0.22f).coerceIn(0f, 1f)
+            val rotation = (index - (count - 1) / 2f) * -5f +
+                local * 200f * (if (index % 2 == 0) 1f else -1f)
+
+            // Cyan suction streaks below the card, pulling up toward the portal.
+            val trailLen = (32.dp.toPx() + 150.dp.toPx() * local) * (1f - local * 0.35f)
+            val trailTop = pos.y + cardH * scale * 0.34f
+            val trailAlpha = local * 0.55f * alpha
+            if (trailLen > 1f && trailAlpha > 0.01f) {
+                for (lane in -1..1) {
+                    val sx = pos.x + lane * cardW * scale * 0.24f
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                PortalCyan.copy(alpha = 0.55f * trailAlpha),
+                                PortalCyan.copy(alpha = 0f)
                             ),
-                            start = Offset(sx, trailTop),
-                            end = Offset(sx, trailTop + trailLen),
-                            strokeWidth = (if (lane == 0) 5.dp.toPx() else 2.5.dp.toPx()) *
-                                (0.55f + 0.45f * local),
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-            } else {
-                val start = Offset(cx + fanX * 0.15f, slitY - cardH * 0.575f)
-                val end = Offset(cx + fanX, heightPx * centerFraction + fanY)
-                pos = Offset(
-                    lerpF(start.x, end.x, local),
-                    lerpF(start.y, end.y, local)
-                )
-                // Starts stretched, settles back to normal size with the spring.
-                scaleX = lerpF(0.94f, 1f, settle)
-                scaleY = lerpF(1.15f, 1f, settle)
-                rotation = lerpF(
-                    (index - (count - 1) / 2f) * -6f,
-                    (index - (count - 1) / 2f) * 5f,
-                    settle
-                )
-
-                // Soft cyan streaks trailing upward behind the emerging card.
-                val cardTop = pos.y - cardH * scaleY * 0.42f
-                val trailLen = (28.dp.toPx() + 120.dp.toPx() * settle) * settle
-                val trailAlpha = settle * 0.5f
-                if (trailLen > 1f && trailAlpha > 0.01f) {
-                    for (lane in -1..1) {
-                        val sx = pos.x + lane * cardW * 0.24f
-                        drawLine(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    PortalCyan.copy(alpha = 0f),
-                                    PortalCyan.copy(alpha = 0.5f * trailAlpha)
-                                ),
-                                startY = cardTop - trailLen,
-                                endY = cardTop
-                            ),
-                            start = Offset(sx, cardTop - trailLen),
-                            end = Offset(sx, cardTop),
-                            strokeWidth = if (lane == 0) 4.5.dp.toPx() else 2.2.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
+                            startY = trailTop,
+                            endY = trailTop + trailLen
+                        ),
+                        start = Offset(sx, trailTop),
+                        end = Offset(sx, trailTop + trailLen),
+                        strokeWidth = (if (lane == 0) 5.dp.toPx() else 2.4.dp.toPx()) *
+                            (0.55f + 0.45f * local),
+                        cap = StrokeCap.Round
+                    )
                 }
             }
+            withTransform({
+                translate(left = pos.x, top = pos.y)
+                rotate(degrees = rotation, pivot = Offset.Zero)
+                scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
+            }) {
+                drawFileCard(widthPx = cardW, heightPx = cardH, glow = local)
+            }
+        } else {
+            // Spring value may overshoot 1: let the card bounce past its slot, then settle.
+            val local = localRaw.coerceIn(0f, 1.15f)
+            val target = Offset(cx + fanX, heightPx * 0.56f + fanY)
+            val run = local.coerceIn(0f, 1.15f)
+            // As the portal closes into the progress bar, the thrown files sink into
+            // the device and fade away instead of vanishing abruptly at the end.
+            val sink = closing * 30.dp.toPx()
+            val pos = Offset(
+                lerpF(portalCenter.x, target.x, run),
+                lerpF(portalCenter.y, target.y, run) + sink
+            )
+            val settle = local.coerceIn(0f, 1f)
+            val scaleBase = lerpF(0.12f, 1f, local.coerceIn(0f, 1.06f))
+            val scaleX = scaleBase
+            val scaleY = scaleBase * lerpF(1.12f, 1f, settle)
+            val alpha = (localRaw * 2.4f).coerceIn(0f, 1f) *
+                (1f - closing).coerceIn(0f, 1f)
+            val rotation = (index - (count - 1) / 2f) * -6f + (1f - settle) * -40f
 
+            // Cyan emission trail from the portal down to the card.
+            val cardTop = pos.y - cardH * scaleY * 0.42f
+            val trailLen = (24.dp.toPx() + 110.dp.toPx() * settle) * settle
+            val trailAlpha = settle * 0.5f * alpha
+            if (trailLen > 1f && trailAlpha > 0.01f) {
+                for (lane in -1..1) {
+                    val sx = pos.x + lane * cardW * scaleX * 0.24f
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                PortalCyan.copy(alpha = 0f),
+                                PortalCyan.copy(alpha = 0.5f * trailAlpha)
+                            ),
+                            startY = cardTop - trailLen,
+                            endY = cardTop
+                        ),
+                        start = Offset(sx, cardTop - trailLen),
+                        end = Offset(sx, cardTop),
+                        strokeWidth = if (lane == 0) 4.5.dp.toPx() else 2.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
             withTransform({
                 translate(left = pos.x, top = pos.y)
                 rotate(degrees = rotation, pivot = Offset.Zero)
                 scale(scaleX = scaleX, scaleY = scaleY, pivot = Offset.Zero)
             }) {
-                drawFileCard(
-                    widthPx = cardW,
-                    heightPx = cardH,
-                    glow = if (sending) local else settle
-                )
+                drawFileCard(widthPx = cardW, heightPx = cardH, glow = settle, fade = alpha)
             }
         }
     }
-
-    // The top bezel slit: a smiling curve that wraps below the punch-hole area.
-    val curve = 8.dp.toPx() * opening
-    val slitPath = Path().apply {
-        moveTo(cx - halfWidth, slitY)
-        quadraticBezierTo(cx, slitY + curve, cx + halfWidth, slitY)
-    }
-    drawPath(
-        path = slitPath,
-        color = PortalCobalt.copy(alpha = 0.55f * portalAlpha),
-        style = Stroke(width = 18.dp.toPx(), cap = StrokeCap.Round)
-    )
-    drawPath(
-        path = slitPath,
-        color = PortalCyan.copy(alpha = (0.85f + 0.15f * flash) * portalAlpha),
-        style = Stroke(
-            width = 7.dp.toPx() + 3.dp.toPx() * flash,
-            cap = StrokeCap.Round
-        )
-    )
-    drawPath(
-        path = slitPath,
-        color = Color.White.copy(alpha = (0.55f + 0.45f * flash) * portalAlpha),
-        style = Stroke(
-            width = (2.2f + 1.8f * flash).dp.toPx(),
-            cap = StrokeCap.Round
-        )
-    )
 }
 
 /** One rounded-rectangle file silhouette with cyan rim-light and a file badge icon. */
 private fun DrawScope.drawFileCard(
     widthPx: Float,
     heightPx: Float,
-    glow: Float
+    glow: Float,
+    fade: Float = 1f
 ) {
     val halfW = widthPx / 2f
     val halfH = heightPx / 2f
     val corner = 14.dp.toPx()
     val radius = CornerRadius(corner, corner)
+    val face = fade.coerceIn(0f, 1f)
+    fun tint(color: Color, alpha: Float): Color =
+        color.copy(alpha = (color.alpha * alpha * face).coerceIn(0f, 1f))
 
     // Soft cyan rim halo around the card.
     drawRoundRect(
-        color = PortalCyan.copy(alpha = 0.13f + 0.20f * glow),
+        color = tint(PortalCyan, 0.13f + 0.20f * glow),
         topLeft = Offset(-halfW - 4.dp.toPx(), -halfH - 4.dp.toPx()),
         size = Size(widthPx + 8.dp.toPx(), heightPx + 8.dp.toPx()),
         cornerRadius = CornerRadius(corner + 4.dp.toPx())
@@ -676,7 +775,10 @@ private fun DrawScope.drawFileCard(
     // Card body.
     drawRoundRect(
         brush = Brush.linearGradient(
-            colors = listOf(PortalCardTop.copy(alpha = 0.98f), PortalCardBottom.copy(alpha = 0.98f)),
+            colors = listOf(
+                tint(PortalCardTop, 0.98f),
+                tint(PortalCardBottom, 0.98f)
+            ),
             start = Offset(-halfW, -halfH),
             end = Offset(halfW, halfH)
         ),
@@ -688,9 +790,9 @@ private fun DrawScope.drawFileCard(
     drawRoundRect(
         brush = Brush.linearGradient(
             colors = listOf(
-                PortalCyan.copy(alpha = 0.95f),
-                PortalCyan.copy(alpha = 0.35f),
-                PortalCobalt.copy(alpha = 0.85f)
+                tint(PortalCyan, 0.95f),
+                tint(PortalCyan, 0.35f),
+                tint(PortalCobalt, 0.85f)
             ),
             start = Offset(-halfW, -halfH),
             end = Offset(halfW, halfH)
@@ -708,7 +810,10 @@ private fun DrawScope.drawFileCard(
     val badgeTop = -halfH + heightPx * 0.22f
     drawRoundRect(
         brush = Brush.linearGradient(
-            colors = listOf(PortalCyan.copy(alpha = 0.95f), PortalCobalt.copy(alpha = 0.95f)),
+            colors = listOf(
+                tint(PortalCyan, 0.95f),
+                tint(PortalCobalt, 0.95f)
+            ),
             start = Offset(badgeLeft, badgeTop),
             end = Offset(badgeLeft + badge, badgeTop + badge)
         ),
@@ -721,20 +826,20 @@ private fun DrawScope.drawFileCard(
     val docLeft = badgeLeft + (badge - docW) / 2f
     val docTop = badgeTop + (badge - docH) / 2f
     drawRoundRect(
-        color = PortalNavy.copy(alpha = 0.92f),
+        color = tint(PortalNavy, 0.92f),
         topLeft = Offset(docLeft, docTop),
         size = Size(docW, docH),
         cornerRadius = CornerRadius(docW * 0.16f)
     )
     drawLine(
-        color = Color.White.copy(alpha = 0.85f),
+        color = tint(Color.White, 0.85f),
         start = Offset(docLeft + docW * 0.22f, docTop + docH * 0.36f),
         end = Offset(docLeft + docW * 0.78f, docTop + docH * 0.36f),
         strokeWidth = 1.2.dp.toPx(),
         cap = StrokeCap.Round
     )
     drawLine(
-        color = Color.White.copy(alpha = 0.85f),
+        color = tint(Color.White, 0.85f),
         start = Offset(docLeft + docW * 0.22f, docTop + docH * 0.64f),
         end = Offset(docLeft + docW * 0.62f, docTop + docH * 0.64f),
         strokeWidth = 1.2.dp.toPx(),
@@ -742,7 +847,7 @@ private fun DrawScope.drawFileCard(
     )
 
     // Subtle content rules below the badge.
-    val lineColor = Color.White.copy(alpha = 0.18f)
+    val lineColor = tint(Color.White, 0.18f)
     val lineHeight = 2.2.dp.toPx()
     var lineY = -halfH + heightPx * 0.60f
     val rules = floatArrayOf(0.64f, 0.50f, 0.36f)
@@ -763,17 +868,25 @@ private fun lerpF(start: Float, stop: Float, fraction: Float): Float =
 // --------------------------------------------------------------- silent haptics
 
 /**
- * Two-stage haptic with zero sound. API 30+ uses VibrationEffect.Composition primitives
- * (tick at 0 ms, click at 450 ms); older or unsupported phones use short one-shots.
- * If the app has no vibration permission, the window's own haptic feedback is the
- * fallback. No ToneGenerator, MediaPlayer or SoundPool is used anywhere.
+ * Two-stage silent haptic with zero audio: a tick as the portal opens, then a click as
+ * the files cross. Uses the window's own View.performHapticFeedback first; when the view
+ * reports no feedback (or on unsupported hardware) it falls back to API 30+ silent
+ * VibrationEffect.Composition PRIMITIVE_TICK / PRIMITIVE_CLICK, then short one-shots.
+ * No ToneGenerator, MediaPlayer or SoundPool is used anywhere.
  */
-private fun portalHaptic(context: Context, view: View, stage: Int) {
-    // The framework's PRIMITIVE_TICK / PRIMITIVE_CLICK window constants are newer than
-    // compileSdk 34, so the same two silent primitives go through VibrationEffect
-    // Composition (API 30+). If the phone does not support them, or vibration is
-    // blocked, the window's own silent haptic feedback is the fallback. No audio is used.
-    val vibrated = runCatching {
+private fun portalHaptic(view: View, stage: Int) {
+    val feedback = if (stage == 0) {
+        HapticFeedbackConstants.CLOCK_TICK
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        HapticFeedbackConstants.CONFIRM
+    } else {
+        HapticFeedbackConstants.KEYBOARD_TAP
+    }
+    val performed = runCatching { view.performHapticFeedback(feedback) }.getOrDefault(false)
+    if (performed) return
+
+    runCatching {
+        val context = view.context
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
                 ?.defaultVibrator
@@ -781,7 +894,7 @@ private fun portalHaptic(context: Context, view: View, stage: Int) {
             @Suppress("DEPRECATION")
             context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
-        if (vibrator == null || !vibrator.hasVibrator()) return@runCatching false
+        if (vibrator == null || !vibrator.hasVibrator()) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val primitive = if (stage == 0) {
@@ -796,10 +909,11 @@ private fun portalHaptic(context: Context, view: View, stage: Int) {
                 true
             }
             if (supported) {
-                val effect = VibrationEffect.startComposition()
-                    .addPrimitive(primitive, scale)
-                    .compose()
-                vibrator.vibrate(effect)
+                vibrator.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(primitive, scale)
+                        .compose()
+                )
             } else {
                 vibrator.vibrate(
                     VibrationEffect.createOneShot(
@@ -816,20 +930,6 @@ private fun portalHaptic(context: Context, view: View, stage: Int) {
                 )
             )
         }
-        true
-    }.getOrDefault(false)
-
-    if (!vibrated) {
-        val fallback = if (stage == 0) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                HapticFeedbackConstants.TEXT_HANDLE_MOVE
-            } else {
-                HapticFeedbackConstants.VIRTUAL_KEY
-            }
-        } else {
-            HapticFeedbackConstants.LONG_PRESS
-        }
-        view.performHapticFeedback(fallback)
     }
 }
 

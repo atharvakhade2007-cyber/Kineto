@@ -194,7 +194,10 @@ class TapShareActivity : ComponentActivity() {
                         // entries stay in the queue for the PC list but must not be re-sent
                         // without the user choosing them.
                         val queued = TransferQueueRepository.queue.value
-                            .filter { it.status == QueuedItem.STATUS_QUEUED }
+                            .filter {
+                                QueuedItem.isPending(it.status) ||
+                                    it.status == QueuedItem.STATUS_FAILED
+                            }
                             .map { it.contentUri }
                         if (queued.isEmpty()) {
                             phase.value = TapPhase.CHOOSE

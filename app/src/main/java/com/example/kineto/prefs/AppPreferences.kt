@@ -45,6 +45,7 @@ import org.json.JSONObject
     private const val KEY_SCRATCHPAD = "scratchpad"
     private const val KEY_SCRATCHPAD_COLLAPSED = "scratchpad_collapsed"
     private const val KEY_RECENT_PHONES_COLLAPSED = "recent_phones_collapsed"
+    private const val KEY_TRUSTED_DEVICES_COLLAPSED = "trusted_devices_collapsed"
 
     /** Device kinds stored in the persistent trust list. */
     const val DEVICE_KIND_PHONE = "phone"
@@ -140,6 +141,10 @@ import org.json.JSONObject
     private val _recentPhonesCollapsed = MutableStateFlow(false)
     val recentPhonesCollapsed: StateFlow<Boolean> = _recentPhonesCollapsed.asStateFlow()
 
+    /** Trusted devices panel in Settings; open by default. */
+    private val _trustedDevicesCollapsed = MutableStateFlow(false)
+    val trustedDevicesCollapsed: StateFlow<Boolean> = _trustedDevicesCollapsed.asStateFlow()
+
     /** Devices trusted by persistent id (phone instanceId / PC client id). */
     private val _trustedDevices = MutableStateFlow<List<TrustedDevice>>(emptyList())
     val trustedDevices: StateFlow<List<TrustedDevice>> = _trustedDevices.asStateFlow()
@@ -220,6 +225,7 @@ import org.json.JSONObject
         _autoOrganizeFiles.value = prefs.getBoolean(KEY_AUTO_ORGANIZE, true)
         _scratchpadCollapsed.value = prefs.getBoolean(KEY_SCRATCHPAD_COLLAPSED, true)
         _recentPhonesCollapsed.value = prefs.getBoolean(KEY_RECENT_PHONES_COLLAPSED, false)
+        _trustedDevicesCollapsed.value = prefs.getBoolean(KEY_TRUSTED_DEVICES_COLLAPSED, false)
         _incognitoMode.value = prefs.getBoolean(KEY_INCOGNITO, false)
         if (_incognitoMode.value) {
             prefs.edit().remove(KEY_SCRATCHPAD).apply()
@@ -465,6 +471,12 @@ import org.json.JSONObject
     fun setRecentPhonesCollapsed(context: Context, collapsed: Boolean) {
         prefs(context).edit().putBoolean(KEY_RECENT_PHONES_COLLAPSED, collapsed).apply()
         _recentPhonesCollapsed.value = collapsed
+        loaded = true
+    }
+
+    fun setTrustedDevicesCollapsed(context: Context, collapsed: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TRUSTED_DEVICES_COLLAPSED, collapsed).apply()
+        _trustedDevicesCollapsed.value = collapsed
         loaded = true
     }
 

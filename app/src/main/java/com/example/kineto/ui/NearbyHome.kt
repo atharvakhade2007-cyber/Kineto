@@ -64,8 +64,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -228,10 +226,6 @@ fun NearbyHome(
     }
 
     val scope = rememberCoroutineScope()
-    // Files picked for this send only. Saved so a rotation does not lose the list.
-    var picked by rememberSaveable(stateSaver = pickedSaver) {
-        mutableStateOf<List<PickedFile>>(emptyList())
-    }
     var choosingDevice by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var nfcListening by remember { mutableStateOf(false) }
@@ -254,7 +248,11 @@ fun NearbyHome(
     // The setup sheet polls the radio/permission state so a row turns green as soon as
     // the user comes back from a system settings screen.
     var setupTick by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { AppPreferences.ensureLoaded(context) }
+    LaunchedEffect(Unit) {
+        AppPreferences.ensureLoaded(context)
+        // Opening or swiping to the Phone tab must not start the PC server by itself.
+        // Using QR, NFC Tap, or turning Visible on starts it explicitly when needed.
+    }
     LaunchedEffect(showSetup) {
         while (showSetup) {
             delay(1200)
@@ -269,14 +267,14 @@ fun NearbyHome(
     }
 
     val direction = AppPreferences.flowDirection.value
-    // Only files that still need to be sent are candidates. Already sent or received
-    // entries stay in the PC list but must not be re-sent by accident.
-    val sendableFiles = queuedFiles.filter { it.status == QueuedItem.STATUS_QUEUED }
-    val shareUris: List<Uri> = if (picked.isNotEmpty()) {
-        picked.map { it.uri }
-    } else {
-        sendableFiles.map { it.contentUri }
+    // The Phone tab only shows phone-to-phone items. Pending/failed entries are the
+    // send candidates; completed and received entries are listed as shared files below.
+    val phoneFiles = queuedFiles.filter { it.source == QueuedItem.SOURCE_PHONE }
+    val sendableFiles = phoneFiles.filter {
+        QueuedItem.isPending(it.status) || it.status == QueuedItem.STATUS_FAILED
     }
+    val sharedPhoneFiles = phoneFiles.filter { QueuedItem.isCompleted(it.status) }
+    val shareUris: List<Uri> = sendableFiles.map { it.contentUri }
     val nfcAvailable = NfcTapHandshakeManager.isAvailable(context)
 
     // My QR arms the receiver right away, exactly like an NFC tap does, and keeps the
@@ -521,14 +519,15 @@ fun NearbyHome(
                 viewModel.showMessage("Sending to ${qrPeer.name} over Wi-Fi…")
                 viewModel.sendToLan(context, qrPeer, uris, direction)
             } else {
-                // Add to the rail and stay here, so the list can be checked and edited
-                // before any phone is chosen.
+                // Queue the picked files in the shared list, so they show under Files
+                // and an NFC tap can still send them after this screen is closed.
                 scope.launch {
                     val described = withContext(Dispatchers.IO) {
                         uris.map { describePickedFile(context, it) }
                     }
-                    val known = picked.map { it.uri }.toSet()
-                    picked = picked + described.filterNot { it.uri in known }
+                    described.forEach { file ->
+                        onAddFile(file.uri, file.name, file.sizeBytes, file.mimeType)
+                    }
                 }
             }
         }
@@ -612,7 +611,6 @@ fun NearbyHome(
         } else {
             viewModel.showMessage("Sending to ${peer.name} over Wi-Fi…")
             viewModel.sendToLan(context, peer, shareUris, direction)
-            picked = emptyList()
         }
     }
 
@@ -665,9 +663,8 @@ fun NearbyHome(
                             }
                         }
 
-                        val fileCount = picked.size + sendableFiles.size
-                        val totalBytes = picked.sumOf { it.sizeBytes } +
-                            sendableFiles.sumOf { it.sizeBytes }
+                        val fileCount = sendableFiles.size
+                        val totalBytes = sendableFiles.sumOf { it.sizeBytes }
 
                         if (fileCount == 0) {
                             Text(
@@ -695,24 +692,6 @@ fun NearbyHome(
                                 color = grouped.onPill
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(picked, key = { it.uri.toString() }) { file ->
-                                    FileChip(
-                                        fileName = file.name,
-                                        mimeType = file.mimeType,
-                                        sizeBytes = file.sizeBytes,
-                                        uri = file.uri,
-                                        onPreview = {
-                                            previewFile = PreviewTarget(
-                                                file.uri,
-                                                file.mimeType,
-                                                file.name
-                                            )
-                                        },
-                                        onRemove = {
-                                            picked = picked.filterNot { it.uri == file.uri }
-                                        }
-                                    )
-                                }
                                 items(sendableFiles, key = { it.id }) { item ->
                                     FileChip(
                                         fileName = item.fileName,
@@ -747,6 +726,84 @@ fun NearbyHome(
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            if (sharedPhoneFiles.isNotEmpty()) {
+                item {
+                    GroupedSurface {
+                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Shared files",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    color = grouped.brandSoft,
+                                    contentColor = grouped.brand,
+                                    shape = CircleShape
+                                ) {
+                                    Text(
+                                        text = sharedPhoneFiles.size.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(
+                                            horizontal = 7.dp,
+                                            vertical = 1.dp
+                                        )
+                                    )
+                                }
+                            }
+                            sharedPhoneFiles.takeLast(8).reversed()
+                                .forEachIndexed { index, item ->
+                                    if (index > 0) {
+                                        HorizontalDivider(
+                                            color = grouped.hairline,
+                                            modifier = Modifier.padding(start = 16.dp)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.fileName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = (if (item.status == QueuedItem.STATUS_RECEIVED) {
+                                                    "Received"
+                                                } else {
+                                                    "Sent"
+                                                }) + " \u00b7 " + humanBytes(item.sizeBytes),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = grouped.onPill
+                                            )
+                                        }
+                                        TextButton(onClick = {
+                                            if (!openReceiptFile(context, item)) {
+                                                viewModel.showMessage(
+                                                    "Open ${item.fileName} from Downloads/Kineto."
+                                                )
+                                            }
+                                        }) { Text("Open") }
+                                    }
+                                }
                         }
                     }
                 }
@@ -847,7 +904,6 @@ fun NearbyHome(
                                         delay(260)
                                         PortalWarp.cancelPending()
                                         viewModel.sendTo(context, device, shareUris, direction)
-                                        picked = emptyList()
                                         choosingDevice = false
                                         delay(850)
                                         if (selectedTileKey == key) selectedTileKey = null
@@ -862,7 +918,6 @@ fun NearbyHome(
                                         delay(260)
                                         PortalWarp.cancelPending()
                                         viewModel.sendToLan(context, peer, shareUris, direction)
-                                        picked = emptyList()
                                         choosingDevice = false
                                         delay(850)
                                         if (selectedTileKey == key) selectedTileKey = null
@@ -972,7 +1027,6 @@ fun NearbyHome(
                                                 } else {
                                                     PortalWarp.cancelPending()
                                                     viewModel.sendToLan(context, peer, shareUris, direction)
-                                                    picked = emptyList()
                                                 }
                                             },
                                             enabled = shareUris.isNotEmpty()
@@ -1436,34 +1490,12 @@ fun NearbyHome(
 /** The file shown in the preview sheet, from either list. */
 private data class PreviewTarget(val uri: Uri, val mimeType: String, val name: String)
 
-/** A file chosen in the system picker, kept only for the send in progress. */
+/** Metadata read for a file chosen in the system picker before it enters the queue. */
 internal data class PickedFile(
     val uri: Uri,
     val name: String,
     val sizeBytes: Long,
     val mimeType: String
-) {
-    fun encode(): String = "$uri\u0002$name\u0002$sizeBytes\u0002$mimeType"
-
-    companion object {
-        fun decode(raw: String): PickedFile? {
-            val parts = raw.split('\u0002')
-            if (parts.size < 4) return null
-            val uri = Uri.parse(parts[0])
-            if (uri.toString().isBlank()) return null
-            return PickedFile(
-                uri = uri,
-                name = parts[1].ifBlank { "file" },
-                sizeBytes = parts[2].toLongOrNull() ?: 0L,
-                mimeType = parts[3].ifBlank { "application/octet-stream" }
-            )
-        }
-    }
-}
-
-private val pickedSaver = listSaver<List<PickedFile>, String>(
-    save = { files -> files.map { it.encode() } },
-    restore = { rows -> rows.mapNotNull { PickedFile.decode(it) } }
 )
 
 /** Reads the name, size and type the picker does not hand over directly. */

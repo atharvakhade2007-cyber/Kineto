@@ -18,7 +18,9 @@ data class QueuedItem(
     val contentUri: Uri,
     val status: String = STATUS_QUEUED,
     val bytesTransferred: Long = 0L,
-    val error: String? = null
+    val error: String? = null,
+    /** Where the file was shared from: PC browser / PC tab, or phone / phone-to-phone. */
+    val source: String = SOURCE_PHONE
 ) {
     companion object {
         const val STATUS_QUEUED = "QUEUED"
@@ -26,6 +28,8 @@ data class QueuedItem(
         const val STATUS_PAUSED = "PAUSED"
         const val STATUS_COMPLETED = "COMPLETED"
         const val STATUS_FAILED = "FAILED"
+        const val SOURCE_PHONE = "PHONE"
+        const val SOURCE_PC = "PC"
 
         // Older statuses kept for backward compatibility with saved queues and the PC link.
         const val STATUS_DOWNLOADING = "DOWNLOADING"

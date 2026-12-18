@@ -35,6 +35,12 @@ object LanSender {
     /** How often the send animation may be updated while bytes flow. */
     private const val PROGRESS_INTERVAL_MS = 100L
 
+    /** The receiver may still be binding its server right after the NFC tap. */
+    private const val OFFER_ATTEMPTS = 30
+    private const val OFFER_RETRY_MS = 50L
+    private const val OFFER_WINDOW_MS = 2_500L
+    private const val OFFER_CONNECT_TIMEOUT_MS = 900
+
     private class Outgoing(val name: String, val size: Long, val uri: Uri)
 
     /** Set by the Cancel button; every loop below checks it and stops early. */
@@ -191,25 +197,28 @@ object LanSender {
     /** A quick network switch can drop one try, so the offer is tried a few times. */
     private fun offer(url: String, body: String): String? {
         var attempt = 0
-        while (attempt < 3) {
+        val deadline = SystemClock.elapsedRealtime() + OFFER_WINDOW_MS
+        while (attempt < OFFER_ATTEMPTS) {
             if (cancelled) return null
             attempt++
             val result = offerOnce(url, body)
             if (result.id != null) return result.id
             if (!result.retry) return null
-            if (attempt < 3) {
-                try {
-                    Thread.sleep(350L)
-                } catch (_: InterruptedException) {
-                    return null
-                }
+            if (attempt >= OFFER_ATTEMPTS) break
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) break
+            try {
+                Thread.sleep(minOf(OFFER_RETRY_MS, remaining))
+            } catch (_: InterruptedException) {
+                return null
             }
         }
         return null
     }
 
     private fun offerOnce(url: String, body: String): OfferAttempt {
-        val connection = open(url, "POST") ?: return OfferAttempt(null, retry = true)
+        val connection = open(url, "POST", OFFER_CONNECT_TIMEOUT_MS)
+            ?: return OfferAttempt(null, retry = true)
         var ok = false
         return try {
             connection.doOutput = true
@@ -267,7 +276,7 @@ object LanSender {
                 connection.disconnect()
             }
             try {
-                Thread.sleep(200L)
+                Thread.sleep(40L)
             } catch (_: InterruptedException) {
                 return false
             }
@@ -353,10 +362,14 @@ object LanSender {
         }
     }
 
-    private fun open(url: String, method: String): HttpURLConnection? = try {
+    private fun open(
+        url: String,
+        method: String,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS
+    ): HttpURLConnection? = try {
         (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = CONNECT_TIMEOUT_MS
+            connectTimeout = connectTimeoutMs
             readTimeout = READ_TIMEOUT_MS
             useCaches = false
         }

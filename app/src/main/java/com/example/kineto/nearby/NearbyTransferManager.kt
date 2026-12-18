@@ -281,6 +281,7 @@ object NearbyTransferManager {
         stopAdvertising()
         stopLanAdvertising()
         stopLanDiscovery()
+        KinetoServerService.stopIfUnused(context)
         _message.value = "Receiving turned off after 5 minutes. Tap Visible when you are ready."
     }
 
@@ -789,6 +790,7 @@ object NearbyTransferManager {
         stopAdvertising()
         stopLanAdvertising()
         stopLanDiscovery()
+        appContext?.let { KinetoServerService.stopIfUnused(it) }
         _isDiscovering.value = false
         if (_session.value?.phase == TransferSession.Phase.HANDSHAKING) {
             failSession("The connection was closed.")
@@ -1630,6 +1632,7 @@ object NearbyTransferManager {
                     lanStartedForTap = false
                     stopLanAdvertising()
                     stopLanDiscovery()
+                    appContext?.let { KinetoServerService.stopIfUnused(it) }
                 }
                 VisibilityTileService.requestRefresh(appContext)
             }

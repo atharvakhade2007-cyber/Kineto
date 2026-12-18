@@ -5,9 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -24,6 +26,7 @@ import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.example.kineto.MainActivity
 import com.example.kineto.clipboard.ClipboardHandoff
 import com.example.kineto.model.QueuedItem
@@ -32,6 +35,7 @@ import com.example.kineto.nearby.NearbyTransferManager
 import com.example.kineto.network.LanDiscovery
 import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
+import com.example.kineto.network.UsbLink
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
 import io.ktor.http.ContentType
@@ -111,6 +115,7 @@ class KinetoServerService : Service() {
         const val ACTION_START = "com.example.kineto.service.action.START"
         const val ACTION_STOP = "com.example.kineto.service.action.STOP"
         const val EXTRA_ALLOW_PC = "com.example.kineto.service.extra.ALLOW_PC"
+        private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
 
         private const val ASSET_INDEX_HTML = "index.html"
 
@@ -141,6 +146,58 @@ class KinetoServerService : Service() {
         private const val MAX_FAILED_ATTEMPTS = 5
         private const val BASE_LOCKOUT_MS = 30_000L
         private const val MAX_LOCKOUT_MS = 5 * 60_000L
+
+        /** Turns the PC server on. Phone-to-phone receiving is not changed. */
+        fun startPc(context: Context) {
+            val app = context.applicationContext
+            TransferQueueRepository.setServerRunning(true)
+            val intent = Intent(app, KinetoServerService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_ALLOW_PC, true)
+            try {
+                ContextCompat.startForegroundService(app, intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not start PC server", e)
+                TransferQueueRepository.setServerRunning(false)
+            }
+        }
+
+        /** Turns the PC server off. Phone-to-phone receiving is not changed. */
+        fun stopPc(context: Context) {
+            val app = context.applicationContext
+            TransferQueueRepository.setServerRunning(false)
+            val intent = Intent(app, KinetoServerService::class.java)
+                .setAction(ACTION_STOP)
+            try {
+                ContextCompat.startForegroundService(app, intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not stop PC server", e)
+                if (!NearbyTransferManager.isAdvertising.value) {
+                    runCatching {
+                        app.stopService(Intent(app, KinetoServerService::class.java))
+                    }
+                }
+            }
+        }
+
+        /** Stops the HTTP service when neither the PC server nor receiving needs it. */
+        fun stopIfUnused(context: Context) {
+            if (TransferQueueRepository.serverRunning.value) return
+            if (NearbyTransferManager.isAdvertising.value) return
+            val app = context.applicationContext
+            if (!LanInbox.serverListening) {
+                runCatching { app.stopService(Intent(app, KinetoServerService::class.java)) }
+                return
+            }
+            val intent = Intent(app, KinetoServerService::class.java)
+                .setAction(ACTION_STOP)
+            try {
+                ContextCompat.startForegroundService(app, intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not stop unused server", e)
+                runCatching { app.stopService(Intent(app, KinetoServerService::class.java)) }
+            }
+        }
     }
 
     private class AttemptState {
@@ -166,6 +223,13 @@ class KinetoServerService : Service() {
         var failed = false
     }
 
+    /** A file uploaded from the PC and saved on the phone, ready to show in the PC list. */
+    private data class SavedUpload(
+        val name: String,
+        val uri: Uri,
+        val sizeBytes: Long
+    )
+
     /** Home-screen icon, drawn once on the phone so the page needs no image file. */
     private val iconPng: ByteArray by lazy { buildIconPng() }
 
@@ -178,6 +242,8 @@ class KinetoServerService : Service() {
     private var connectivityManager: ConnectivityManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var usbReceiver: BroadcastReceiver? = null
+    private var pcLinkWasActive = false
 
     @Volatile
     private var activeTransfer: ActiveTransfer? = null
@@ -209,15 +275,33 @@ class KinetoServerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return when (intent?.action) {
             ACTION_STOP -> {
-                stopServer()
+                if (stopServerAction == null) {
+                    // The service was not running. Enter the foreground briefly so a
+                    // startForegroundService() call from a tile or the app never crashes.
+                    pcAllowedManually = false
+                    TransferQueueRepository.setServerRunning(false)
+                    startForeground(NOTIFICATION_ID, buildNotification())
+                    stopForeground(true)
+                    stopSelf()
+                } else {
+                    stopPcServer()
+                }
+                START_NOT_STICKY
+            }
+            ACTION_START -> {
+                if (intent.getBooleanExtra(EXTRA_ALLOW_PC, false)) {
+                    pcAllowedManually = true
+                    TransferQueueRepository.setServerRunning(true)
+                }
+                startServer()
+                updateNotification()
+                // Never let the system restart the server on its own after a kill.
                 START_NOT_STICKY
             }
             else -> {
-                if (intent?.getBooleanExtra(EXTRA_ALLOW_PC, false) == true) {
-                    pcAllowedManually = true
-                }
-                startServer()
-                START_STICKY
+                // A restart with no action must not bring the server back by itself.
+                stopSelf()
+                START_NOT_STICKY
             }
         }
     }
@@ -253,7 +337,8 @@ class KinetoServerService : Service() {
             }
 
             acquireLocks()
-            TransferQueueRepository.setServerRunning(true)
+            if (pcAllowedManually) TransferQueueRepository.setServerRunning(true)
+            startPcLinkWatch()
             Log.d(TAG, "Server started on ${LanInbox.LISTEN_HOST}:$port")
             observePin()
             observeNetwork()
@@ -353,6 +438,58 @@ class KinetoServerService : Service() {
         }
         networkCallback = null
         connectivityManager = null
+    }
+
+    /**
+     * Stops the server when the PC link goes away, even after the app screen is closed.
+     * Only a real connected-to-disconnected change stops it, so a manual start on a
+     * charger or on Wi-Fi is left alone.
+     */
+    private fun startPcLinkWatch() {
+        if (usbReceiver != null) return
+        pcLinkWasActive = isPcLinkActive()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val active = isPcLinkActive()
+                val was = pcLinkWasActive
+                pcLinkWasActive = active
+                if (was && !active) {
+                    Log.d(TAG, "PC link lost, stopping PC server")
+                    stopPcServer()
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(UsbLink.ACTION_USB_STATE)
+            addAction(ACTION_TETHER_STATE_CHANGED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+            usbReceiver = receiver
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not watch the PC link", e)
+        }
+    }
+
+    private fun stopPcLinkWatch() {
+        val receiver = usbReceiver ?: return
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: Exception) {
+        }
+        usbReceiver = null
+    }
+
+    private fun isPcLinkActive(): Boolean {
+        val usb = UsbLink.isConnected(this)
+        val tethering = runCatching {
+            NetworkMonitor(this).currentStatus().isUsbTethering
+        }.getOrDefault(false)
+        return usb || tethering
     }
 
     /**
@@ -464,7 +601,22 @@ class KinetoServerService : Service() {
         }
     }
 
+    /**
+     * Stops only the PC server. Phone-to-phone receiving keeps the HTTP server up
+     * when it is on, so the two toggles stay independent.
+     */
+    private fun stopPcServer() {
+        pcAllowedManually = false
+        TransferQueueRepository.setServerRunning(false)
+        if (NearbyTransferManager.isAdvertising.value) {
+            updateNotification()
+        } else {
+            stopServer()
+        }
+    }
+
     private fun stopServer() {
+        pcAllowedManually = false
         try {
             stopServerAction?.invoke()
         } catch (e: Exception) {
@@ -482,6 +634,7 @@ class KinetoServerService : Service() {
         notificationJob?.cancel()
         notificationJob = null
         stopObservingNetwork()
+        stopPcLinkWatch()
         activeTransfer = null
         releaseLocks()
         LanInbox.noteServerStopped()
@@ -612,8 +765,14 @@ class KinetoServerService : Service() {
                     return@get
                 }
 
+                // The PC page only sees files shared from the PC side; phone-to-phone
+                // transfers and phone picks live on the Phone tab, never here.
+                val pcFiles = TransferQueueRepository.queue.value.filter {
+                    it.source == QueuedItem.SOURCE_PC &&
+                        it.status != QueuedItem.STATUS_RECEIVED
+                }
                 call.respondText(
-                    jsonFor(TransferQueueRepository.queue.value),
+                    jsonFor(pcFiles),
                     ContentType.Application.Json
                 )
             }
@@ -793,7 +952,9 @@ class KinetoServerService : Service() {
                 if (!authorize(call)) return@head
 
                 val id = call.parameters["id"]
-                val item = TransferQueueRepository.queue.value.firstOrNull { it.id == id }
+                val item = TransferQueueRepository.queue.value.firstOrNull {
+                    it.id == id && it.source == QueuedItem.SOURCE_PC
+                }
                 if (item == null) {
                     call.respond(HttpStatusCode.NotFound)
                     return@head
@@ -822,7 +983,9 @@ class KinetoServerService : Service() {
                 if (!authorize(call)) return@get
 
                 val id = call.request.queryParameters["id"]
-                val item = TransferQueueRepository.queue.value.firstOrNull { it.id == id }
+                val item = TransferQueueRepository.queue.value.firstOrNull {
+                    it.id == id && it.source == QueuedItem.SOURCE_PC
+                }
                 if (item == null) {
                     call.respondText(
                         "This file is no longer in the queue.",
@@ -933,7 +1096,9 @@ class KinetoServerService : Service() {
                 if (!authorize(call)) return@get
 
                 val id = call.parameters["id"]
-                val item = TransferQueueRepository.queue.value.firstOrNull { it.id == id }
+                val item = TransferQueueRepository.queue.value.firstOrNull {
+                    it.id == id && it.source == QueuedItem.SOURCE_PC
+                }
                 if (item == null) {
                     call.respondText(
                         "This file is no longer in the queue.",
@@ -1060,8 +1225,21 @@ class KinetoServerService : Service() {
                         status = HttpStatusCode.InternalServerError
                     )
                 } else {
+                    // Files uploaded from the PC belong to the PC section, so the
+                    // native PC list can show and open what the PC just shared.
+                    TransferQueueRepository.enqueue(
+                        QueuedItem(
+                            fileName = saved.name,
+                            mimeType = guessMimeType(saved.name),
+                            sizeBytes = saved.sizeBytes,
+                            contentUri = saved.uri,
+                            status = QueuedItem.STATUS_RECEIVED,
+                            bytesTransferred = saved.sizeBytes,
+                            source = QueuedItem.SOURCE_PC
+                        )
+                    )
                     call.respondText(
-                        JSONObject().put("saved", saved).toString(),
+                        JSONObject().put("saved", saved.name).toString(),
                         ContentType.Application.Json
                     )
                 }
@@ -1191,7 +1369,9 @@ class KinetoServerService : Service() {
                             mimeType = NearbyFileStore.mimeFor(name),
                             sizeBytes = saved.sizeBytes,
                             contentUri = uri,
-                            status = QueuedItem.STATUS_RECEIVED
+                            status = QueuedItem.STATUS_RECEIVED,
+                            bytesTransferred = saved.sizeBytes,
+                            source = QueuedItem.SOURCE_PHONE
                         )
                     )
                     call.respondText(
@@ -1220,29 +1400,27 @@ class KinetoServerService : Service() {
                 call.respondText("done")
             }
 
-            // Clear the whole queue
+            // Clear the PC section; phone-to-phone items on the Phone tab stay.
             post("/api/clear") {
                 if (!pcBrowserAllowed()) {
                     call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
                     return@post
                 }
                 if (!authorize(call)) return@post
-                TransferQueueRepository.clear()
+                TransferQueueRepository.clearSource(QueuedItem.SOURCE_PC)
                 call.respondText("Queue cleared")
             }
         }
     }
 
     /**
-     * The server listens on 0.0.0.0 and serves every LAN client while it runs.
-     * Phone-to-phone endpoints and the PC page are always open on Wi-Fi or hotspot;
-     * the old "Only when USB is connected" rule must never block a LAN client.
+     * The server listens on 0.0.0.0. Phone-to-phone endpoints stay open while
+     * receiving is on. The PC page is open only while the PC server is on.
      */
-    private fun pcBrowserAllowed(): Boolean = true
+    private fun pcBrowserAllowed(): Boolean = TransferQueueRepository.serverRunning.value
 
     private fun pcBrowserClosedText(): String =
-        "Connect the USB cable to use the PC page, or turn off " +
-            "\"Only when USB is connected\" in Kineto Settings."
+        "Turn on the Kineto server to use the PC page."
 
     /**
      * The PC browser's persistent id. It travels in the X-Kineto-Client-Id header, or as
@@ -1553,7 +1731,7 @@ class KinetoServerService : Service() {
      * external download folder on older releases, where writing public Downloads needs
      * a storage permission.
      */
-    private fun saveUpload(rawName: String, open: () -> InputStream): String? {
+    private fun saveUpload(rawName: String, open: () -> InputStream): SavedUpload? {
         val name = sanitizeFileName(rawName)
         val mime = guessMimeType(name)
         AppPreferences.ensureLoaded(this)
@@ -1599,7 +1777,7 @@ class KinetoServerService : Service() {
                     null,
                     null
                 )
-                displayName
+                SavedUpload(displayName, target, fileSize(target, 0L))
             } else {
                 val baseDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
                 val dir = if (AppPreferences.autoOrganizeFiles(this)) {
@@ -1612,7 +1790,7 @@ class KinetoServerService : Service() {
                 target.outputStream().use { output ->
                     open().use { input -> input.copyTo(output, BUFFER_SIZE) }
                 }
-                target.absolutePath
+                SavedUpload(target.name, Uri.fromFile(target), target.length())
             }
         } catch (e: Exception) {
             Log.e(TAG, "Could not save upload $name", e)
@@ -1847,6 +2025,7 @@ class KinetoServerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val pcOn = TransferQueueRepository.serverRunning.value
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(com.example.kineto.R.drawable.ic_stat_kineto)
             .setColor(0xFF172854.toInt())
@@ -1854,11 +2033,13 @@ class KinetoServerService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setContentIntent(openApp)
-            .addAction(
+        if (pcOn) {
+            builder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 "Stop server",
                 stopIntent
             )
+        }
 
         val transfer = activeTransfer
         if (transfer != null) {
@@ -1901,6 +2082,15 @@ class KinetoServerService : Service() {
                 transfer.totalBytes <= 0L -> builder.setProgress(0, 0, true)
                 else -> builder.setProgress(100, percent, false)
             }
+        } else if (!pcOn) {
+            builder
+                .setContentTitle("Kineto receiver")
+                .setContentText("Phone-to-phone receiving is on")
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .bigText("Kineto receiver\nPhone-to-phone receiving is on")
+                )
+                .setProgress(0, 0, false)
         } else {
             val pin = TransferQueueRepository.sessionPin.value
             val ip = NetworkMonitor(this).currentStatus().ipAddress
@@ -1938,6 +2128,7 @@ class KinetoServerService : Service() {
         notificationJob?.cancel()
         notificationJob = null
         stopObservingNetwork()
+        stopPcLinkWatch()
         activeTransfer = null
         releaseLocks()
         LanInbox.noteServerStopped()

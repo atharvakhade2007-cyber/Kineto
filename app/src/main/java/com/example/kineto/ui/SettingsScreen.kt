@@ -13,6 +13,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,7 +54,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.kineto.discovery.VisibilityTileService
+import com.example.kineto.discovery.QuickSettingsTiles
 import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
@@ -84,6 +86,7 @@ internal fun SettingsScreen(
     val autoHide by nearby.autoHideVisible.collectAsState()
     val trusted by nearby.trustedPeers.collectAsState()
     val trustedDevices by AppPreferences.trustedDevices.collectAsState()
+    val trustedDevicesCollapsed by AppPreferences.trustedDevicesCollapsed.collectAsState()
     val autoOrganize by AppPreferences.autoOrganizeFiles.collectAsState()
     val incognito by AppPreferences.incognitoMode.collectAsState()
     val overlayAnimation by AppPreferences.overlayAnimation.collectAsState()
@@ -91,21 +94,17 @@ internal fun SettingsScreen(
     val forceDark by AppPreferences.forceDark.collectAsState()
     val saveTree by AppPreferences.saveTreeUri.collectAsState()
 
-    val autoStart by queue.autoStartServer.collectAsState()
-    val usbOnly by queue.usbOnlyServer.collectAsState()
     val keepAfterDownload by queue.keepAfterDownload.collectAsState()
     val useHttps by queue.useHttps.collectAsState()
     val clipboardHandoff by AppPreferences.clipboardHandoff.collectAsState()
     val certFingerprint by AppPreferences.certFingerprint.collectAsState()
     val running by queue.isServerRunning.collectAsState()
-    val pin by queue.sessionPin.collectAsState()
     val status by queue.connectionStatus.collectAsState()
     // Read useHttps here so the link row updates the moment the switch moves.
     val serverUrl = queue.serverUrl(status, useHttps)
 
     var showNameEditor by remember { mutableStateOf(false) }
     var nameDraft by remember { mutableStateOf("") }
-    var showQr by remember { mutableStateOf(false) }
     val folderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -366,71 +365,119 @@ internal fun SettingsScreen(
 
             item {
                 GroupedCard {
-                    SectionLabel("Trusted devices")
                     val legacyNames = trusted.filterNot { name ->
                         trustedDevices.any { it.name.equals(name, ignoreCase = true) }
                     }
-                    if (trustedDevices.isEmpty() && legacyNames.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                AppPreferences.setTrustedDevicesCollapsed(
+                                    context,
+                                    !trustedDevicesCollapsed
+                                )
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "None yet. A new phone or PC shows a one-tap prompt the first time.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = grouped.onPill
+                            text = if (trustedDevicesCollapsed) "\u25b8" else "\u25be",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = grouped.onPill,
+                            modifier = Modifier.padding(end = 6.dp)
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("Trusted devices", style = MaterialTheme.typography.titleMedium)
+                                Surface(
+                                    color = grouped.brandSoft,
+                                    contentColor = grouped.brand,
+                                    shape = CircleShape
+                                ) {
+                                    Text(
+                                        text = (trustedDevices.size + legacyNames.size).toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(
+                                            horizontal = 7.dp,
+                                            vertical = 1.dp
+                                        )
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Phones and PCs you allowed",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill
+                            )
+                        }
                     }
-                    trustedDevices.forEachIndexed { index, device ->
-                        if (index > 0) HorizontalDivider(color = grouped.hairline)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                    AnimatedVisibility(visible = !trustedDevicesCollapsed) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (trustedDevices.isEmpty() && legacyNames.isEmpty()) {
                                 Text(
-                                    text = device.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (device.kind == AppPreferences.DEVICE_KIND_PC) {
-                                        "PC browser · always allowed"
-                                    } else {
-                                        "Phone · always allowed"
-                                    },
+                                    text = "None yet. A new phone or PC shows a one-tap prompt the first time.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = grouped.onPill
                                 )
                             }
-                            TextButton(onClick = {
-                                AppPreferences.removeTrustedDevice(context, device.id)
-                            }) { Text("Remove") }
-                        }
-                    }
-                    legacyNames.forEachIndexed { index, name ->
-                        if (trustedDevices.isNotEmpty() || index > 0) {
-                            HorizontalDivider(color = grouped.hairline)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Phone · remembered",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.onPill
-                                )
+                            trustedDevices.forEachIndexed { index, device ->
+                                if (index > 0) HorizontalDivider(color = grouped.hairline)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = device.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (device.kind == AppPreferences.DEVICE_KIND_PC) {
+                                                "PC browser · always allowed"
+                                            } else {
+                                                "Phone · always allowed"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = grouped.onPill
+                                        )
+                                    }
+                                    TextButton(onClick = {
+                                        AppPreferences.removeTrustedDevice(context, device.id)
+                                    }) { Text("Remove") }
+                                }
                             }
-                            TextButton(onClick = {
-                                AppPreferences.removeTrustedPeer(context, name)
-                            }) { Text("Remove") }
+                            legacyNames.forEachIndexed { index, name ->
+                                if (trustedDevices.isNotEmpty() || index > 0) {
+                                    HorizontalDivider(color = grouped.hairline)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Phone · remembered",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = grouped.onPill
+                                        )
+                                    }
+                                    TextButton(onClick = {
+                                        AppPreferences.removeTrustedPeer(context, name)
+                                    }) { Text("Remove") }
+                                }
+                            }
                         }
                     }
                 }
@@ -477,18 +524,12 @@ internal fun SettingsScreen(
 
                     HorizontalDivider(color = grouped.hairline)
 
-                    SettingsSwitchRow(
-                        title = "Start with the app",
-                        subtitle = "Turn the server on when Kineto opens",
-                        checked = autoStart,
-                        onCheckedChange = { queue.setAutoStartServer(context, it) }
-                    )
-
-                    SettingsSwitchRow(
-                        title = "Only when USB is connected",
-                        subtitle = "Kept for older setups. The server now always serves Wi-Fi and hotspot while it runs.",
-                        checked = usbOnly,
-                        onCheckedChange = { queue.setUsbOnlyServer(context, it) }
+                    Text(
+                        text = "The server starts by itself when a PC is connected over USB " +
+                            "or USB tethering, and stops when that link goes away. Use Start " +
+                            "and Stop above, or the Kineto server tile, at any other time.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = grouped.onPill
                     )
 
                     SettingsSwitchRow(
@@ -513,37 +554,6 @@ internal fun SettingsScreen(
                     )
 
                     HorizontalDivider(color = grouped.hairline)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Session PIN", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = pin,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        TextButton(onClick = { copy(pin, "PIN") }) { Text("Copy") }
-                        if (running) {
-                            TextButton(onClick = { queue.regeneratePin() }) { Text("New") }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = { serverUrl?.let { copy(it, "Link") } },
-                            enabled = serverUrl != null
-                        ) { Text("Copy link") }
-                        TextButton(
-                            onClick = { showQr = true },
-                            enabled = serverUrl != null
-                        ) { Text("QR code") }
-                    }
 
                     Text(
                         text = if (useHttps) {
@@ -642,7 +652,7 @@ internal fun SettingsScreen(
                 }
             }
 
-            if (VisibilityTileService.isAddSupported()) {
+            if (QuickSettingsTiles.isAddSupported()) {
                 item {
                     GroupedSurface(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -654,16 +664,16 @@ internal fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Quick Settings tile",
+                                    "Quick Settings tiles",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 Text(
-                                    text = "Toggle receiving next to Wi-Fi and Bluetooth",
+                                    text = "Add both tiles: Receiving for phones, Server for PC",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = grouped.onPill
                                 )
                             }
-                            TextButton(onClick = { VisibilityTileService.requestAdd(context) }) {
+                            TextButton(onClick = { QuickSettingsTiles.requestAddBoth(context) }) {
                                 Text("Add")
                             }
                         }
@@ -729,13 +739,6 @@ internal fun SettingsScreen(
         )
     }
 
-    if (showQr && serverUrl != null) {
-        QrDialog(
-            url = serverUrl,
-            pin = pin,
-            onDismiss = { showQr = false }
-        )
-    }
 }
 
 @Composable

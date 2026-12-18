@@ -12,7 +12,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +62,7 @@ fun TransferPill(
     outgoing: Boolean,
     peerName: String?,
     modifier: Modifier = Modifier,
+    progress: Float = 0f,
     onDismissed: () -> Unit = {}
 ) {
     var visible by remember(sessionId) { mutableStateOf(true) }
@@ -86,8 +89,9 @@ fun TransferPill(
             slideOutVertically(tween(AirDropStyle.PORTAL_PILL_EXIT_MS.toInt())) { -it },
         modifier = modifier
     ) {
-        Row(
+        Column(
             modifier = Modifier
+                .width(IntrinsicSize.Max)
                 .shadow(8.dp, shape, clip = false)
                 .clip(shape)
                 .background(PortalNavy)
@@ -96,25 +100,45 @@ fun TransferPill(
                     brush = Brush.horizontalGradient(listOf(PortalCobalt, PortalCyan)),
                     shape = shape
                 )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = if (outgoing) "\u2191" else "\u2193",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = PortalCyan
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = Color(0xFFF8FAFC),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 240.dp)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (outgoing) "\u2191" else "\u2193",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = PortalCyan
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFFF8FAFC),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 240.dp)
+                )
+            }
+            // The swallowed file pile becomes this tiny live progress rail; the
+            // transfer itself keeps going in the foreground notification.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.14f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceIn(0.04f, 1f))
+                        .height(2.5.dp)
+                        .background(Brush.horizontalGradient(listOf(PortalCobalt, PortalCyan)))
+                )
+            }
         }
     }
 }

@@ -41,31 +41,30 @@ class MainActivity : ComponentActivity() {
     private val viewModel: QueueViewModel by viewModels()
 
     /**
-     * The PC server is only useful while a cable is in. Plugging in starts it, pulling
-     * the cable stops it, so the app no longer serves a port on every launch.
+     * The PC server follows the PC link: plugging into a PC (or enabling USB
+     * tethering) starts it, and losing that link stops it. Manual Start/Stop stays
+     * available in the app for all other times.
      */
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val incoming = intent ?: return
             when (incoming.action) {
-                UsbLink.ACTION_USB_STATE -> {
-                    viewModel.onUsbStateChanged(
-                        this@MainActivity,
-                        UsbLink.isConnected(this@MainActivity)
-                    )
-                }
+                UsbLink.ACTION_USB_STATE,
+                ACTION_TETHER_STATE_CHANGED ->
+                    viewModel.refreshUsbState(this@MainActivity)
 
-                // A charger sends these too, so re-read the sticky USB state after a
-                // short pause instead of trusting "power connected" alone.
+                // A charger sends these too, so re-read the link state after a short
+                // pause instead of trusting "power connected" alone.
                 Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED ->
                     window.decorView.postDelayed({
-                        viewModel.onUsbStateChanged(
-                            this@MainActivity,
-                            UsbLink.isConnected(this@MainActivity)
-                        )
+                        viewModel.refreshUsbState(this@MainActivity)
                     }, 900L)
             }
         }
+    }
+
+    private companion object {
+        const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
     }
 
     private var usbReceiverRegistered = false
@@ -91,15 +90,13 @@ class MainActivity : ComponentActivity() {
         registerUsbReceiver()
         viewModel.refreshUsbState(this)
 
-        // Start the embedded server on a fresh launch so the PC can connect without
-        // an extra tap. Skipped after rotation/restore, and when the user turned
-        // auto-start off.
+        // Do not start the server on a plain launch. refreshUsbState starts it only
+        // when a PC data link or USB tethering is active; otherwise the user taps Start.
         if (savedInstanceState == null) {
             handleShareIntent(intent)
             // Consume the share intent: Android re-delivers the original intent after a
             // configuration change, which would enqueue the same files again.
             setIntent(Intent(this, MainActivity::class.java))
-            viewModel.startServerForLaunch(this)
         }
 
         setContent {
@@ -153,6 +150,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         NearbyTransferManager.setAppVisible(true)
+        // Re-check the link when returning from tethering settings or another app.
+        viewModel.refreshUsbState(this)
     }
 
     /**
@@ -185,6 +184,7 @@ class MainActivity : ComponentActivity() {
         if (usbReceiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(UsbLink.ACTION_USB_STATE)
+            addAction(ACTION_TETHER_STATE_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         }

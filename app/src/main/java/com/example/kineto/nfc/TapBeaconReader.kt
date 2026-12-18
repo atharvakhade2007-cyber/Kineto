@@ -34,9 +34,9 @@ object TapBeaconReader {
     /** 6-byte application id our host card emulation service answers to. */
     const val AID = "F04E46435348"
 
-    private const val MAX_ATTEMPTS = 4
-    private const val RETRY_DELAY_MS = 350L
-    private const val RETRY_WINDOW_MS = 1500L
+    private const val MAX_ATTEMPTS = 8
+    private const val RETRY_DELAY_MS = 100L
+    private const val RETRY_WINDOW_MS = 1200L
     private const val IO_TIMEOUT_MS = 400
 
     /** Returns the peer's advertised name, or null when the tag is not a Kineto phone. */

@@ -21,6 +21,7 @@ import com.example.kineto.nearby.NearbyTransferService
 import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.nfc.NfcTapHandshakeManager
+import com.example.kineto.service.KinetoServerService
 import java.util.function.Consumer
 
 /**
@@ -56,6 +57,8 @@ class VisibilityTileService : TileService() {
                 it.state == NearbyTransferManager.State.ACTIVE
             }
             if (!active) NearbyTransferService.stop(context)
+            // Stop the HTTP service too when the PC server is off.
+            KinetoServerService.stopIfUnused(context)
             NearbyTransferManager.showMessage("Receiving is off.")
             syncTile()
             return
