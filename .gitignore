@@ -5,16 +5,25 @@ app/build/
 local.properties
 *.apk
 *.aab
+*.sha256
+*.log
+*.tmp
+*.bak
+*.orig
 
 # IDE & Editor Files
 .idea/
 *.iml
 .vscode/
+.DS_Store
+Thumbs.db
 
 # Local AI / Indexing Caches
 .repowise/
 .claude/
 .mcp.json
+.freebuff/
+.cloud-attachments/
 
 # Release Signing Keys (Never Commit)
 *.jks
@@ -23,6 +32,13 @@ keystore.properties
 signing.properties
 *.p12
 *.pfx
+*.pem
+*.key
+*.der
+*.cer
+*.crt
+.env
+.env.*
 workspace.dsl
 
 .github/copilot-instructions.md
