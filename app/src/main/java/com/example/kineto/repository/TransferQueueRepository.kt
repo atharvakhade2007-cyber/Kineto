@@ -44,6 +44,10 @@ object TransferQueueRepository {
     private val _serverRunning = MutableStateFlow(false)
     val serverRunning: StateFlow<Boolean> = _serverRunning.asStateFlow()
 
+    /** Set when HTTPS was requested but TLS could not bind. Cleared on the next start. */
+    private val _tlsError = MutableStateFlow<String?>(null)
+    val tlsError: StateFlow<String?> = _tlsError.asStateFlow()
+
     /** When true, an active LAN send holds between chunks and no new item starts. */
     private val _paused = MutableStateFlow(false)
     val paused: StateFlow<Boolean> = _paused.asStateFlow()
@@ -75,6 +79,7 @@ object TransferQueueRepository {
         if (appContext != null) return
         val ctx = context.applicationContext
         appContext = ctx
+        HistoryStore.init(ctx)
         val restored = readPersisted(ctx)
         // Copies made for temporary share grants are kept until the queue entry is
         // removed. Anything else in the folder is a leftover from a crash.
@@ -144,9 +149,9 @@ object TransferQueueRepository {
     /** Clears only the items that belong to one section (for example the PC list). */
     @Synchronized
     fun clearSource(source: String) {
-        val removed = _queue.value.filter { it.source == source }
+        val removed = _queue.value.filter { it.source == source || it.shared }
         if (removed.isEmpty()) return
-        _queue.value = _queue.value.filterNot { it.source == source }
+        _queue.value = _queue.value.filterNot { it.source == source || it.shared }
         removed.forEach { incognitoIds.remove(it.id) }
         if (_queue.value.isEmpty()) setPausedInternal(false)
         bump()
@@ -163,7 +168,9 @@ object TransferQueueRepository {
             if (item.id == id) {
                 val next = item.copy(
                     status = status,
-                    error = if (status == QueuedItem.STATUS_FAILED) item.error else null
+                    error = if (status == QueuedItem.STATUS_FAILED) item.error else null,
+                    speedBps = 0L,
+                    etaSeconds = 0L
                 )
                 if (next != item) {
                     changed = true
@@ -177,17 +184,41 @@ object TransferQueueRepository {
         }
         if (!changed) return
         _queue.value = updated
+        if (status == QueuedItem.STATUS_COMPLETED ||
+            status == QueuedItem.STATUS_SENT ||
+            status == QueuedItem.STATUS_RECEIVED
+        ) {
+            val ctx = appContext
+            val item = updated.firstOrNull { it.id == id }
+            if (ctx != null && item != null) recordHistory(ctx, item, status)
+        }
         bump()
     }
 
-    /** Stores progress for an active item without touching its status. */
+    /** Writes one finished item into the 48-hour history with its direction and link. */
+    private fun recordHistory(context: Context, item: QueuedItem, status: String) {
+        val direction = when (status) {
+            QueuedItem.STATUS_RECEIVED -> HistoryStore.DIR_RECEIVED
+            else -> HistoryStore.DIR_SENT
+        }
+        val transport = if (item.source == QueuedItem.SOURCE_PC || item.pcSent) "Browser" else "Wi-Fi"
+        HistoryStore.record(context, item, status, direction, transport)
+    }
+
+    /** Stores progress and live stats for an active item without touching its status. */
     @Synchronized
-    fun markProgress(id: String, bytes: Long) {
+    fun markProgress(id: String, bytes: Long, speedBps: Long = 0L, etaSeconds: Long = 0L) {
         var changed = false
         val updated = _queue.value.map { item ->
-            if (item.id == id && item.bytesTransferred != bytes) {
+            if (item.id == id && (item.bytesTransferred != bytes ||
+                    item.speedBps != speedBps || item.etaSeconds != etaSeconds)
+            ) {
                 changed = true
-                item.copy(bytesTransferred = bytes)
+                item.copy(
+                    bytesTransferred = bytes.coerceAtLeast(0L),
+                    speedBps = speedBps.coerceAtLeast(0L),
+                    etaSeconds = etaSeconds.coerceAtLeast(0L)
+                )
             } else {
                 item
             }
@@ -204,7 +235,9 @@ object TransferQueueRepository {
             if (item.id == id) {
                 item.copy(
                     status = QueuedItem.STATUS_FAILED,
-                    error = reason?.takeIf { it.isNotBlank() } ?: "Transfer failed"
+                    error = reason?.takeIf { it.isNotBlank() } ?: "Transfer failed",
+                    speedBps = 0L,
+                    etaSeconds = 0L
                 )
             } else {
                 item
@@ -222,13 +255,51 @@ object TransferQueueRepository {
                 item.copy(
                     status = QueuedItem.STATUS_COMPLETED,
                     bytesTransferred = if (item.sizeBytes > 0L) item.sizeBytes else item.bytesTransferred,
-                    error = null
+                    error = null,
+                    speedBps = 0L,
+                    etaSeconds = 0L,
+                    phoneSent = if (item.shared) true else item.phoneSent
                 )
             } else {
                 item
             }
         }
         _queue.value = updated
+        val ctx = appContext
+        val item = updated.firstOrNull { it.id == id }
+        if (ctx != null && item != null) {
+            recordHistory(ctx, item, QueuedItem.STATUS_COMPLETED)
+        }
+        bump()
+    }
+
+    /**
+     * Records that a shared PC-tab item was pulled by the PC browser. The item stays in
+     * the queue for the phone tab, and a history entry is written.
+     */
+    @Synchronized
+    fun markPcSent(id: String) {
+        var updatedItem: QueuedItem? = null
+        val updated = _queue.value.map { item ->
+            if (item.id == id && (item.shared || item.source == QueuedItem.SOURCE_PC)) {
+                val next = item.copy(
+                    pcSent = true,
+                    status = if (QueuedItem.isCompleted(item.status)) item.status else QueuedItem.STATUS_QUEUED,
+                    bytesTransferred = if (item.sizeBytes > 0L) item.sizeBytes else item.bytesTransferred,
+                    speedBps = 0L,
+                    etaSeconds = 0L,
+                    error = null
+                )
+                updatedItem = next
+                next
+            } else {
+                item
+            }
+        }
+        val changed = updatedItem ?: return
+        _queue.value = updated
+        val ctx = appContext
+        if (ctx != null) recordHistory(ctx, changed, QueuedItem.STATUS_SENT)
         bump()
     }
 
@@ -255,7 +326,10 @@ object TransferQueueRepository {
         val reset = item.copy(
             status = QueuedItem.STATUS_QUEUED,
             error = null,
-            bytesTransferred = 0L
+            bytesTransferred = 0L,
+            speedBps = 0L,
+            etaSeconds = 0L,
+            phoneSent = if (item.shared) false else item.phoneSent
         )
         val without = list.filterNot { it.id == id }
         val insertAt = without.indexOfFirst { QueuedItem.isActive(it.status) }
@@ -272,7 +346,10 @@ object TransferQueueRepository {
         val reset = item.copy(
             status = QueuedItem.STATUS_QUEUED,
             error = null,
-            bytesTransferred = 0L
+            bytesTransferred = 0L,
+            speedBps = 0L,
+            etaSeconds = 0L,
+            phoneSent = if (item.shared) false else item.phoneSent
         )
         val without = list.filterNot { it.id == id }
         val insertAt = without.indexOfFirst { QueuedItem.isActive(it.status) }
@@ -312,6 +389,12 @@ object TransferQueueRepository {
         val pin = generatePin()
         _sessionPin.value = pin
         return pin
+    }
+
+    fun setTlsError(message: String?) {
+        if (_tlsError.value == message) return
+        _tlsError.value = message
+        revision++
     }
 
     fun setServerRunning(running: Boolean) {
@@ -390,6 +473,11 @@ object TransferQueueRepository {
                         .put("bytesTransferred", item.bytesTransferred)
                         .put("error", item.error ?: JSONObject.NULL)
                         .put("source", item.source)
+                        .put("speedBps", item.speedBps)
+                        .put("etaSeconds", item.etaSeconds)
+                        .put("shared", item.shared)
+                        .put("pcSent", item.pcSent)
+                        .put("phoneSent", item.phoneSent)
                 )
             }
 
@@ -440,7 +528,12 @@ object TransferQueueRepository {
                         QueuedItem.SOURCE_PC
                     } else {
                         QueuedItem.SOURCE_PHONE
-                    }
+                    },
+                    speedBps = obj.optLong("speedBps", 0L),
+                    etaSeconds = obj.optLong("etaSeconds", 0L),
+                    shared = obj.optBoolean("shared", false),
+                    pcSent = obj.optBoolean("pcSent", false),
+                    phoneSent = obj.optBoolean("phoneSent", false)
                 )
             }
             items

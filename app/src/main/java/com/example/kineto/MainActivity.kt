@@ -26,12 +26,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import com.example.kineto.clipboard.ClipboardHandoff
+import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyTransferManager
 import com.example.kineto.network.UsbLink
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.repository.HistoryStore
 import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.transfer.DirectionalTransferOverlay
 import com.example.kineto.ui.QueuedItemsScreen
+import com.example.kineto.update.UpdateScheduler
 import com.example.kineto.ui.theme.KinetoTheme
 import com.example.kineto.ui.theme.LocalGroupedColors
 import com.example.kineto.viewmodel.QueueViewModel
@@ -83,6 +86,10 @@ class MainActivity : ComponentActivity() {
         TransferQueueRepository.init(this)
         // Brings back the finished transfers, so "Recent" survives a restart.
         NearbyTransferManager.init(this)
+        // Loads the last-48-hour history and prunes older records.
+        HistoryStore.init(this)
+        // Schedules the quiet 12-hour GitHub release check.
+        UpdateScheduler.schedule(this)
 
         // The notification permission is asked on the first Start tap, not on a cold
         // launch, so the app opens without a system dialog.
@@ -201,6 +208,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // A real close clears both active queues. File pickers and NFC intents only
+        // pause or reuse this activity, so they do not reach this path.
+        if (isFinishing && !isChangingConfigurations) {
+            TransferQueueRepository.clear()
+        }
         if (usbReceiverRegistered) {
             runCatching { unregisterReceiver(usbReceiver) }
             usbReceiverRegistered = false
@@ -208,38 +220,70 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    /** Extracts shared files or text from ACTION_SEND and queues them. */
+    /** Extracts shared files or text from ACTION_SEND / ACTION_SEND_MULTIPLE and queues them. */
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+
+        val uris = extractSharedUris(intent)
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                // Keep the grant right now: the activity may already be open, and some
+                // providers revoke temporary access as soon as this callback returns.
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
                 }
-                if (uri != null) {
-                    viewModel.enqueue(this, uri, intent.type)
-                } else {
-                    // Text shared from another app becomes a small .txt file, so it can
-                    // travel the same way as every other item.
-                    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-                    if (!text.isNullOrBlank()) viewModel.enqueueText(this, text)
+                viewModel.enqueue(
+                    this,
+                    uri,
+                    intent.type,
+                    QueuedItem.SOURCE_PHONE,
+                    shared = true
+                )
+            }
+            return
+        }
+
+        if (action == Intent.ACTION_SEND) {
+            // Text shared from another app becomes a small .txt file, so it can
+            // travel the same way as every other item.
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            if (!text.isNullOrBlank()) viewModel.enqueueText(this, text)
+        }
+    }
+
+    /** Reads EXTRA_STREAM first, then falls back to ClipData for gallery and file apps. */
+    private fun extractSharedUris(intent: Intent): List<Uri> {
+        val found = LinkedHashSet<Uri>()
+        val extra = runCatching { intent.extras?.get(Intent.EXTRA_STREAM) }.getOrNull()
+        when (extra) {
+            is Uri -> found += extra
+            is Iterable<*> -> extra.forEach { value ->
+                when (value) {
+                    is Uri -> found += value
+                    is String -> Uri.parse(value)?.let { found += it }
                 }
             }
-
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val uris: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            is Array<*> -> extra.forEach { value ->
+                when (value) {
+                    is Uri -> found += value
+                    is String -> Uri.parse(value)?.let { found += it }
                 }
-                uris?.forEach { uri ->
-                    viewModel.enqueue(this, uri, intent.type)
+            }
+            is String -> Uri.parse(extra)?.let { found += it }
+        }
+        if (found.isEmpty()) {
+            val clip = intent.clipData
+            if (clip != null) {
+                for (index in 0 until clip.itemCount) {
+                    clip.getItemAt(index)?.uri?.let { found += it }
                 }
             }
         }
+        return found.toList()
     }
 }

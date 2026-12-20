@@ -9,6 +9,8 @@ import com.example.kineto.service.KinetoServerService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -37,10 +39,53 @@ object LanInbox {
     /** How long an unanswered one-tap trust prompt stays up. */
     const val TRUST_WINDOW_MS = 60_000L
 
-    /** "Accept once" lasts for this browser/server session. */
-    private const val ONCE_TTL_MS = 12L * 60 * 60 * 1000
-
     private const val TAG = "LanInbox"
+
+    /** Percent-encoded traversal or null-byte markers that must never reach a path. */
+    private val ENCODED_PATH_TRICK = Regex("(?i)(%2e|%2f|%5c|%00)")
+
+    /**
+     * True when [raw] is a safe single file name: no path separators, no "..",
+     * no encoded traversal and no absolute/drive path prefix.
+     */
+    fun isSafeIncomingName(raw: String): Boolean {
+        val value = raw.trim()
+        if (value.isEmpty() || value.length > 255) return false
+        if (value.contains('\u0000')) return false
+        if (ENCODED_PATH_TRICK.containsMatchIn(value)) return false
+        val decoded = runCatching { URLDecoder.decode(value, "UTF-8") }.getOrNull() ?: return false
+        if (decoded.contains('\u0000')) return false
+        if (decoded.contains('/') || decoded.contains('\\')) return false
+        if (decoded == "." || decoded == "..") return false
+        if (Regex("^[A-Za-z]:").containsMatchIn(decoded)) return false
+        if (value.startsWith("/") || value.startsWith("\\")) return false
+        return true
+    }
+
+    /**
+     * Resolves [rawRelative] inside [inboxRoot] and proves the normalized result stays
+     * under the root. Returns null for "../", encoded traversal or absolute paths.
+     */
+    fun safeResolveInInbox(inboxRoot: File, rawRelative: String): File? {
+        val value = rawRelative.trim()
+        if (value.isEmpty() || value.length > 512) return null
+        if (value.contains('\u0000') || ENCODED_PATH_TRICK.containsMatchIn(value)) return null
+        val decoded = runCatching { URLDecoder.decode(value, "UTF-8") }.getOrNull() ?: return null
+        if (decoded.contains('\u0000') || decoded.startsWith("/") || decoded.startsWith("\\")) {
+            return null
+        }
+        val segments = decoded.split('/', '\\')
+        if (segments.any { it == ".." || it.isEmpty() || it == "." }) return null
+        val candidate = File(inboxRoot, decoded)
+        if (candidate.isAbsolute) return null
+        return try {
+            val rootPath = inboxRoot.toPath().toAbsolutePath().normalize()
+            val targetPath = candidate.toPath().toAbsolutePath().normalize()
+            if (targetPath != rootPath && targetPath.startsWith(rootPath)) candidate else null
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     /** One-tap answers on the trust prompt. */
     enum class TrustChoice { ALWAYS, ONCE, DECLINE }
@@ -95,15 +140,6 @@ object LanInbox {
     private val answers = ConcurrentHashMap<String, Boolean>()
     private val askedAt = ConcurrentHashMap<String, Long>()
 
-    /** PC client ids allowed for this session by "Accept once". */
-    private val onceApproved = ConcurrentHashMap<String, Long>()
-
-    /** PC client ids the user declined; only an explicit retry clears this. */
-    private val declinedPcs = ConcurrentHashMap<String, Long>()
-
-    /** PC client id -> prompt id currently shown on the phone. */
-    private val pcPromptByClient = ConcurrentHashMap<String, String>()
-
     /** Called by [KinetoServerService] once its socket is bound on [LISTEN_HOST]. */
     fun noteServerStarted(port: Int = DEFAULT_PORT) {
         activePort = port
@@ -115,21 +151,13 @@ object LanInbox {
     /** Called when the server stops, so callers know the socket is gone. */
     fun noteServerStopped() {
         serverListening = false
-        // A stopped server cannot serve a session, so one-time approvals are gone too.
-        onceApproved.clear()
-        declinedPcs.clear()
         synchronized(promptLock) {
             val iterator = pendingPrompts.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (entry.value.kind == KIND_PC) {
-                    iterator.remove()
-                } else {
-                    askedAt.putIfAbsent(entry.key, entry.value.at)
-                    answers[entry.key] = false
-                }
+                askedAt.putIfAbsent(entry.key, entry.value.at)
+                answers[entry.key] = false
             }
-            pcPromptByClient.clear()
             _trustPrompt.value = pendingPrompts.values.firstOrNull()
         }
     }
@@ -197,26 +225,6 @@ object LanInbox {
             found
         }
         val app = context.applicationContext
-        if (prompt.kind == KIND_PC) {
-            val clientId = prompt.deviceId
-            when (choice) {
-                TrustChoice.ALWAYS -> {
-                    AppPreferences.trustDevice(app, clientId, prompt.deviceName, KIND_PC)
-                    onceApproved.remove(clientId)
-                    declinedPcs.remove(clientId)
-                }
-                TrustChoice.ONCE -> {
-                    onceApproved[clientId] = System.currentTimeMillis() + ONCE_TTL_MS
-                    declinedPcs.remove(clientId)
-                }
-                TrustChoice.DECLINE -> {
-                    declinedPcs[clientId] = System.currentTimeMillis()
-                }
-            }
-            pcPromptByClient.remove(clientId)
-            return
-        }
-
         val accepted = choice != TrustChoice.DECLINE
         if (choice == TrustChoice.ALWAYS) {
             if (prompt.deviceId.isNotBlank()) {
@@ -229,61 +237,11 @@ object LanInbox {
         decide(prompt.id, accepted)
     }
 
-    /**
-     * Called by the PC trust-status route. Returns "trusted", "pending", "declined" or
-     * "unknown". An unknown client gets a 60-second prompt on the phone.
-     */
-    fun pcTrustState(context: Context, clientId: String, clientName: String): String {
-        val id = clientId.trim().take(128)
-        if (id.isEmpty()) return "unknown"
-        synchronizePrompts()
-        if (AppPreferences.isTrustedDevice(context, id)) return "trusted"
-        val onceUntil = onceApproved[id] ?: 0L
-        if (onceUntil > System.currentTimeMillis()) return "trusted"
-        if (onceUntil > 0L && onceUntil <= System.currentTimeMillis()) onceApproved.remove(id)
-
-        synchronized(promptLock) {
-            val existingId = pcPromptByClient[id]
-            if (existingId != null && pendingPrompts.containsKey(existingId)) return "pending"
-            if (declinedPcs.containsKey(id)) return "declined"
-
-            val now = System.currentTimeMillis()
-            val prompt = TrustPrompt(
-                id = "pc-" + UUID.randomUUID(),
-                deviceId = id,
-                deviceName = clientName.trim().take(40).ifBlank { "PC browser" },
-                kind = KIND_PC,
-                at = now,
-                expiresAt = now + TRUST_WINDOW_MS
-            )
-            pendingPrompts[prompt.id] = prompt
-            pcPromptByClient[id] = prompt.id
-            _trustPrompt.value = pendingPrompts.values.firstOrNull()
-        }
-        return "pending"
-    }
-
-    /** Clears a previous decline and raises a fresh prompt for this PC browser. */
-    fun requestPcTrust(context: Context, clientId: String, clientName: String): String {
-        val id = clientId.trim().take(128)
-        if (id.isEmpty()) return "unknown"
-        declinedPcs.remove(id)
-        synchronized(promptLock) {
-            pcPromptByClient.remove(id)?.let { pendingPrompts.remove(it) }
-            syncPromptLocked()
-        }
-        return pcTrustState(context, id, clientName)
-    }
-
-    /** True when this PC client id is trusted already (Always trust or Accept once). */
+    /** True when this PC browser id is in the Trusted devices list. */
     fun isClientTrusted(context: Context, clientId: String): Boolean {
         val id = clientId.trim()
         if (id.isEmpty()) return false
-        if (AppPreferences.isTrustedDevice(context, id)) return true
-        val until = onceApproved[id] ?: return false
-        if (until > System.currentTimeMillis()) return true
-        onceApproved.remove(id)
-        return false
+        return AppPreferences.isTrustedDevice(context, id)
     }
 
     /** Drops prompts whose 60-second window ran out. */
@@ -343,14 +301,7 @@ object LanInbox {
 
     /** A prompt that timed out counts as a decline. Caller holds [promptLock]. */
     private fun expirePromptLocked(prompt: TrustPrompt) {
-        if (prompt.kind == KIND_PC) {
-            declinedPcs[prompt.deviceId] = System.currentTimeMillis()
-            if (pcPromptByClient[prompt.deviceId] == prompt.id) {
-                pcPromptByClient.remove(prompt.deviceId)
-            }
-        } else {
-            askedAt.putIfAbsent(prompt.id, prompt.at)
-            answers[prompt.id] = false
-        }
+        askedAt.putIfAbsent(prompt.id, prompt.at)
+        answers[prompt.id] = false
     }
 }

@@ -214,7 +214,9 @@ class TapShareActivity : ComponentActivity() {
         val offer = targetOffer ?: return
         val host = offer.host ?: return
         // NFC tap handshake completed: mark the next session for the Portal Warp.
-        PortalWarp.markNfcTap(outgoing = true)
+        if (!AppPreferences.disablePeerShareAnimations.value) {
+            PortalWarp.markNfcTap(outgoing = true)
+        }
         NearbyTransferService.startIfPermitted(this)
         val accepted = NearbyTransferManager.startTapSendLan(
             context = this,

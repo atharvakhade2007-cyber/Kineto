@@ -20,6 +20,9 @@ local.properties
 *.jks
 *.keystore
 keystore.properties
+signing.properties
+*.p12
+*.pfx
 workspace.dsl
 
 .github/copilot-instructions.md

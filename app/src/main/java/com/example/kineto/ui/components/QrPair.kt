@@ -51,6 +51,7 @@ import com.google.mlkit.vision.common.InputImage
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import com.example.kineto.prefs.AppPreferences
 
 /** What a Kineto pairing code carries: the same handshake fields as an NFC tap. */
 data class QrOffer(
@@ -188,6 +189,12 @@ fun QrScannerView(
     // the scanned code to the caller. One-shot, never a looping radar.
     LaunchedEffect(pendingCode) {
         val code = pendingCode ?: return@LaunchedEffect
+        if (AppPreferences.disablePeerShareAnimations.value) {
+            lockAnim.snapTo(1f)
+            collapseAnim.snapTo(1f)
+            onCodeState.value(code)
+            return@LaunchedEffect
+        }
         lockAnim.animateTo(1f, tween(durationMillis = 170))
         collapseAnim.animateTo(1f, tween(durationMillis = 230))
         onCodeState.value(code)

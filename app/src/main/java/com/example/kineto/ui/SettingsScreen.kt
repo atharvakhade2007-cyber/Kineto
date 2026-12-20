@@ -49,6 +49,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,10 +63,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.kineto.BuildConfig
 import com.example.kineto.discovery.QuickSettingsTiles
 import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.service.ServerAuth
 import com.example.kineto.ui.components.AppleRow
 import com.example.kineto.ui.components.ChevronLeft
 import com.example.kineto.ui.components.GroupSection
@@ -75,8 +78,12 @@ import com.example.kineto.ui.components.RowAction
 import com.example.kineto.ui.components.pressBounce
 import com.example.kineto.ui.theme.AppMotion
 import com.example.kineto.ui.theme.LocalGroupedColors
+import com.example.kineto.update.UpdateChecker
 import com.example.kineto.viewmodel.QueueViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Calm Apple-style settings: short one-line rows inside quiet #111111 blocks, 0.5 dp
@@ -103,9 +110,13 @@ internal fun SettingsScreen(
     val autoOrganize by AppPreferences.autoOrganizeFiles.collectAsState()
     val incognito by AppPreferences.incognitoMode.collectAsState()
     val overlayAnimation by AppPreferences.overlayAnimation.collectAsState()
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
+    val disablePeerShareAnimations by AppPreferences.disablePeerShareAnimations.collectAsState()
     val forceDark by AppPreferences.forceDark.collectAsState()
     val saveTree by AppPreferences.saveTreeUri.collectAsState()
+    val guestTtl by AppPreferences.guestTtlMinutes.collectAsState()
+    val pcClipboardSync by AppPreferences.pcClipboardSync.collectAsState()
+    val idleStop by AppPreferences.idleStopMinutes.collectAsState()
+    val certRotated by AppPreferences.certRotatedNotice.collectAsState()
 
     val keepAfterDownload by queue.keepAfterDownload.collectAsState()
     val useHttps by queue.useHttps.collectAsState()
@@ -118,6 +129,9 @@ internal fun SettingsScreen(
 
     var showNameEditor by remember { mutableStateOf(false) }
     var nameDraft by remember { mutableStateOf("") }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var checkingUpdates by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val folderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -133,6 +147,11 @@ internal fun SettingsScreen(
         }
     }
     var tick by remember { mutableStateOf(0) }
+    val untrustedNetwork = remember(tick) {
+        runCatching {
+            NetworkMonitor(context.applicationContext).isUntrustedNetwork()
+        }.getOrDefault(false)
+    }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     BackHandler { onBack() }
@@ -207,13 +226,13 @@ internal fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val backInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .pressBounce(backInteraction, pressedScale = 0.85f)
                     .clickable(
@@ -229,7 +248,9 @@ internal fun SettingsScreen(
             Text(
                 text = "Settings",
                 style = MaterialTheme.typography.displayLarge,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 4.dp)
             )
         }
 
@@ -275,13 +296,6 @@ internal fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
-                        title = "Reduce motion",
-                        subtitle = null,
-                        checked = reduceMotion,
-                        onCheckedChange = { AppPreferences.setReduceMotion(context, it) }
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                    SettingsSwitchRow(
                         title = "Animate over other apps",
                         subtitle = null,
                         checked = overlayAnimation,
@@ -299,12 +313,19 @@ internal fun SettingsScreen(
                             AppPreferences.setOverlayAnimation(context, enabled)
                         }
                     )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Remove sharing animations",
+                        subtitle = "Skips Tap, QR, and Wi-Fi/Bluetooth share animations only. General UI transitions stay on.",
+                        checked = disablePeerShareAnimations,
+                        onCheckedChange = { AppPreferences.setDisablePeerShareAnimations(context, it) }
+                    )
                 }
             }
 
             // ---------------------------------------------------------- phone to phone
             item {
-                GroupSection(title = "PHONE TO PHONE") {
+                GroupSection(title = "NEARBY PHONES") {
                     SettingsSwitchRow(
                         title = "Visible now",
                         subtitle = null,
@@ -482,7 +503,7 @@ internal fun SettingsScreen(
                                             )
                                             Text(
                                                 text = if (device.kind == AppPreferences.DEVICE_KIND_PC) {
-                                                    "PC browser"
+                                                    "Browser"
                                                 } else {
                                                     "Phone"
                                                 },
@@ -524,7 +545,7 @@ internal fun SettingsScreen(
 
             // ---------------------------------------------------------- PC browser
             item {
-                GroupSection(title = "PC BROWSER") {
+                GroupSection(title = "BROWSER") {
                     AppleRow {
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -562,6 +583,110 @@ internal fun SettingsScreen(
                             }
                         )
                     }
+                    if (untrustedNetwork) {
+                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                        AppleRow {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(grouped.onPill)
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Untrusted network",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "Hotspot or unknown network. Guest access expires.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = grouped.onPill
+                                    )
+                                }
+                            }
+                            RowAction(
+                                text = "Revoke guests",
+                                onClick = {
+                                    ServerAuth.revokeGuests()
+                                    nearby.showMessage("Guest sessions revoked.")
+                                }
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    AppleRow {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Guest access timer",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "$guestTtl minutes, then the guest session expires",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill
+                            )
+                        }
+                        RowAction(
+                            text = "$guestTtl min",
+                            onClick = {
+                                val options = listOf(5, 15, 30, 60)
+                                val next = options.firstOrNull { it > guestTtl } ?: options.first()
+                                AppPreferences.setGuestTtlMinutes(context, next)
+                            }
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    AppleRow {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Idle auto-stop",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = if (idleStop == 0) {
+                                    "Never stops by itself"
+                                } else {
+                                    "Stops after $idleStop minutes with no transfers"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill
+                            )
+                        }
+                        RowAction(
+                            text = if (idleStop == 0) "Off" else "$idleStop min",
+                            onClick = {
+                                val options = listOf(0, 5, 15, 30, 60)
+                                val next = options.firstOrNull { it > idleStop } ?: options.first()
+                                AppPreferences.setIdleStopMinutes(context, next)
+                            }
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    AppleRow {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Revoke sessions",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "Signs out every Browser right now",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill
+                            )
+                        }
+                        RowAction(
+                            text = "Revoke",
+                            onClick = {
+                                ServerAuth.revokeAll(context)
+                                nearby.showMessage("All Browser sessions revoked.")
+                            }
+                        )
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
                         title = "Keep files after download",
@@ -572,7 +697,7 @@ internal fun SettingsScreen(
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
                         title = "Use HTTPS",
-                        subtitle = "The browser warns until you trust the phone certificate",
+                        subtitle = "On by default. The browser warns until you trust the phone certificate",
                         checked = useHttps,
                         onCheckedChange = { queue.setUseHttps(context, it) }
                     )
@@ -583,6 +708,38 @@ internal fun SettingsScreen(
                         checked = clipboardHandoff,
                         onCheckedChange = { AppPreferences.setClipboardHandoff(context, it) }
                     )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Clipboard sync with PC",
+                        subtitle = "Off by default. The PC page needs a session and this switch.",
+                        checked = pcClipboardSync,
+                        onCheckedChange = { AppPreferences.setPcClipboardSync(context, it) }
+                    )
+                    if (certRotated) {
+                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                        AppleRow {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Certificate updated",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = "The HTTPS fingerprint changed. Verify it on your PC before you continue.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                            RowAction(
+                                text = "Dismiss",
+                                onClick = {
+                                    AppPreferences.setCertRotatedNotice(context, false)
+                                }
+                            )
+                        }
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     Column(
                         modifier = Modifier
@@ -723,10 +880,52 @@ internal fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = versionName(context),
+                            text = BuildConfig.VERSION_NAME,
                             style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace,
                             color = grouped.onPill
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    AppleRow {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Check for updates",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            updateStatus?.let { status ->
+                                Text(
+                                    text = status,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                        }
+                        RowAction(
+                            text = if (checkingUpdates) "Checking\u2026" else "Check",
+                            onClick = {
+                                if (!checkingUpdates) {
+                                    checkingUpdates = true
+                                    updateStatus = "Checking GitHub\u2026"
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            UpdateChecker.checkForUpdates(context.applicationContext)
+                                        }
+                                        checkingUpdates = false
+                                        updateStatus = when (result) {
+                                            is UpdateChecker.CheckResult.Available ->
+                                                "Kineto v${result.release.version} is available."
+                                            UpdateChecker.CheckResult.UpToDate ->
+                                                "You're up to date."
+                                            UpdateChecker.CheckResult.Failed ->
+                                                "Could not check for updates."
+                                        }
+                                    }
+                                }
+                            }
                         )
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
@@ -821,6 +1020,3 @@ private fun SettingsSwitchRow(
     }
 }
 
-private fun versionName(context: Context): String = runCatching {
-    context.packageManager.getPackageInfo(context.packageName, 0).versionName
-}.getOrNull() ?: "1.1"

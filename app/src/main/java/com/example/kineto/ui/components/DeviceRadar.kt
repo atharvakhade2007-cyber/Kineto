@@ -200,7 +200,6 @@ private fun DeviceTile(
  */
 @Composable
 private fun LaserRing(modifier: Modifier = Modifier) {
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
     val spin by rememberInfiniteTransition(label = "laser").animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -210,17 +209,7 @@ private fun LaserRing(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val radius = size.minDimension / 2f - 2.dp.toPx()
         val center = Offset(size.width / 2f, size.height / 2f)
-        val angle = if (reduceMotion) 0f else spin
-        if (reduceMotion) {
-            drawCircle(
-                color = LaserCyan.copy(alpha = 0.55f),
-                radius = radius,
-                center = center,
-                style = Stroke(width = 2.dp.toPx())
-            )
-            return@Canvas
-        }
-        rotateCanvas(degrees = angle, pivot = center) {
+        rotateCanvas(degrees = spin, pivot = center) {
             val brush = Brush.sweepGradient(
                 colors = listOf(
                     Color.Transparent,
@@ -259,7 +248,6 @@ private fun LaserRing(modifier: Modifier = Modifier) {
 @Composable
 private fun SearchingSpinner(active: Boolean) {
     val grouped = LocalGroupedColors.current
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
     val angle by rememberInfiniteTransition(label = "search").animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -277,7 +265,7 @@ private fun SearchingSpinner(active: Boolean) {
         Canvas(
             modifier = Modifier
                 .size(22.dp)
-                .rotate(if (active && !reduceMotion) angle else 0f)
+                .rotate(if (active) angle else 0f)
         ) {
             drawArc(
                 color = grouped.brand,

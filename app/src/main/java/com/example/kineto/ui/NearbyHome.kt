@@ -279,6 +279,10 @@ fun NearbyHome(
     var showScanner by remember { mutableStateOf(false) }
     var pendingQrPeer by remember { mutableStateOf<LanPeer?>(null) }
     var qrCode by remember { mutableStateOf<String?>(null) }
+    // QR visibility latch: opening My QR turns visibility on while this flag is false.
+    // Only a completed scan keeps visibility on after the sheet closes.
+    var qrVisibilityArmed by remember { mutableStateOf(false) }
+    var qrConnectionEstablished by remember { mutableStateOf(false) }
     var showSetup by remember { mutableStateOf(false) }
     var showNameEditor by remember { mutableStateOf(false) }
     var nameDraft by remember { mutableStateOf("") }
@@ -301,7 +305,7 @@ fun NearbyHome(
     val direction = AppPreferences.flowDirection.value
     // The Phone tab only shows phone-to-phone items. Pending/failed entries are the
     // send candidates; completed and received entries are listed as shared files below.
-    val phoneFiles = queuedFiles.filter { it.source == QueuedItem.SOURCE_PHONE }
+    val phoneFiles = queuedFiles.filter { it.source == QueuedItem.SOURCE_PHONE || it.shared }
     val sendableFiles = phoneFiles.filter {
         QueuedItem.isPending(it.status) || it.status == QueuedItem.STATUS_FAILED
     }
@@ -313,8 +317,23 @@ fun NearbyHome(
     // auto-accept window open while the code is on screen.
     LaunchedEffect(showPairSheet, pairTab) {
         if (!showPairSheet || pairTab != 0) {
+            // Closed without a completed connection: turn visibility back off now.
+            if (qrVisibilityArmed && !qrConnectionEstablished) {
+                viewModel.setVisible(context, false)
+            }
+            qrVisibilityArmed = false
+            qrConnectionEstablished = false
             qrCode = null
             return@LaunchedEffect
+        }
+        // Opening My QR enables visibility and starts with the connection flag false.
+        qrConnectionEstablished = false
+        qrVisibilityArmed = true
+        val qrMonitor = NetworkMonitor(context.applicationContext)
+        if (qrMonitor.hasLanAddress()) {
+            viewModel.setVisibleOnLan(context)
+        } else {
+            viewModel.setVisible(context, true)
         }
         // My QR needs the receiver server on 0.0.0.0 before the code is shown.
         LanInbox.ensureServer(context.applicationContext)
@@ -344,6 +363,38 @@ fun NearbyHome(
                 qrCode = null
             }
             delay(15_000)
+        }
+    }
+
+    // Short handshake timeout: no scan connection in time turns QR visibility off.
+    LaunchedEffect(qrVisibilityArmed, qrConnectionEstablished) {
+        if (!qrVisibilityArmed || qrConnectionEstablished) return@LaunchedEffect
+        delay(20_000L)
+        if (qrVisibilityArmed && !qrConnectionEstablished) {
+            viewModel.setVisible(context, false)
+            qrVisibilityArmed = false
+            viewModel.showMessage("QR timed out. Close and open My QR again.")
+        }
+    }
+
+    // A scan or a connected phone while the QR is open keeps visibility on.
+    LaunchedEffect(connected, transfers) {
+        if (showPairSheet && pairTab == 0 &&
+            (connected != null || transfers.any {
+                it.state == NearbyTransferManager.State.ACTIVE
+            })
+        ) {
+            qrConnectionEstablished = true
+        }
+    }
+
+    val qrArmedNow = androidx.compose.runtime.rememberUpdatedState(qrVisibilityArmed)
+    val qrConnectedNow = androidx.compose.runtime.rememberUpdatedState(qrConnectionEstablished)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (qrArmedNow.value && !qrConnectedNow.value) {
+                viewModel.setVisible(context.applicationContext, false)
+            }
         }
     }
 
@@ -465,7 +516,7 @@ fun NearbyHome(
     fun startNfcTap() {
         val activity = context as? Activity
         if (activity == null) {
-            viewModel.showMessage("NFC tap needs the app open on screen.")
+            viewModel.showMessage("Tap needs the app open on screen.")
             return
         }
         if (!NfcTapHandshakeManager.isEnabled(context)) {
@@ -493,7 +544,9 @@ fun NearbyHome(
                 NfcTapHandshakeManager.clearPreferredService(activity)
                 val host = offer.host
                 // NFC tap handshake completed: mark the next session for the Portal Warp.
-                PortalWarp.markNfcTap(outgoing = true)
+                if (!AppPreferences.disablePeerShareAnimations.value) {
+                    PortalWarp.markNfcTap(outgoing = true)
+                }
                 if (!host.isNullOrBlank() && offer.port > 0) {
                     viewModel.sendToLan(
                         context,
@@ -633,6 +686,7 @@ fun NearbyHome(
             host = qrOffer.host,
             port = qrOffer.port
         )
+        qrConnectionEstablished = true
         showPairSheet = false
         PortalWarp.cancelPending()
         if (shareUris.isEmpty()) {
@@ -741,7 +795,7 @@ fun NearbyHome(
                             selectedTileJob?.cancel()
                             selectedTileJob = scope.launch {
                                 // Short laser trace on the picked tile, then send.
-                                delay(260)
+                                delay(if (AppPreferences.disablePeerShareAnimations.value) 0L else 260L)
                                 PortalWarp.cancelPending()
                                 viewModel.sendTo(context, device, shareUris, direction)
                                 choosingDevice = false
@@ -755,7 +809,7 @@ fun NearbyHome(
                             selectedTileKey = key
                             selectedTileJob?.cancel()
                             selectedTileJob = scope.launch {
-                                delay(260)
+                                delay(if (AppPreferences.disablePeerShareAnimations.value) 0L else 260L)
                                 PortalWarp.cancelPending()
                                 viewModel.sendToLan(context, peer, shareUris, direction)
                                 choosingDevice = false
@@ -783,7 +837,7 @@ fun NearbyHome(
                         showPairSheet = true
                     })
                     PairingPill(
-                        label = if (nfcListening) "Waiting" else "NFC Tap",
+                        label = if (nfcListening) "Waiting" else "Tap",
                         enabled = nfcAvailable,
                         onClick = { startNfcTap() }
                     )
@@ -837,7 +891,7 @@ fun NearbyHome(
                         }
                     }
                     Box {
-                        RowAction(onClick = { pickMenu = true }, text = "Choose")
+                        RowAction(onClick = { pickMenu = true }, text = "Add files")
                         DropdownMenu(
                             expanded = pickMenu,
                             onDismissRequest = { pickMenu = false }
@@ -874,6 +928,7 @@ fun NearbyHome(
                                 mimeType = item.mimeType,
                                 sizeBytes = item.sizeBytes,
                                 uri = item.contentUri,
+                                badge = if (item.shared && item.pcSent) "Sent to PC" else null,
                                 onPreview = {
                                     previewFile = PreviewTarget(
                                         item.contentUri,
@@ -1550,7 +1605,6 @@ private fun RowScope.PairTab(label: String, selected: Boolean, onClick: () -> Un
 @Composable
 private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
     val grouped = LocalGroupedColors.current
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
     val pulse by rememberInfiniteTransition(label = "visible-pulse").animateFloat(
         initialValue = 0.55f,
         targetValue = 1f,
@@ -1560,7 +1614,7 @@ private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
         ),
         label = "visible-dot"
     )
-    val dotAlpha = if (reduceMotion) 1f else pulse
+    val dotAlpha = pulse
     val interaction = remember { MutableInteractionSource() }
 
     Row(
@@ -1675,11 +1729,24 @@ private fun SetupToggle(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 TransferArrow(outgoing = outgoing, color = stateColor)
+                val liveStats = if (active && transfer.totalBytes > 0L) {
+                    val pct = (transfer.progress * 100f).toInt().coerceIn(0, 100)
+                    buildString {
+                        append(" \u00b7 $pct%")
+                        if (transfer.speedBps > 0L) append(" \u00b7 ${nearbySpeed(transfer.speedBps)}")
+                        if (transfer.etaSeconds > 0L) append(" \u00b7 ETA ${nearbyEta(transfer.etaSeconds)}")
+                    }
+                } else {
+                    ""
+                }
                 Text(
                     text = humanBytes(transfer.bytesTransferred) +
-                        if (transfer.totalBytes > 0L) " of ${humanBytes(transfer.totalBytes)}" else "",
+                        if (transfer.totalBytes > 0L) " of ${humanBytes(transfer.totalBytes)}" else "" +
+                        liveStats,
                     style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
-                    color = grouped.onPill
+                    color = grouped.onPill,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1776,7 +1843,6 @@ internal fun TrustPromptDialog() {
     val context = LocalContext.current
     val grouped = LocalGroupedColors.current
     val prompt = LanInbox.trustPrompt.collectAsState().value ?: return
-    val isPc = prompt.kind == LanInbox.KIND_PC
     LaunchedEffect(prompt.id, prompt.expiresAt) {
         val remaining = prompt.expiresAt - System.currentTimeMillis()
         if (remaining > 0L) delay(remaining + 40L)
@@ -1785,7 +1851,7 @@ internal fun TrustPromptDialog() {
 
     fun answer(choice: LanInbox.TrustChoice) {
         LanInbox.answerTrust(context, prompt.id, choice)
-        if (!isPc && choice != LanInbox.TrustChoice.DECLINE) {
+        if (choice != LanInbox.TrustChoice.DECLINE) {
             // Manual accept must open the receive animation too, exactly like an
             // auto-accepted offer does on the server side.
             NearbyTransferManager.beginLanReceive(
@@ -1798,16 +1864,12 @@ internal fun TrustPromptDialog() {
 
     AlertDialog(
         onDismissRequest = { answer(LanInbox.TrustChoice.DECLINE) },
-        title = { Text(if (isPc) "New PC wants to connect" else "Incoming over Wi-Fi") },
+        title = { Text("Incoming over Wi-Fi") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    if (isPc) {
-                        "${prompt.deviceName} wants to connect to this phone."
-                    } else {
-                        "${prompt.deviceName} wants to send " +
-                            if (prompt.fileCount == 1) "1 file." else "${prompt.fileCount} files."
-                    }
+                    "${prompt.deviceName} wants to send " +
+                        if (prompt.fileCount == 1) "1 file." else "${prompt.fileCount} files."
                 )
                 Text(
                     text = "Always trust skips this prompt next time. This closes by itself in 60 seconds.",
@@ -1832,4 +1894,59 @@ internal fun TrustPromptDialog() {
             }
         }
     )
+}
+
+/**
+ * Quiet monochrome prompt shown when the HTTPS certificate was regenerated, so the
+ * user can compare the new SHA-256 fingerprint with the one the PC browser shows.
+ */
+@Composable
+internal fun CertRotationDialog() {
+    val context = LocalContext.current
+    val grouped = LocalGroupedColors.current
+    val show by AppPreferences.certRotatedNotice.collectAsState()
+    if (!show) return
+    val fingerprint by AppPreferences.certFingerprint.collectAsState()
+    AlertDialog(
+        onDismissRequest = { AppPreferences.setCertRotatedNotice(context, false) },
+        title = { Text("HTTPS certificate updated") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("The phone made a new certificate, so the fingerprint changed.")
+                if (fingerprint.isNotBlank()) {
+                    Text(
+                        text = fingerprint,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = grouped.onPill,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "Check that the Browser shows the same fingerprint.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = grouped.onPill
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { AppPreferences.setCertRotatedNotice(context, false) }) {
+                Text("Got it")
+            }
+        }
+    )
+}
+
+private fun nearbySpeed(bps: Long): String {
+    if (bps <= 0L) return "0 MB/s"
+    val mb = bps / 1_000_000.0
+    return if (mb >= 10.0) "%.0f MB/s".format(mb) else "%.1f MB/s".format(mb)
+}
+
+private fun nearbyEta(seconds: Long): String {
+    val value = seconds.coerceAtLeast(0L)
+    val minutes = value / 60L
+    val secs = value % 60L
+    return if (minutes > 0L) "%d:%02d".format(minutes, secs) else "${secs}s"
 }

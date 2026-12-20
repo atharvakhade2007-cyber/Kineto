@@ -136,6 +136,24 @@ class NetworkMonitor(private val context: Context) {
             (name.startsWith("wlan") && name != "wlan0")
     }
 
+    /**
+     * True when the PC link rides on a network that is not the home LAN or USB
+     * tether: a hotspot AP interface or an unknown interface. The UI uses this to
+     * show a quiet "untrusted network" indicator and a one-tap guest revoke.
+     */
+    fun isUntrustedNetwork(): Boolean {
+        val status = currentStatus()
+        val ip = status.ipAddress ?: return false
+        val name = status.interfaceName?.lowercase().orEmpty()
+        if (ip.isBlank()) return false
+        if (status.isUsbTethering) return false
+        val hotspotAp = name.startsWith("ap") || name.contains("swlan") || name.contains("softap")
+        if (hotspotAp) return true
+        val wifi = WIFI_INTERFACE_HINTS.any { name.contains(it) }
+        val ethernet = ETHERNET_INTERFACE_HINTS.any { name.contains(it) }
+        return !wifi && !ethernet
+    }
+
     /** Opens the tethering / wireless settings screen, with fallbacks. */
     fun openTetheringSettings() {
         val candidates = listOf(

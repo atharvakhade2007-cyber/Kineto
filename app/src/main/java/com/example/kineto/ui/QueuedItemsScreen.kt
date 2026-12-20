@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -64,6 +65,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -180,16 +182,21 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var query by remember { mutableStateOf("") }
-    // The PC section only shows files shared from the PC side; phone-to-phone items
-    // live on the Phone tab even though both use one underlying persisted queue.
+    // The PC section shows PC-tab items and items shared into Kineto from other apps;
+    // phone-tab manual items stay isolated to the Phone tab.
     val pcFiles = remember(queue) {
-        queue.filter { it.source == QueuedItem.SOURCE_PC }
+        queue.filter { it.source == QueuedItem.SOURCE_PC || it.shared }
     }
     val visibleQueue = remember(pcFiles, query) {
         if (query.isBlank()) pcFiles
         else pcFiles.filter { it.fileName.contains(query.trim(), ignoreCase = true) }
     }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    // System Back and the edge-swipe gesture close History instead of the app.
+    BackHandler(enabled = showHistory) {
+        showHistory = false
+    }
     var showNotifRationale by remember { mutableStateOf(false) }
     // The text box follows the shared value, but never overwrites what is being typed.
     var clipDraft by remember { mutableStateOf(clipState.text) }
@@ -250,6 +257,11 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     }
 
     val serverUrl = viewModel.serverUrl(status, httpPort = activePort)
+    val sessionPin by viewModel.sessionPin.collectAsState()
+    val certFingerprint by AppPreferences.certFingerprint.collectAsState()
+    val httpsOn by viewModel.useHttps.collectAsState()
+    val tlsError by viewModel.tlsError.collectAsState()
+    val tlsMessage = tlsError?.takeIf { it.isNotBlank() }
     // One-tap trust: open the plain page so the phone shows the approve prompt.
     // Old ?pin= links still work when someone shares one.
     val pairUrl = serverUrl
@@ -312,10 +324,22 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
+                Column(modifier = Modifier.fillMaxSize()) {
+                    MainHeader(
+                        incognito = incognito,
+                        onToggleIncognito = {
+                            feedback()
+                            AppPreferences.setIncognitoMode(context, !incognito)
+                        },
+                        onOpenSettings = { showSettings = true },
+                        onOpenHistory = { showHistory = true }
+                    )
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .weight(1f)
+                    ) { page ->
                     if (page == MODE_PC) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -327,16 +351,28 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                             ),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                // ---------------------------------------------------- header
-                item {
-                    MainHeader(
-                        incognito = incognito,
-                        onToggleIncognito = {
-                            feedback()
-                            AppPreferences.setIncognitoMode(context, !incognito)
-                        },
-                        onOpenSettings = { showSettings = true }
-                    )
+                // Header is pinned above the pager.
+                if (tlsMessage != null) {
+                    item {
+                        GroupedSurface(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "HTTPS error",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = tlsMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // ---------------------------------------------------- server status + link
@@ -346,6 +382,9 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                         status = status,
                         usbConnected = usbConnected,
                         serverUrl = serverUrl,
+                        pin = sessionPin,
+                        fingerprint = certFingerprint,
+                        httpsOn = httpsOn,
                         onStart = startServer,
                         onStop = stopServer,
                         onShareLink = {
@@ -419,6 +458,12 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                     }
                                 )
                             }
+                            if (!selecting) {
+                                RowAction(
+                                    text = "Add files",
+                                    onClick = { filePicker.launch(arrayOf("*/*")) }
+                                )
+                            }
                             RowAction(
                                 text = if (selecting) "Done" else "Select",
                                 onClick = {
@@ -481,6 +526,12 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                     if (index > 0) Hairline(startIndent = 70.dp)
                                     QueuedItemRow(
                                         item = item,
+                                        sentBadge = when {
+                                            !item.shared -> null
+                                            item.phoneSent -> "Sent to phone"
+                                            item.pcSent -> "Sent to PC"
+                                            else -> null
+                                        },
                                         onRemove = { viewModel.removeQueued(item.id) },
                                         onPreview = { previewItem = item },
                                         selecting = selecting,
@@ -678,16 +729,6 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             item {
-                                MainHeader(
-                                    incognito = incognito,
-                                    onToggleIncognito = {
-                                        feedback()
-                                        AppPreferences.setIncognitoMode(context, !incognito)
-                                    },
-                                    onOpenSettings = { showSettings = true }
-                                )
-                            }
-                            item {
                                 NearbyHome(
                                     viewModel = nearbyViewModel,
                                     queuedFiles = queue,
@@ -711,6 +752,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                             item { Spacer(modifier = Modifier.height(8.dp)) }
                         }
                     }
+                }
                 }
             }
         }
@@ -744,6 +786,18 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                 queue = viewModel,
                 onBack = { showSettings = false }
             )
+        }
+
+        AnimatedVisibility(
+            visible = showHistory,
+            enter = slideInHorizontally(
+                animationSpec = AppMotion.bouncyOffset
+            ) { full -> full / 5 } + fadeIn(animationSpec = tween(150)),
+            exit = slideOutHorizontally(
+                animationSpec = tween(220, easing = AppMotion.glide)
+            ) { full -> full / 6 } + fadeOut(animationSpec = tween(140))
+        ) {
+            HistoryScreen(onBack = { showHistory = false })
         }
     }
 
@@ -787,18 +841,23 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     }
 
     TrustPromptDialog()
+    CertRotationDialog()
     NearbyIncomingDialog(nearbyViewModel)
+    VideoTransferDialogs()
 }
 
 @Composable
 private fun MainHeader(
     incognito: Boolean,
     onToggleIncognito: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenHistory: () -> Unit
 ) {
     val grouped = LocalGroupedColors.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -844,6 +903,15 @@ private fun MainHeader(
         }
         Spacer(modifier = Modifier.width(4.dp))
         CircleIconButton(
+            onClick = onOpenHistory,
+            modifier = Modifier
+                .size(44.dp)
+                .semantics { contentDescription = "History" }
+        ) {
+            HistoryClockGlyph(tint = grouped.onPill, modifier = Modifier.size(20.dp))
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        CircleIconButton(
             onClick = onOpenSettings,
             modifier = Modifier
                 .size(44.dp)
@@ -854,6 +922,30 @@ private fun MainHeader(
     }
 }
 
+/** Minimal clock glyph for the History button. */
+@Composable
+private fun HistoryClockGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.7.dp.toPx()
+        val r = size.minDimension * 0.42f
+        drawCircle(color = tint, radius = r, style = Stroke(stroke))
+        drawLine(
+            color = tint,
+            start = Offset(center.x, center.y),
+            end = Offset(center.x, center.y - r * 0.55f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(center.x, center.y),
+            end = Offset(center.x + r * 0.42f, center.y + r * 0.2f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
 /** Docked floating pill switch: PC browser | Phone to phone. */
 @Composable
 private fun DockedModeSwitcher(
@@ -861,7 +953,7 @@ private fun DockedModeSwitcher(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val labels = listOf("PC browser", "Phone to phone")
+    val labels = listOf("Browser", "Nearby Phones")
     val trackShape = RoundedCornerShape(50)
     val squish = remember { Animatable(0f) }
     var firstRun by remember { mutableStateOf(true) }
@@ -878,7 +970,7 @@ private fun DockedModeSwitcher(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp)
+            .padding(horizontal = 16.dp)
             .height(54.dp)
             .clip(trackShape)
             .background(Color(0xFF1C1C1E))
@@ -951,6 +1043,9 @@ private fun StatusHeroCard(
     status: NetworkMonitor.ConnectionStatus,
     usbConnected: Boolean,
     serverUrl: String?,
+    pin: String = "",
+    fingerprint: String = "",
+    httpsOn: Boolean = true,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onShareLink: () -> Unit,
@@ -1002,7 +1097,9 @@ private fun StatusHeroCard(
                     )
                     if (running) {
                         Text(
-                            text = ":8080",
+                            text = ":" + (serverUrl?.substringAfterLast(':', "")
+                                ?.takeIf { it.isNotBlank() }
+                                ?: if (httpsOn) "8443" else "8080"),
                             style = MaterialTheme.typography.labelMedium,
                             fontFamily = FontFamily.Monospace,
                             color = grouped.onPill,
@@ -1072,6 +1169,26 @@ private fun StatusHeroCard(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                 )
             }
+            if (pin.isNotBlank()) {
+                Text(
+                    text = "PIN  $pin",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+            if (httpsOn && fingerprint.isNotBlank()) {
+                Text(
+                    text = "SHA-256  $fingerprint",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = grouped.onPill,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
             PillButton(
                 text = "Share link",
                 onClick = onShareLink,
@@ -1112,14 +1229,13 @@ private fun StatusHeroCard(
 /** A quiet heartbeat: the dot pings only while the server is up. */
 @Composable
 private fun ServerHeartbeat(running: Boolean) {
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
     val phase by rememberInfiniteTransition(label = "heartbeat").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)),
         label = "heartbeat-phase"
     )
-    val live = running && !reduceMotion
+    val live = running
     val liveColor = Color.White
     val idleColor = LocalGroupedColors.current.onPill
 
@@ -1463,6 +1579,7 @@ private fun EmptyQueueCard(onPickFiles: () -> Unit) {
 @Composable
 private fun QueuedItemRow(
     item: QueuedItem,
+    sentBadge: String? = null,
     onRemove: () -> Unit,
     onPreview: () -> Unit,
     selecting: Boolean = false,
@@ -1529,8 +1646,10 @@ private fun QueuedItemRow(
                         color = grouped.onPill
                     )
                     Text(
-                        text = if (active && item.bytesTransferred > 0L) {
-                            "${humanSize(item.bytesTransferred)} / ${humanSize(item.sizeBytes)}"
+                        text = if (active && item.bytesTransferred > 0L && item.sizeBytes > 0L) {
+                            val pct = ((item.bytesTransferred.coerceAtMost(item.sizeBytes) * 100L) /
+                                item.sizeBytes).toInt()
+                            "$pct% \u00b7 ${humanSize(item.bytesTransferred)} / ${humanSize(item.sizeBytes)}"
                         } else {
                             humanSize(item.sizeBytes)
                         },
@@ -1540,6 +1659,19 @@ private fun QueuedItemRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (sentBadge != null) {
+                        Text(
+                            text = "\u00b7",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = grouped.onPill
+                        )
+                        Text(
+                            text = sentBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
             StatusChip(status = item.status)
@@ -1567,6 +1699,20 @@ private fun QueuedItemRow(
             }
         }
 
+        if (active && item.sizeBytes > 0L) {
+            LinearProgressIndicator(
+                progress = {
+                    (item.bytesTransferred.toFloat() / item.sizeBytes).coerceIn(0f, 1f)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 70.dp, end = 16.dp, bottom = 8.dp)
+                    .height(4.dp),
+                color = Color.White,
+                trackColor = grouped.hairline
+            )
+        }
+
         if (!selecting) {
             when {
                 pending -> Row(
@@ -1592,10 +1738,33 @@ private fun QueuedItemRow(
                         .padding(start = 70.dp, end = 12.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val percent = if (item.sizeBytes > 0L) {
+                        ((item.bytesTransferred.coerceAtMost(item.sizeBytes) * 100L) /
+                            item.sizeBytes).toInt()
+                    } else {
+                        0
+                    }
+                    val stats = buildString {
+                        append("$percent% \u00b7 ")
+                        append(humanSize(item.bytesTransferred))
+                        append(" / ")
+                        append(humanSize(item.sizeBytes))
+                        if (item.speedBps > 0L) {
+                            append(" \u00b7 ")
+                            append(queueSpeed(item.speedBps))
+                        }
+                        if (item.etaSeconds > 0L) {
+                            append(" \u00b7 ETA ")
+                            append(queueEta(item.etaSeconds))
+                        }
+                    }
                     Text(
-                        text = "Sending\u2026",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = stats,
+                        style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
+                        fontFamily = FontFamily.Monospace,
                         color = grouped.onPill,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     RowAction(text = "Pause", onClick = onPause)
@@ -1789,6 +1958,19 @@ private fun typeBadge(kind: FileKind): String = when (kind) {
     FileKind.ARCHIVE -> "ARCHIVE"
     FileKind.PDF, FileKind.DOC, FileKind.SHEET, FileKind.SLIDES, FileKind.CODE -> "DOC"
     else -> "FILE"
+}
+
+private fun queueSpeed(bps: Long): String {
+    if (bps <= 0L) return "0 MB/s"
+    val mb = bps / 1_000_000.0
+    return if (mb >= 10.0) "%.0f MB/s".format(mb) else "%.1f MB/s".format(mb)
+}
+
+private fun queueEta(seconds: Long): String {
+    val value = seconds.coerceAtLeast(0L)
+    val minutes = value / 60L
+    val secs = value % 60L
+    return if (minutes > 0L) "%d:%02d".format(minutes, secs) else "${secs}s"
 }
 
 private fun humanSize(bytes: Long): String = when {

@@ -35,11 +35,21 @@ import kotlinx.coroutines.launch
 class NearbyTransferService : Service() {
 
     companion object {
-        private const val NOTIFICATION_ID = 1002
+        const val NOTIFICATION_ID = 1002
+        /** Both startForeground and notify updates use this untagged id pair. */
+        @JvmField val NOTIFICATION_TAG: String? = null
         private const val CHANNEL_ID = "kineto_nearby"
 
         const val ACTION_START = "com.example.kineto.nearby.action.START"
         const val ACTION_STOP = "com.example.kineto.nearby.action.STOP"
+
+        /** Removes the visibility/progress notification with its exact tag/id pair. */
+        fun cancelNotification(context: Context) {
+            runCatching {
+                NotificationManagerCompat.from(context.applicationContext)
+                    .cancel(NOTIFICATION_TAG, NOTIFICATION_ID)
+            }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, NearbyTransferService::class.java)
@@ -82,6 +92,7 @@ class NearbyTransferService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopForeground(true)
+            cancelNotification(this)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -134,6 +145,7 @@ class NearbyTransferService : Service() {
                             ?.takeIf { it.isTerminal }
                             ?.let { NearbyTransferManager.dismissSession(it.id) }
                         stopForeground(true)
+                        cancelNotification(this@NearbyTransferService)
                         stopSelf()
                         return@launch
                     }
@@ -180,7 +192,7 @@ class NearbyTransferService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Phone sharing",
+                "Nearby Phones",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Shown while this phone is visible or transferring nearby"
@@ -272,6 +284,8 @@ class NearbyTransferService : Service() {
     override fun onDestroy() {
         progressJob?.cancel()
         progressJob = null
+        runCatching { stopForeground(true) }
+        cancelNotification(this)
         scope.cancel()
         super.onDestroy()
     }

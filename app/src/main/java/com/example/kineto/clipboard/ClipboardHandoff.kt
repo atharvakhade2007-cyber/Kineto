@@ -64,6 +64,13 @@ object ClipboardHandoff {
     /** The PC page can send a longer note; 256 KB is enough and keeps memory small. */
     const val MAX_CHARS = 256 * 1024
 
+    /**
+     * Opt-in gate for PC clipboard push/pull. The server also requires a valid session
+     * token on every clipboard route; this flag is the second, explicit switch.
+     */
+    fun isEnabledForPc(context: Context): Boolean =
+        AppPreferences.pcClipboardSyncEnabled(context)
+
     /** Extensions that point at a downloadable file or image, not just a web page. */
     private val DOWNLOADABLE_EXTENSIONS = setOf(
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "avif", "ico",

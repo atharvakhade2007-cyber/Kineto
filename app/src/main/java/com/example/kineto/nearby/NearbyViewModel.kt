@@ -40,25 +40,15 @@ class NearbyViewModel : ViewModel() {
     val serverRunning: StateFlow<Boolean> = TransferQueueRepository.serverRunning
 
     fun setVisible(context: Context, visible: Boolean) {
-        NearbyTransferManager.setVisible(context, visible)
         if (visible) {
+            NearbyTransferManager.setVisible(context, true)
             NearbyTransferService.start(context)
             // The phone's own server listens on 0.0.0.0 while receiving is on.
             LanInbox.ensureServer(context)
             NearbyTransferManager.startLanAdvertising(context)
         } else {
-            NearbyTransferManager.stopLanAdvertising()
-            // Discovery was started with visibility, so stop it too and let the
-            // multicast lock go. The PC server stays up.
-            NearbyTransferManager.stopLanDiscovery()
-            if (NearbyTransferManager.transfers.value.none {
-                    it.state == NearbyTransferManager.State.ACTIVE
-                }
-            ) {
-                NearbyTransferService.stop(context)
-            }
-            // Stop the HTTP service too when the PC server is off.
-            KinetoServerService.stopIfUnused(context)
+            // Shared teardown: stops advertising, discovery, timer and notification.
+            NearbyTransferManager.setVisible(context, false)
         }
     }
 

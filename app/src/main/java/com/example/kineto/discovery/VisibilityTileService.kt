@@ -21,7 +21,6 @@ import com.example.kineto.nearby.NearbyTransferService
 import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.nfc.NfcTapHandshakeManager
-import com.example.kineto.service.KinetoServerService
 import java.util.function.Consumer
 
 /**
@@ -49,16 +48,8 @@ class VisibilityTileService : TileService() {
         val context = applicationContext
 
         if (NearbyTransferManager.isAdvertising.value) {
-            // Stop discovery and advertising. The PC server stays up if it is running.
+            // Shared teardown stops advertising, discovery, timer and notification.
             NearbyTransferManager.setVisible(context, false)
-            NearbyTransferManager.stopLanAdvertising()
-            NearbyTransferManager.stopLanDiscovery()
-            val active = NearbyTransferManager.transfers.value.any {
-                it.state == NearbyTransferManager.State.ACTIVE
-            }
-            if (!active) NearbyTransferService.stop(context)
-            // Stop the HTTP service too when the PC server is off.
-            KinetoServerService.stopIfUnused(context)
             NearbyTransferManager.showMessage("Receiving is off.")
             syncTile()
             return
@@ -112,11 +103,8 @@ class VisibilityTileService : TileService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val radio = when {
                 !receiving -> "Off"
-                runCatching { NetworkMonitor(this).isHotspot() }.getOrDefault(false) ->
-                    "On · Hotspot"
-                NearbyTransferManager.lanVisible.value -> "On · Wi-Fi"
-                NfcTapHandshakeManager.isEnabled(this) -> "On · NFC"
-                else -> "On · Nearby"
+                NearbyTransferManager.lanVisible.value -> "Wi-Fi"
+                else -> "Nearby"
             }
             tile.subtitle = radio
         }

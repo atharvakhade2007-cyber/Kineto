@@ -44,6 +44,7 @@ class QueueViewModel : ViewModel() {
     val queuePaused: StateFlow<Boolean> = TransferQueueRepository.paused
     val sessionPin: StateFlow<String> = TransferQueueRepository.sessionPin
     val isServerRunning: StateFlow<Boolean> = TransferQueueRepository.serverRunning
+    val tlsError: StateFlow<String?> = TransferQueueRepository.tlsError
     val keepAfterDownload: StateFlow<Boolean> = AppPreferences.keepAfterDownload
     val useHttps: StateFlow<Boolean> = AppPreferences.useHttps
     val httpsEnabled: StateFlow<Boolean> = AppPreferences.useHttps
@@ -123,7 +124,8 @@ class QueueViewModel : ViewModel() {
         context: Context,
         uri: Uri,
         mimeType: String?,
-        source: String = QueuedItem.SOURCE_PHONE
+        source: String = QueuedItem.SOURCE_PHONE,
+        shared: Boolean = false
     ) {
         val key = uri.toString()
         if (key in pendingShares) return
@@ -134,7 +136,7 @@ class QueueViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val item = withContext(Dispatchers.IO) {
-                    readMetadata(appContext, uri, mimeType, source)
+                    readMetadata(appContext, uri, mimeType, source, shared)
                 }
                 val added = TransferQueueRepository.enqueue(item)
                 if (!added) {
@@ -170,7 +172,8 @@ class QueueViewModel : ViewModel() {
                     fileName = "$base.txt",
                     mimeType = "text/plain",
                     sizeBytes = file.length(),
-                    contentUri = Uri.fromFile(file)
+                    contentUri = Uri.fromFile(file),
+                    shared = true
                 )
             }
             TransferQueueRepository.enqueue(item)
@@ -183,7 +186,8 @@ class QueueViewModel : ViewModel() {
         name: String,
         size: Long,
         mimeType: String,
-        source: String = QueuedItem.SOURCE_PHONE
+        source: String = QueuedItem.SOURCE_PHONE,
+        shared: Boolean = false
     ) {
         TransferQueueRepository.enqueue(
             QueuedItem(
@@ -191,13 +195,15 @@ class QueueViewModel : ViewModel() {
                 mimeType = mimeType,
                 sizeBytes = size,
                 contentUri = uri,
-                source = source
+                source = source,
+                shared = shared
             )
         )
     }
 
+    /** Clears the Phone tab scope only; PC-tab manual items stay isolated. */
     fun clearQueue() {
-        TransferQueueRepository.clear()
+        TransferQueueRepository.clearSource(QueuedItem.SOURCE_PHONE)
     }
 
     /** Clears the PC section without touching phone-to-phone items. */
@@ -242,9 +248,7 @@ class QueueViewModel : ViewModel() {
     fun refreshUsbState(context: Context) {
         val appContext = context.applicationContext
         val usb = UsbLink.isConnected(appContext)
-        val tethering = runCatching {
-            NetworkMonitor(appContext).currentStatus().isUsbTethering
-        }.getOrDefault(false)
+        val tethering = UsbLink.isUsbTethering(appContext)
         syncPcLink(appContext, usb, tethering)
     }
 
@@ -254,28 +258,35 @@ class QueueViewModel : ViewModel() {
      * manual state.
      */
     private fun syncPcLink(context: Context, usbConnected: Boolean, usbTethering: Boolean) {
-        val pcConnected = usbConnected || usbTethering
+        // A plain USB cable never starts the Wi-Fi server. Only an active USB/RNDIS
+        // tethering interface starts the wired server.
+        val wired = usbTethering
         var startAuto = false
         var stopAuto = false
         synchronized(pcLinkLock) {
             val previous = _pcLinkActive.value
             _usbConnected.value = usbConnected
-            _pcLinkActive.value = pcConnected
-            if (pcConnected && !previous) {
+            _pcLinkActive.value = wired
+            if (wired && !previous) {
                 startAuto = true
-            } else if (!pcConnected && previous) {
+            } else if (!wired && previous) {
                 stopAuto = true
             }
         }
+        if (usbConnected && !wired) {
+            KinetoServerService.notifyUsbTetherPrompt(context)
+        } else {
+            KinetoServerService.clearUsbTetherPrompt(context)
+        }
         when {
             startAuto -> {
-                Log.d(TAG, "PC link up, starting server")
+                Log.d(TAG, "Wired link up, starting server")
                 if (!TransferQueueRepository.serverRunning.value) {
                     startServer(context)
                 }
             }
             stopAuto -> {
-                Log.d(TAG, "PC link down, stopping server")
+                Log.d(TAG, "Wired link down, stopping server")
                 if (TransferQueueRepository.serverRunning.value) {
                     stopServer(context)
                 }
@@ -322,7 +333,8 @@ class QueueViewModel : ViewModel() {
         context: Context,
         uri: Uri,
         mimeType: String?,
-        source: String
+        source: String,
+        shared: Boolean = false
     ): QueuedItem {
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
         var size = 0L
@@ -377,7 +389,8 @@ class QueueViewModel : ViewModel() {
             mimeType = type,
             sizeBytes = size,
             contentUri = storedUri,
-            source = source
+            source = source,
+            shared = shared
         )
     }
 

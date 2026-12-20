@@ -1,7 +1,58 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// Release version follows the latest git tag (v1.2.0 -> 1.2.0), with a property
+// override (-PkinetoVersionName=...) and a safe fallback when git is unavailable.
+val releaseVersionName: String = run {
+    val fromProperty = (findProperty("kinetoVersionName") as String?)
+        ?.trim()
+        ?.removePrefix("v")
+        ?.takeIf { it.isNotEmpty() }
+    if (fromProperty != null) {
+        fromProperty
+    } else {
+        val fromGit = try {
+            val process = ProcessBuilder("git", "describe", "--tags", "--abbrev=0")
+                .directory(rootProject.projectDir)
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            val exit = process.waitFor()
+            if (exit == 0 && output.isNotEmpty()) output.removePrefix("v") else null
+        } catch (e: Exception) {
+            null
+        }
+        fromGit?.takeIf { it.isNotEmpty() } ?: "1.0.0"
+    }
+}
+
+// Release signing credentials come from environment variables first, then from a
+// local untracked keystore.properties file. Nothing secret lives in this file.
+val keystorePropertiesFile = listOf(
+    rootProject.file("keystore.properties"),
+    project.file("keystore.properties")
+).firstOrNull { it.exists() }
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile != null) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+val signingCredential: (String, String) -> String? = { envName, propertyName ->
+    System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: keystoreProperties.getProperty(propertyName)?.trim()?.takeIf { it.isNotEmpty() }
+}
+val releaseStoreFilePath = signingCredential("KINETO_STORE_FILE", "storeFile")
+val releaseStorePassword = signingCredential("KINETO_STORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingCredential("KINETO_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingCredential("KINETO_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.example.kineto"
@@ -12,12 +63,24 @@ android {
         applicationId = "com.example.kineto"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = releaseVersionName
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
-        release {
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -105,4 +168,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.0")
     implementation("androidx.core:core-ktx:1.13.0")
+
+    // Background GitHub release checks
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 }

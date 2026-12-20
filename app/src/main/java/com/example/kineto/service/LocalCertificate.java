@@ -93,6 +93,19 @@ public final class LocalCertificate {
         return sequence(tbs, algorithm, bitString(0, signature));
     }
 
+    /** Colon-separated uppercase SHA-256 fingerprint of a DER certificate. */
+    public static String sha256Fingerprint(byte[] der) throws Exception {
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(der);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < hash.length; i++) {
+            if (i > 0) {
+                out.append(':');
+            }
+            out.append(String.format("%02X", hash[i]));
+        }
+        return out.toString();
+    }
+
     // ---------------------------------------------------------------- certificate parts
 
     private static byte[] name(String displayName) {

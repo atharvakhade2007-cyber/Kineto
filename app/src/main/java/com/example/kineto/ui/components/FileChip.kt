@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -47,13 +48,13 @@ fun FileChip(
     sizeBytes: Long,
     modifier: Modifier = Modifier,
     uri: Uri? = null,
+    badge: String? = null,
     onPreview: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null
 ) {
     val grouped = LocalGroupedColors.current
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
     // The chip lifts into place instead of just appearing.
-    val appear = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    val appear = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         if (appear.value < 1f) {
             appear.animateTo(1f, tween(AppMotion.NORMAL_MS, easing = AppMotion.glide))
@@ -97,6 +98,15 @@ fun FileChip(
                 style = MaterialTheme.typography.labelSmall,
                 color = grouped.onPill
             )
+            if (badge != null) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         if (onRemove != null) {

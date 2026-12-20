@@ -15,6 +15,7 @@ import com.example.kineto.discovery.VisibilityTileService
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.network.LanDiscovery
 import com.example.kineto.network.LanInbox
+import com.example.kineto.repository.HistoryStore
 import com.example.kineto.network.LanPeer
 import com.example.kineto.network.LanSender
 import com.example.kineto.network.NetworkMonitor
@@ -93,6 +94,8 @@ object NearbyTransferManager {
         val flowDirection: TransferFlowDirection = TransferFlowDirection.Default,
         val totalBytes: Long = 0L,
         val bytesTransferred: Long = 0L,
+        val speedBps: Long = 0L,
+        val etaSeconds: Long = 0L,
         val state: State = State.ACTIVE,
         val note: String? = null,
         /** Where the file is on this phone: the saved copy or the picked source. */
@@ -119,6 +122,9 @@ object NearbyTransferManager {
 
     private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
     val transfers: StateFlow<List<Transfer>> = _transfers.asStateFlow()
+
+    /** Last (time, bytes) sample per active transfer, used to smooth speed and ETA. */
+    private val transferSamples = ConcurrentHashMap<Long, Pair<Long, Long>>()
 
     private const val HISTORY_FILE = "transfer_history.json"
     private const val HISTORY_LIMIT = 20
@@ -269,20 +275,39 @@ object NearbyTransferManager {
         if (context == null || !_isAdvertising.value) return
         AppPreferences.ensureLoaded(context)
         if (!AppPreferences.autoHideVisible.value) return
-        val busy = _transfers.value.any { it.state == State.ACTIVE } ||
+        if (hasActiveTransfer()) {
+            mainHandler.postDelayed(visibilityAutoOff, VISIBILITY_AUTO_OFF_MS)
+            return
+        }
+        stopVisibility(context)
+        _message.value = "Receiving turned off after 5 minutes. Tap Visible when you are ready."
+    }
+
+    /** True while a send or receive still needs the foreground service. */
+    private fun hasActiveTransfer(): Boolean =
+        _transfers.value.any { it.state == State.ACTIVE } ||
             _session.value?.let {
                 it.phase == TransferSession.Phase.HANDSHAKING ||
                     it.phase == TransferSession.Phase.FLOWING
             } == true
-        if (busy) {
-            mainHandler.postDelayed(visibilityAutoOff, VISIBILITY_AUTO_OFF_MS)
-            return
-        }
+
+    /**
+     * Single teardown path for visibility, used by the manual switch, the quick-settings
+     * tile and the five-minute timer. It clears the timer, stops both advertising paths
+     * and removes the leftover foreground notification when no transfer needs it.
+     */
+    fun stopVisibility(context: Context) {
+        val app = context.applicationContext
+        mainHandler.removeCallbacks(visibilityAutoOff)
         stopAdvertising()
         stopLanAdvertising()
         stopLanDiscovery()
-        KinetoServerService.stopIfUnused(context)
-        _message.value = "Receiving turned off after 5 minutes. Tap Visible when you are ready."
+        if (!hasActiveTransfer()) {
+            NearbyTransferService.stop(app)
+            NearbyTransferService.cancelNotification(app)
+        }
+        KinetoServerService.stopIfUnused(app)
+        VisibilityTileService.requestRefresh(app)
     }
 
     private var sessionId = 0L
@@ -345,9 +370,7 @@ object NearbyTransferManager {
         if (visible) {
             startAdvertising(context)
         } else {
-            stopAdvertising()
-            stopLanAdvertising()
-            stopLanDiscovery()
+            stopVisibility(context)
         }
     }
 
@@ -453,6 +476,7 @@ object NearbyTransferManager {
         refreshAdvertising()
         LanDiscovery.advertise(context, localBaseName(), LanDiscovery.LAN_PORT)
         VisibilityTileService.requestRefresh(appContext)
+        scheduleVisibilityAutoOff()
     }
 
     fun stopLanAdvertising() {
@@ -544,6 +568,10 @@ object NearbyTransferManager {
             deviceName = peer.name,
             total = 0L
         )
+        var lanLastAt = 0L
+        var lanLastBytes = 0L
+        var lanLastQueuePush = 0L
+        var lanSpeed = 0L
         LanSender.send(
             context = context,
             peer = peer,
@@ -564,6 +592,24 @@ object NearbyTransferManager {
                         total = if (total > 0L) total else current.total
                     )
                 }
+                val now = SystemClock.elapsedRealtime()
+                if (lanLastAt == 0L) {
+                    lanLastAt = now
+                    lanLastBytes = bytes
+                } else if (now - lanLastAt >= 180L || (total > 0L && bytes >= total)) {
+                    val dt = now - lanLastAt
+                    val delta = bytes - lanLastBytes
+                    if (dt > 0L && delta > 0L) {
+                        val instant = delta * 1000L / dt
+                        lanSpeed = if (lanSpeed <= 0L) instant else (lanSpeed * 2L + instant) / 3L
+                    }
+                    lanLastAt = now
+                    lanLastBytes = bytes
+                }
+                val shouldPush = now - lanLastQueuePush >= 180L || bytes <= 0L ||
+                    (total > 0L && bytes >= total)
+                if (!shouldPush) return@send
+                lanLastQueuePush = now
                 // Share progress with the matching queue item so the row can show it.
                 for (uri in uris) {
                     val item = TransferQueueRepository.queue.value
@@ -576,10 +622,16 @@ object NearbyTransferManager {
                                     .firstOrNull { it.contentUri == candidate }
                                     ?.sizeBytes ?: 0L
                             }).coerceAtLeast(0L)
-                        TransferQueueRepository.markProgress(
-                            item.id,
-                            perFile.coerceAtMost(if (item.sizeBytes > 0L) item.sizeBytes else Long.MAX_VALUE)
+                        val clamped = perFile.coerceAtMost(
+                            if (item.sizeBytes > 0L) item.sizeBytes else Long.MAX_VALUE
                         )
+                        val remaining = if (total > 0L) {
+                            (total - bytes).coerceAtLeast(0L)
+                        } else {
+                            (item.sizeBytes - clamped).coerceAtLeast(0L)
+                        }
+                        val eta = if (lanSpeed > 0L) remaining * 1000L / lanSpeed else 0L
+                        TransferQueueRepository.markProgress(item.id, clamped, lanSpeed, eta)
                     }
                 }
             },
@@ -2081,23 +2133,77 @@ object NearbyTransferManager {
     @Synchronized
     private fun updateTransfer(payloadId: Long, block: (Transfer) -> Transfer) {
         var becameTerminal = false
+        var finished: Transfer? = null
         val updated = ArrayList<Transfer>(_transfers.value.size)
         for (item in _transfers.value) {
             if (item.payloadId != payloadId) {
                 updated.add(item)
                 continue
             }
-            val next = block(item)
+            var next = block(item)
+            if (next.state == State.ACTIVE) {
+                val now = SystemClock.elapsedRealtime()
+                val sample = transferSamples[payloadId]
+                if (sample == null || now - sample.first >= 200L) {
+                    if (sample != null) {
+                        val dt = now - sample.first
+                        val delta = next.bytesTransferred - sample.second
+                        if (dt > 0L && delta > 0L) {
+                            val instant = delta * 1000L / dt
+                            val speed = if (item.speedBps <= 0L) {
+                                instant
+                            } else {
+                                (item.speedBps * 2L + instant) / 3L
+                            }
+                            val eta = if (next.totalBytes > 0L && speed > 0L) {
+                                (next.totalBytes - next.bytesTransferred).coerceAtLeast(0L) *
+                                    1000L / speed
+                            } else {
+                                0L
+                            }
+                            next = next.copy(speedBps = speed, etaSeconds = eta)
+                        }
+                    }
+                    transferSamples[payloadId] = now to next.bytesTransferred
+                } else if (item.speedBps > 0L) {
+                    next = next.copy(speedBps = item.speedBps, etaSeconds = item.etaSeconds)
+                }
+            } else {
+                transferSamples.remove(payloadId)
+            }
             if (item.state == State.ACTIVE && next.state != State.ACTIVE) {
                 if (next.incognito) {
                     // Active rows still show progress; finished incognito rows just vanish.
                     continue
                 }
                 becameTerminal = true
+                finished = next
             }
             updated.add(next)
         }
         _transfers.value = updated
         if (becameTerminal) persistHistory()
+        val done = finished
+        val ctx = appContext
+        if (done != null && done.state == State.DONE && ctx != null && !done.incognito) {
+            val sent = done.direction == Direction.SEND
+            val uri = if (sent) done.sourceUri else done.savedUri
+            val now = System.currentTimeMillis()
+            HistoryStore.add(
+                ctx,
+                HistoryStore.Entry(
+                    id = "nearby-$payloadId-${now}",
+                    name = done.fileName,
+                    mimeType = NearbyFileStore.mimeFor(done.fileName),
+                    sizeBytes = done.totalBytes.coerceAtLeast(done.bytesTransferred),
+                    direction = if (sent) HistoryStore.DIR_SENT else HistoryStore.DIR_RECEIVED,
+                    transport = if (!done.peerHost.isNullOrBlank()) "Wi-Fi" else "Nearby",
+                    at = now,
+                    status = if (sent) QueuedItem.STATUS_SENT else QueuedItem.STATUS_RECEIVED,
+                    uri = uri?.toString().orEmpty(),
+                    path = uri?.path ?: done.fileName
+                )
+            )
+        }
     }
 }

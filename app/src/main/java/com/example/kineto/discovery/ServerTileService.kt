@@ -7,14 +7,16 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.example.kineto.R
+import com.example.kineto.network.UsbLink
 import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.service.KinetoServerService
 
 /**
  * Quick Settings tile that turns the PC server on or off without opening the app.
  *
- * This tile is separate from the receiving tile. This tile only controls the PC link
- * server. The receiving tile only controls phone-to-phone receiving.
+ * The subtitle shows the active PC link: LAN on Wi-Fi, or USB tethering on a wired link.
+ * This tile only controls the PC link server. The receiving tile only controls
+ * phone-to-phone receiving.
  */
 class ServerTileService : TileService() {
 
@@ -46,7 +48,12 @@ class ServerTileService : TileService() {
         tile.label = "Kineto server"
         tile.icon = Icon.createWithResource(this, R.drawable.ic_stat_kineto)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (running) "On" else "Off"
+            tile.subtitle = when {
+                !running -> "Off"
+                runCatching { UsbLink.isUsbTethering(this) }.getOrDefault(false) ->
+                    "USB tethering"
+                else -> "LAN"
+            }
         }
         tile.updateTile()
     }

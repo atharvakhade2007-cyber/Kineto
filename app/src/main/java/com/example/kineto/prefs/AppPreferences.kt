@@ -23,7 +23,6 @@ import org.json.JSONObject
     private const val FILE_NAME = "kineto_prefs"
     private const val KEY_AUTO_START = "auto_start_server"
     private const val KEY_USB_ONLY = "usb_only_server"
-    private const val KEY_REDUCE_MOTION = "reduce_motion"
     private const val KEY_KEEP_AFTER_DOWNLOAD = "keep_after_download"
     private const val KEY_NEARBY_AUTO_ACCEPT = "nearby_auto_accept"
     private const val KEY_FLOW_DIRECTION = "flow_direction"
@@ -46,10 +45,21 @@ import org.json.JSONObject
     private const val KEY_SCRATCHPAD_COLLAPSED = "scratchpad_collapsed"
     private const val KEY_RECENT_PHONES_COLLAPSED = "recent_phones_collapsed"
     private const val KEY_TRUSTED_DEVICES_COLLAPSED = "trusted_devices_collapsed"
+    private const val KEY_PC_PAIRING_MODE = "pc_pairing_mode"
+    private const val KEY_GUEST_TTL_MINUTES = "guest_ttl_minutes"
+    private const val KEY_PC_CLIPBOARD_SYNC = "pc_clipboard_sync"
+    private const val KEY_IDLE_STOP_MINUTES = "idle_stop_minutes"
+    private const val KEY_CERT_ROTATED_NOTICE = "cert_rotated_notice"
+    private const val KEY_TRUSTED_TOKENS = "trusted_tokens"
+    private const val KEY_DISABLE_PEER_SHARE_ANIMATIONS = "disable_peer_share_animations"
+    private const val KEY_LEGACY_DISABLE_ALL_ANIMATIONS = "disable_all_animations"
+    private const val KEY_LEGACY_ANIMATIONS_ENABLED = "animations_enabled"
 
     /** Device kinds stored in the persistent trust list. */
     const val DEVICE_KIND_PHONE = "phone"
     const val DEVICE_KIND_PC = "pc"
+
+    private val HASH_PATTERN = Regex("^[0-9a-f]{64}$")
 
     /** Largest scratchpad note accepted by the PC page and phone editor. */
     const val MAX_SCRATCHPAD_CHARS = 64 * 1024
@@ -86,6 +96,26 @@ import org.json.JSONObject
         val at: Long
     )
 
+    /** A remembered "Trusted device" browser session: only the token hash is stored. */
+    data class TrustedToken(
+        val tokenHash: String,
+        val clientId: String,
+        val name: String,
+        val expiresAt: Long,
+        val clipboardSync: Boolean = true
+    )
+
+    /** Browser default pairing modes, shown as a segmented control in Settings. */
+    const val PC_MODE_TRUSTED = "trusted"
+    const val PC_MODE_PIN = "pin"
+    const val PC_MODE_GUEST = "guest"
+
+    /** Default short TTL for Guest / Quick Unlock access. */
+    const val DEFAULT_GUEST_TTL_MINUTES = 15
+
+    /** Default idle window before the local server stops itself. 0 turns it off. */
+    const val DEFAULT_IDLE_STOP_MINUTES = 15
+
     /** Server starts by default so the PC can connect without an extra tap. */
     private val _autoStartServer = MutableStateFlow(true)
     val autoStartServer: StateFlow<Boolean> = _autoStartServer.asStateFlow()
@@ -94,21 +124,44 @@ import org.json.JSONObject
     private val _usbOnlyServer = MutableStateFlow(false)
     val usbOnlyServer: StateFlow<Boolean> = _usbOnlyServer.asStateFlow()
 
-    /** When on, transfers use HTTPS on the PC link. HTTP is still served for testing. */
-    private val _useHttps = MutableStateFlow(false)
+    /** HTTPS is the default PC link. HTTP stays up only as a pairing fallback. */
+    private val _useHttps = MutableStateFlow(true)
     val useHttps: StateFlow<Boolean> = _useHttps.asStateFlow()
 
     /** SHA-256 of the current HTTPS certificate, so Settings can show it. */
     private val _certFingerprint = MutableStateFlow("")
     val certFingerprint: StateFlow<String> = _certFingerprint.asStateFlow()
 
+    /** Pairing mode a new browser tab gets: trusted, pin or guest. */
+    private val _pcPairingMode = MutableStateFlow(PC_MODE_TRUSTED)
+    val pcPairingMode: StateFlow<String> = _pcPairingMode.asStateFlow()
+
+    /** Minutes a Guest / Quick Unlock session stays valid. */
+    private val _guestTtlMinutes = MutableStateFlow(DEFAULT_GUEST_TTL_MINUTES)
+    val guestTtlMinutes: StateFlow<Int> = _guestTtlMinutes.asStateFlow()
+
+    /** Opt-in clipboard sync between the phone and the PC page. Off by default. */
+    private val _pcClipboardSync = MutableStateFlow(false)
+    val pcClipboardSync: StateFlow<Boolean> = _pcClipboardSync.asStateFlow()
+
+    /** Minutes with no PC activity before the local server stops itself. 0 = never. */
+    private val _idleStopMinutes = MutableStateFlow(DEFAULT_IDLE_STOP_MINUTES)
+    val idleStopMinutes: StateFlow<Int> = _idleStopMinutes.asStateFlow()
+
+    /** True after the HTTPS certificate was regenerated, until the user sees it. */
+    private val _certRotatedNotice = MutableStateFlow(false)
+    val certRotatedNotice: StateFlow<Boolean> = _certRotatedNotice.asStateFlow()
+
     /** When on, Kineto picks up copied text each time it comes to the front. */
     private val _clipboardHandoff = MutableStateFlow(false)
     val clipboardHandoff: StateFlow<Boolean> = _clipboardHandoff.asStateFlow()
 
-    /** When on, transitions become short cross-fades instead of full motion. */
-    private val _reduceMotion = MutableStateFlow(false)
-    val reduceMotion: StateFlow<Boolean> = _reduceMotion.asStateFlow()
+    /**
+     * Scoped switch: skips only NFC, QR and Wi-Fi/Bluetooth share animations.
+     * General UI transitions stay on. Replaces the old global animation key.
+     */
+    private val _disablePeerShareAnimations = MutableStateFlow(false)
+    val disablePeerShareAnimations: StateFlow<Boolean> = _disablePeerShareAnimations.asStateFlow()
 
     /** When on, a downloaded file stays in the queue instead of being removed. */
     private val _keepAfterDownload = MutableStateFlow(false)
@@ -206,7 +259,6 @@ import org.json.JSONObject
         val usbOnlyChosen = prefs.getBoolean(KEY_USB_ONLY_CHOSEN, false)
         _usbOnlyServer.value = usbOnlyChosen && prefs.getBoolean(KEY_USB_ONLY, false)
         if (!usbOnlyChosen) prefs.edit().putBoolean(KEY_USB_ONLY, false).apply()
-        _reduceMotion.value = prefs.getBoolean(KEY_REDUCE_MOTION, false)
         _keepAfterDownload.value = prefs.getBoolean(KEY_KEEP_AFTER_DOWNLOAD, false)
         _nearbyAutoAccept.value = prefs.getBoolean(KEY_NEARBY_AUTO_ACCEPT, false)
         _flowDirection.value = TransferFlowDirection.fromWire(prefs.getString(KEY_FLOW_DIRECTION, null))
@@ -218,8 +270,21 @@ import org.json.JSONObject
         _forceDark.value = prefs.getBoolean(KEY_FORCE_DARK, true)
         _recentPeers.value = readRecentPeers(prefs)
         _saveTreeUri.value = prefs.getString(KEY_SAVE_TREE, null)
-        _useHttps.value = prefs.getBoolean(KEY_USE_HTTPS, false)
+        _useHttps.value = prefs.getBoolean(KEY_USE_HTTPS, true)
         _certFingerprint.value = prefs.getString(KEY_CERT_FINGERPRINT, "").orEmpty()
+        _pcPairingMode.value = prefs.getString(KEY_PC_PAIRING_MODE, PC_MODE_TRUSTED)
+            ?.takeIf { it == PC_MODE_TRUSTED || it == PC_MODE_PIN || it == PC_MODE_GUEST }
+            ?: PC_MODE_TRUSTED
+        _guestTtlMinutes.value = prefs.getInt(
+            KEY_GUEST_TTL_MINUTES,
+            DEFAULT_GUEST_TTL_MINUTES
+        ).coerceIn(1, 120)
+        _pcClipboardSync.value = prefs.getBoolean(KEY_PC_CLIPBOARD_SYNC, false)
+        _idleStopMinutes.value = prefs.getInt(
+            KEY_IDLE_STOP_MINUTES,
+            DEFAULT_IDLE_STOP_MINUTES
+        ).coerceIn(0, 240)
+        _certRotatedNotice.value = prefs.getBoolean(KEY_CERT_ROTATED_NOTICE, false)
         _clipboardHandoff.value = prefs.getBoolean(KEY_CLIPBOARD_HANDOFF, false)
         _trustedDevices.value = readTrustedDevices(prefs)
         _autoOrganizeFiles.value = prefs.getBoolean(KEY_AUTO_ORGANIZE, true)
@@ -227,6 +292,20 @@ import org.json.JSONObject
         _recentPhonesCollapsed.value = prefs.getBoolean(KEY_RECENT_PHONES_COLLAPSED, false)
         _trustedDevicesCollapsed.value = prefs.getBoolean(KEY_TRUSTED_DEVICES_COLLAPSED, false)
         _incognitoMode.value = prefs.getBoolean(KEY_INCOGNITO, false)
+        val legacyAnimationsOff = prefs.getBoolean(KEY_LEGACY_DISABLE_ALL_ANIMATIONS, false) ||
+            !prefs.getBoolean(KEY_LEGACY_ANIMATIONS_ENABLED, true)
+        val hadLegacyAnimationKey = prefs.contains(KEY_LEGACY_DISABLE_ALL_ANIMATIONS) ||
+            prefs.contains(KEY_LEGACY_ANIMATIONS_ENABLED)
+        _disablePeerShareAnimations.value = prefs.getBoolean(KEY_DISABLE_PEER_SHARE_ANIMATIONS, false) ||
+            legacyAnimationsOff
+        if (hadLegacyAnimationKey) {
+            // Remove the old global key so it cannot linger.
+            prefs.edit()
+                .remove(KEY_LEGACY_DISABLE_ALL_ANIMATIONS)
+                .remove(KEY_LEGACY_ANIMATIONS_ENABLED)
+                .putBoolean(KEY_DISABLE_PEER_SHARE_ANIMATIONS, _disablePeerShareAnimations.value)
+                .apply()
+        }
         if (_incognitoMode.value) {
             prefs.edit().remove(KEY_SCRATCHPAD).apply()
             _scratchpad.value = ScratchpadState()
@@ -234,6 +313,7 @@ import org.json.JSONObject
             _scratchpad.value = readScratchpad(prefs)
         }
         loaded = true
+        pruneTrustedTokens(context)
     }
 
     fun setAutoStartServer(context: Context, enabled: Boolean) {
@@ -251,9 +331,9 @@ import org.json.JSONObject
         loaded = true
     }
 
-    fun setReduceMotion(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_REDUCE_MOTION, enabled).apply()
-        _reduceMotion.value = enabled
+    fun setDisablePeerShareAnimations(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DISABLE_PEER_SHARE_ANIMATIONS, enabled).apply()
+        _disablePeerShareAnimations.value = enabled
         loaded = true
     }
 
@@ -293,10 +373,70 @@ import org.json.JSONObject
         loaded = true
     }
 
+    /** Synchronous HTTPS read for the server threads. */
+    fun useHttpsFor(context: Context): Boolean {
+        ensureLoaded(context)
+        return _useHttps.value
+    }
+
     fun setClipboardHandoff(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_CLIPBOARD_HANDOFF, enabled).apply()
         _clipboardHandoff.value = enabled
         loaded = true
+    }
+
+    fun setPcPairingMode(context: Context, mode: String) {
+        val clean = if (mode == PC_MODE_PIN || mode == PC_MODE_GUEST) mode else PC_MODE_TRUSTED
+        prefs(context).edit().putString(KEY_PC_PAIRING_MODE, clean).apply()
+        _pcPairingMode.value = clean
+        loaded = true
+    }
+
+    fun setGuestTtlMinutes(context: Context, minutes: Int) {
+        val clean = minutes.coerceIn(1, 120)
+        prefs(context).edit().putInt(KEY_GUEST_TTL_MINUTES, clean).apply()
+        _guestTtlMinutes.value = clean
+        loaded = true
+    }
+
+    fun setPcClipboardSync(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PC_CLIPBOARD_SYNC, enabled).apply()
+        _pcClipboardSync.value = enabled
+        loaded = true
+    }
+
+    fun setIdleStopMinutes(context: Context, minutes: Int) {
+        val clean = minutes.coerceIn(0, 240)
+        prefs(context).edit().putInt(KEY_IDLE_STOP_MINUTES, clean).apply()
+        _idleStopMinutes.value = clean
+        loaded = true
+    }
+
+    fun setCertRotatedNotice(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CERT_ROTATED_NOTICE, show).apply()
+        _certRotatedNotice.value = show
+        loaded = true
+    }
+
+    /** Synchronous reads, safe to call from the server threads. */
+    fun pcPairingModeFor(context: Context): String {
+        ensureLoaded(context)
+        return _pcPairingMode.value
+    }
+
+    fun guestTtlMinutesFor(context: Context): Int {
+        ensureLoaded(context)
+        return _guestTtlMinutes.value
+    }
+
+    fun pcClipboardSyncEnabled(context: Context): Boolean {
+        ensureLoaded(context)
+        return _pcClipboardSync.value
+    }
+
+    fun idleStopMinutesFor(context: Context): Int {
+        ensureLoaded(context)
+        return _idleStopMinutes.value
     }
 
     fun setAutoOrganizeFiles(context: Context, enabled: Boolean) {
@@ -542,7 +682,7 @@ import org.json.JSONObject
         val cleanId = id.trim().take(128)
         if (cleanId.isEmpty()) return
         val cleanName = name.trim().take(40).ifBlank {
-            if (kind == DEVICE_KIND_PC) "PC browser" else "Kineto phone"
+            if (kind == DEVICE_KIND_PC) "Browser" else "Kineto phone"
         }
         val prefs = prefs(context)
         val now = System.currentTimeMillis()
@@ -563,13 +703,110 @@ import org.json.JSONObject
         return readTrustedDevices(prefs(context)).any { it.id == cleanId }
     }
 
-    /** Drops one trusted device. Its next visit shows the one-tap prompt again. */
+    /** Drops one trusted device and any remembered session token for it. */
     fun removeTrustedDevice(context: Context, id: String) {
         val prefs = prefs(context)
         val kept = readTrustedDevices(prefs).filterNot { it.id == id }
         writeTrustedDevices(prefs, kept)
+        removeTrustedTokensForClient(context, id)
         _trustedDevices.value = kept
         loaded = true
+    }
+
+    // ------------------------------------------------------ trusted session tokens
+
+    fun addTrustedToken(
+        context: Context,
+        tokenHash: String,
+        clientId: String,
+        name: String,
+        expiresAt: Long,
+        clipboardSync: Boolean = true
+    ) {
+        if (tokenHash.isBlank()) return
+        val prefs = prefs(context)
+        val now = System.currentTimeMillis()
+        val kept = readTrustedTokens(prefs)
+            .filterNot { it.tokenHash == tokenHash || it.expiresAt <= now }
+            .toMutableList()
+        kept.add(0, TrustedToken(tokenHash, clientId, name, expiresAt, clipboardSync))
+        writeTrustedTokens(prefs, kept.take(32))
+    }
+
+    /**
+     * Drops stale or corrupted legacy trust tokens at startup. A token must have a
+     * valid SHA-256 hash, a live expiry and a matching trusted device entry. Old
+     * entries can then never mask a valid PIN.
+     */
+    fun pruneTrustedTokens(context: Context) {
+        val prefs = prefs(context)
+        val now = System.currentTimeMillis()
+        val deviceIds = readTrustedDevices(prefs).map { it.id }.toSet()
+        val raw = readTrustedTokens(prefs)
+        val kept = raw.filter { token ->
+            token.expiresAt > now &&
+                token.clientId.isNotBlank() &&
+                token.clientId in deviceIds &&
+                HASH_PATTERN.matches(token.tokenHash)
+        }.take(32)
+        if (kept.size != raw.size || kept != raw) {
+            writeTrustedTokens(prefs, kept)
+        }
+    }
+
+    fun trustedTokens(context: Context): List<TrustedToken> {
+        val now = System.currentTimeMillis()
+        return readTrustedTokens(prefs(context)).filter { it.expiresAt > now }
+    }
+
+    fun removeTrustedToken(context: Context, tokenHash: String) {
+        val prefs = prefs(context)
+        writeTrustedTokens(prefs, readTrustedTokens(prefs).filterNot { it.tokenHash == tokenHash })
+    }
+
+    fun removeTrustedTokensForClient(context: Context, clientId: String) {
+        val prefs = prefs(context)
+        writeTrustedTokens(prefs, readTrustedTokens(prefs).filterNot { it.clientId == clientId })
+    }
+
+    fun clearTrustedTokens(context: Context) {
+        prefs(context).edit().remove(KEY_TRUSTED_TOKENS).apply()
+    }
+
+    private fun readTrustedTokens(prefs: SharedPreferences): List<TrustedToken> {
+        val raw = prefs.getString(KEY_TRUSTED_TOKENS, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val obj = array.optJSONObject(index) ?: return@mapNotNull null
+                val hash = obj.optString("hash").takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                TrustedToken(
+                    tokenHash = hash,
+                    clientId = obj.optString("clientId"),
+                    name = obj.optString("name"),
+                    expiresAt = obj.optLong("expiresAt", 0L),
+                    clipboardSync = obj.optBoolean("clipboardSync", true)
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeTrustedTokens(prefs: SharedPreferences, tokens: List<TrustedToken>) {
+        val array = JSONArray()
+        tokens.forEach { token ->
+            array.put(
+                JSONObject()
+                    .put("hash", token.tokenHash)
+                    .put("clientId", token.clientId)
+                    .put("name", token.name)
+                    .put("expiresAt", token.expiresAt)
+                    .put("clipboardSync", token.clipboardSync)
+            )
+        }
+        prefs.edit().putString(KEY_TRUSTED_TOKENS, array.toString()).apply()
     }
 
     fun forgetTrustedDevices(context: Context) {
@@ -661,10 +898,15 @@ import org.json.JSONObject
                 val obj = array.optJSONObject(index) ?: return@mapNotNull null
                 val id = obj.optString("id").takeIf { it.isNotBlank() }
                     ?: return@mapNotNull null
+                val storedName = obj.optString("name").takeIf { it.isNotBlank() }
+                    ?: "Paired device"
                 TrustedDevice(
                     id = id,
-                    name = obj.optString("name").takeIf { it.isNotBlank() }
-                        ?: "Paired device",
+                    name = if (storedName.endsWith("browser", ignoreCase = true)) {
+                        "Browser"
+                    } else {
+                        storedName
+                    },
                     kind = obj.optString("kind", DEVICE_KIND_PHONE),
                     at = obj.optLong("at", 0L)
                 )

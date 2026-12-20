@@ -5,8 +5,10 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
@@ -24,6 +26,72 @@ object FolderZip {
     private const val MAX_FILES = 4000
     private const val MAX_DEPTH = 16
     private const val BUFFER = 256 * 1024
+
+    /** Zip-slip and zip-bomb guards. */
+    const val MAX_UNPACKED_BYTES = 4L * 1024 * 1024 * 1024
+    const val MAX_ENTRY_BYTES = 1024L * 1024 * 1024
+
+    /**
+     * True when a zip entry name is safe to extract: relative only, no drive prefix,
+     * no backslash, no "." or ".." segment, no null byte.
+     */
+    fun isSafeEntryName(raw: String): Boolean {
+        val name = raw.trim()
+        if (name.isEmpty() || name.length > 512) return false
+        if (name.contains('\u0000') || name.startsWith("/") || name.startsWith("\\")) return false
+        if (Regex("^[A-Za-z]:").containsMatchIn(name)) return false
+        if (name.contains('\\')) return false
+        return name.split('/').none { it == ".." || it == "." || it.isEmpty() }
+    }
+
+    /**
+     * Extracts [zipStream] into [destDir] with streaming writes only: no whole archive is
+     * buffered in RAM. Rejects unsafe entry names, too many entries and oversized output.
+     */
+    fun extractSafely(zipStream: InputStream, destDir: File): Boolean {
+        val root = destDir.toPath().toAbsolutePath().normalize()
+        if (!destDir.exists() && !destDir.mkdirs()) return false
+        var entries = 0
+        var total = 0L
+        val buffer = ByteArray(BUFFER)
+        try {
+            ZipInputStream(zipStream).use { zip ->
+                while (true) {
+                    val entry: ZipEntry = zip.nextEntry ?: break
+                    entries++
+                    if (entries > MAX_FILES) return false
+                    if (!isSafeEntryName(entry.name)) return false
+                    val target = File(destDir, entry.name)
+                    val normalized = target.toPath().toAbsolutePath().normalize()
+                    if (normalized != root && !normalized.startsWith(root)) return false
+                    if (entry.isDirectory) {
+                        if (!target.exists() && !target.mkdirs()) return false
+                        zip.closeEntry()
+                        continue
+                    }
+                    target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                    var written = 0L
+                    target.outputStream().use { output ->
+                        while (true) {
+                            val read = zip.read(buffer)
+                            if (read < 0) break
+                            written += read
+                            total += read
+                            if (written > MAX_ENTRY_BYTES || total > MAX_UNPACKED_BYTES) {
+                                return false
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                    zip.closeEntry()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unsafe or broken archive rejected", e)
+            return false
+        }
+        return true
+    }
 
     class Result(val uri: Uri, val name: String, val size: Long)
 

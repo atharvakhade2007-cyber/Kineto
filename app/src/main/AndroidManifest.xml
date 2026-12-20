@@ -167,5 +167,13 @@
                 android:value="true" />
         </service>
 
+        <receiver
+            android:name=".discovery.UsbTetherRetryReceiver"
+            android:exported="false" />
+
+        <!-- Runs the Download action from the update notification -->
+        <receiver
+            android:name=".update.UpdateActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

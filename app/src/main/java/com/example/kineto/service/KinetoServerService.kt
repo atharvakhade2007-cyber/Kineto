@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.StatFs
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -37,6 +38,8 @@ import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.network.UsbLink
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.repository.HistoryStore
+import com.example.kineto.repository.PlaybackStore
 import com.example.kineto.repository.TransferQueueRepository
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -49,10 +52,12 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveText
+import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondOutputStream
+import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.head
@@ -65,7 +70,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -114,6 +121,7 @@ class KinetoServerService : Service() {
 
         const val ACTION_START = "com.example.kineto.service.action.START"
         const val ACTION_STOP = "com.example.kineto.service.action.STOP"
+        const val ACTION_TURN_OFF_RECEIVING = "com.example.kineto.service.action.TURN_OFF_RECEIVING"
         const val EXTRA_ALLOW_PC = "com.example.kineto.service.extra.ALLOW_PC"
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
 
@@ -146,6 +154,9 @@ class KinetoServerService : Service() {
         private const val MAX_FAILED_ATTEMPTS = 5
         private const val BASE_LOCKOUT_MS = 30_000L
         private const val MAX_LOCKOUT_MS = 5 * 60_000L
+        private const val MAX_UPLOAD_BYTES = 16L * 1024 * 1024 * 1024
+        private const val MIN_FREE_AFTER_UPLOAD_BYTES = 64L * 1024 * 1024
+        private const val IDLE_CHECK_INTERVAL_MS = 30_000L
 
         /** Turns the PC server on. Phone-to-phone receiving is not changed. */
         fun startPc(context: Context) {
@@ -159,6 +170,75 @@ class KinetoServerService : Service() {
             } catch (e: Exception) {
                 Log.w(TAG, "Could not start PC server", e)
                 TransferQueueRepository.setServerRunning(false)
+            }
+        }
+
+        /** Live phone name for the PC page, with a safe fallback. */
+        fun deviceDisplayName(context: Context): String {
+            AppPreferences.ensureLoaded(context)
+            return AppPreferences.displayName(context).trim()
+                .ifBlank { Build.MODEL?.trim().orEmpty() }
+                .ifBlank { "Android device" }
+        }
+
+        private const val USB_PROMPT_NOTIFICATION_ID = 1002
+        private const val CHANNEL_USB_ID = "kineto_usb_tether"
+
+        @Volatile
+        private var usbPromptShown = false
+
+        /** Shows one notification that asks the user to enable USB tethering. */
+        fun notifyUsbTetherPrompt(context: Context, force: Boolean = false) {
+            if (usbPromptShown && !force) return
+            usbPromptShown = true
+            val app = context.applicationContext
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    CHANNEL_USB_ID,
+                    "Kineto USB tethering",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Asks to turn on USB tethering for the wired server"
+                }
+                val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.createNotificationChannel(channel)
+            }
+            val openTethering = PendingIntent.getActivity(
+                app,
+                2,
+                Intent("android.settings.TETHER_SETTINGS")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val retry = PendingIntent.getBroadcast(
+                app,
+                3,
+                Intent(app, com.example.kineto.discovery.UsbTetherRetryReceiver::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(app, CHANNEL_USB_ID)
+                .setSmallIcon(com.example.kineto.R.drawable.ic_stat_kineto)
+                .setColor(0xFFFFFFFF.toInt())
+                .setContentTitle("Turn on USB tethering")
+                .setContentText("USB connected. Enable USB tethering to use the wired server.")
+                .setContentIntent(openTethering)
+                .setOnlyAlertOnce(true)
+                .addAction(android.R.drawable.stat_notify_sync, "Retry wired server", retry)
+                .build()
+            try {
+                NotificationManagerCompat.from(app).notify(USB_PROMPT_NOTIFICATION_ID, notification)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "No notification permission for the USB prompt", e)
+            }
+        }
+
+        /** Removes the USB tethering prompt. */
+        fun clearUsbTetherPrompt(context: Context) {
+            if (!usbPromptShown) return
+            usbPromptShown = false
+            runCatching {
+                NotificationManagerCompat.from(context.applicationContext)
+                    .cancel(USB_PROMPT_NOTIFICATION_ID)
             }
         }
 
@@ -211,16 +291,32 @@ class KinetoServerService : Service() {
     private class ActiveTransfer(
         val name: String,
         val outgoing: Boolean,
-        val totalBytes: Long
+        val totalBytes: Long,
+        val queueItemId: String? = null
     ) {
         @Volatile
         var bytes = 0L
+
+        @Volatile
+        var speedBps = 0L
+
+        @Volatile
+        var etaSeconds = 0L
 
         @Volatile
         var completed = false
 
         @Volatile
         var failed = false
+
+        @Volatile
+        var sampleAt = SystemClock.elapsedRealtime()
+
+        @Volatile
+        var sampleBytes = 0L
+
+        @Volatile
+        var lastQueuePush = 0L
     }
 
     /** A file uploaded from the PC and saved on the phone, ready to show in the PC list. */
@@ -234,6 +330,8 @@ class KinetoServerService : Service() {
     private val iconPng: ByteArray by lazy { buildIconPng() }
 
     private var stopServerAction: (() -> Unit)? = null
+    private val receivingStopGuard = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
     private var tlsRelay: TlsRelay? = null
     private var indexHtml: String = "<h1>Kineto</h1><p>Web UI not available.</p>"
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -255,6 +353,12 @@ class KinetoServerService : Service() {
     @Volatile
     private var lastProgressNotify = 0L
 
+    /** Elapsed time of the last authorized PC request; drives the idle auto-stop. */
+    @Volatile
+    private var lastActivityMs = 0L
+
+    private var idleJob: Job? = null
+
     /** Set when the user opened the PC tab or started the server by hand. */
     @Volatile
     private var pcAllowedManually = false
@@ -267,6 +371,7 @@ class KinetoServerService : Service() {
         super.onCreate()
         createNotificationChannel()
         AppPreferences.ensureLoaded(this)
+        ServerAuth.pruneStored(this)
         TransferQueueRepository.init(this)
         indexHtml = loadAsset(ASSET_INDEX_HTML)
             ?: "<h1>Kineto</h1><p>Web UI not available.</p>"
@@ -286,6 +391,10 @@ class KinetoServerService : Service() {
                 } else {
                     stopPcServer()
                 }
+                START_NOT_STICKY
+            }
+            ACTION_TURN_OFF_RECEIVING -> {
+                stopReceivingSafely()
                 START_NOT_STICKY
             }
             ACTION_START -> {
@@ -313,6 +422,8 @@ class KinetoServerService : Service() {
         if (stopServerAction != null) return
 
         failedAttempts.clear()
+        TransferQueueRepository.setTlsError(null)
+        lastActivityMs = SystemClock.elapsedRealtime()
         releaseLocks()
 
         try {
@@ -332,16 +443,29 @@ class KinetoServerService : Service() {
 
             // Both listeners stay up: the switch only chooses which link the PC
             // should open, so changing it needs no restart.
-            if (ensureCertificate()) {
-                startHttpsRelay()
+            if (AppPreferences.useHttpsFor(this)) {
+                val tlsReady = ensureCertificate() && startHttpsRelay()
+                if (!tlsReady) {
+                    Log.e(TAG, "HTTPS is on but TLS did not start; stopping instead of serving http://")
+                    TransferQueueRepository.setTlsError(
+                        "HTTPS did not start. Tap Start to try again, or turn off Use HTTPS in Settings."
+                    )
+                    stopServer()
+                    return
+                }
             }
 
             acquireLocks()
             if (pcAllowedManually) TransferQueueRepository.setServerRunning(true)
             startPcLinkWatch()
-            Log.d(TAG, "Server started on ${LanInbox.LISTEN_HOST}:$port")
+            Log.d(
+                TAG,
+                "Server started on ${LanInbox.LISTEN_HOST}:$port " +
+                    "(https=${AppPreferences.useHttpsFor(this)}, tls=${tlsRelay != null})"
+            )
             observePin()
             observeNetwork()
+            startIdleWatch()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start server", e)
             LanInbox.noteServerStopped()
@@ -372,16 +496,18 @@ class KinetoServerService : Service() {
      * Starts TLS in front of the working HTTP server. Ktor 2.3.6 CIO cannot serve
      * HTTPS, so a small relay ends TLS on port 8443 and forwards to 127.0.0.1:8080.
      */
-    private fun startHttpsRelay() {
-        if (tlsRelay != null) return
-        val context = sslContext ?: return
-        try {
+    private fun startHttpsRelay(): Boolean {
+        if (tlsRelay != null) return true
+        val context = sslContext ?: return false
+        return try {
             val relay = TlsRelay(context, HTTPS_PORT, httpPort)
             relay.start(serviceScope)
             tlsRelay = relay
             Log.d(TAG, "HTTPS relay started on port $HTTPS_PORT")
+            true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start the HTTPS relay", e)
+            false
         }
     }
 
@@ -390,8 +516,11 @@ class KinetoServerService : Service() {
         notificationJob?.cancel()
         notificationJob = serviceScope.launch {
             TransferQueueRepository.sessionPin.collect {
-                // A new PIN starts a clean slate for every PC.
-                failedAttempts.clear()
+                // A new PIN clears the miss counts but keeps active lockouts, so a
+                // rotated PIN cannot be guessed at once from the same address.
+                failedAttempts.values.forEach { state ->
+                    synchronized(state) { state.failures = 0 }
+                }
                 updateNotification()
             }
         }
@@ -408,10 +537,12 @@ class KinetoServerService : Service() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 updateNotification()
+                refreshTileSubtitles()
             }
 
             override fun onLost(network: Network) {
                 updateNotification()
+                refreshTileSubtitles()
             }
 
             override fun onCapabilitiesChanged(
@@ -419,6 +550,7 @@ class KinetoServerService : Service() {
                 networkCapabilities: NetworkCapabilities
             ) {
                 updateNotification()
+                refreshTileSubtitles()
             }
         }
         try {
@@ -430,6 +562,11 @@ class KinetoServerService : Service() {
         }
     }
 
+    private fun refreshTileSubtitles() {
+        com.example.kineto.discovery.ServerTileService.requestRefresh(applicationContext)
+        com.example.kineto.discovery.VisibilityTileService.requestRefresh(applicationContext)
+    }
+
     private fun stopObservingNetwork() {
         val callback = networkCallback ?: return
         try {
@@ -438,6 +575,36 @@ class KinetoServerService : Service() {
         }
         networkCallback = null
         connectivityManager = null
+    }
+
+    /**
+     * Stops the PC server after the configured idle window when no file transfer is
+     * running and no browser request arrived. Only a manually started PC server is
+     * stopped; phone-to-phone receiving keeps its own lifecycle.
+     */
+    private fun startIdleWatch() {
+        idleJob?.cancel()
+        idleJob = serviceScope.launch {
+            while (isActive) {
+                delay(IDLE_CHECK_INTERVAL_MS)
+                val minutes = AppPreferences.idleStopMinutesFor(this@KinetoServerService)
+                if (minutes <= 0) continue
+                if (!pcAllowedManually) continue
+                if (activeTransfer != null) continue
+                if (lastActivityMs <= 0L) continue
+                val idleFor = SystemClock.elapsedRealtime() - lastActivityMs
+                if (idleFor >= minutes * 60_000L) {
+                    Log.d(TAG, "PC server idle for $minutes min, stopping")
+                    stopPcServer()
+                    break
+                }
+            }
+        }
+    }
+
+    private fun stopIdleWatch() {
+        idleJob?.cancel()
+        idleJob = null
     }
 
     /**
@@ -485,11 +652,7 @@ class KinetoServerService : Service() {
     }
 
     private fun isPcLinkActive(): Boolean {
-        val usb = UsbLink.isConnected(this)
-        val tethering = runCatching {
-            NetworkMonitor(this).currentStatus().isUsbTethering
-        }.getOrDefault(false)
-        return usb || tethering
+        return UsbLink.isUsbTethering(this)
     }
 
     /**
@@ -573,22 +736,50 @@ class KinetoServerService : Service() {
 
     private fun reportTransferProgress(transfer: ActiveTransfer, bytes: Long) {
         transfer.bytes = bytes
-        // Another PC request may have replaced this one in the notification.
-        if (activeTransfer !== transfer) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastProgressNotify >= 500L ||
-            (transfer.totalBytes > 0L && bytes >= transfer.totalBytes)
-        ) {
+        val dt = now - transfer.sampleAt
+        if (dt >= 200L) {
+            val delta = bytes - transfer.sampleBytes
+            if (dt > 0L && delta > 0L) {
+                val instant = delta * 1000L / dt
+                transfer.speedBps = if (transfer.speedBps <= 0L) {
+                    instant
+                } else {
+                    (transfer.speedBps * 2L + instant) / 3L
+                }
+            }
+            transfer.sampleAt = now
+            transfer.sampleBytes = bytes
+            transfer.etaSeconds = if (transfer.totalBytes > 0L && transfer.speedBps > 0L) {
+                ((transfer.totalBytes - bytes).coerceAtLeast(0L) * 1000L) / transfer.speedBps
+            } else {
+                0L
+            }
+        }
+        val complete = transfer.totalBytes > 0L && bytes >= transfer.totalBytes
+        if (activeTransfer === transfer && (now - lastProgressNotify >= 200L || complete)) {
             lastProgressNotify = now
             updateNotification()
+        }
+        val queueId = transfer.queueItemId
+        if (queueId != null && (now - transfer.lastQueuePush >= 200L || complete)) {
+            transfer.lastQueuePush = now
+            TransferQueueRepository.markProgress(
+                queueId,
+                bytes,
+                transfer.speedBps,
+                transfer.etaSeconds
+            )
         }
     }
 
     private fun finishTransfer(transfer: ActiveTransfer, success: Boolean) {
         transfer.completed = success
         transfer.failed = !success
-        if (success && transfer.totalBytes > 0L) {
-            transfer.bytes = transfer.totalBytes
+        if (success) {
+            if (transfer.totalBytes > 0L) transfer.bytes = transfer.totalBytes
+            transfer.speedBps = 0L
+            transfer.etaSeconds = 0L
         }
         if (activeTransfer !== transfer) return
         updateNotification()
@@ -602,10 +793,32 @@ class KinetoServerService : Service() {
     }
 
     /**
+     * Turns receiving off from the notification action. The guard makes a double tap
+     * harmless: the first tap stops receiving and the second tap is ignored.
+     */
+    private fun stopReceivingSafely() {
+        if (!receivingStopGuard.compareAndSet(false, true)) return
+        try {
+            NearbyTransferManager.setVisible(this, false)
+            if (TransferQueueRepository.serverRunning.value) {
+                updateNotification()
+            } else {
+                stopServer()
+            }
+        } finally {
+            serviceScope.launch {
+                delay(500L)
+                receivingStopGuard.set(false)
+            }
+        }
+    }
+
+    /**
      * Stops only the PC server. Phone-to-phone receiving keeps the HTTP server up
      * when it is on, so the two toggles stay independent.
      */
     private fun stopPcServer() {
+        clearUsbTetherPrompt(this)
         pcAllowedManually = false
         TransferQueueRepository.setServerRunning(false)
         if (NearbyTransferManager.isAdvertising.value) {
@@ -633,11 +846,13 @@ class KinetoServerService : Service() {
         certificateFingerprint = null
         notificationJob?.cancel()
         notificationJob = null
+        stopIdleWatch()
         stopObservingNetwork()
         stopPcLinkWatch()
         activeTransfer = null
         releaseLocks()
         LanInbox.noteServerStopped()
+        ServerAuth.revokeEphemeral()
         ClipboardHandoff.clear()
         TransferQueueRepository.setServerRunning(false)
         stopForeground(true)
@@ -653,6 +868,7 @@ class KinetoServerService : Service() {
                     call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
                     return@get
                 }
+                if (redirectHttpToHttps(call)) return@get
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.respondText(indexHtml, ContentType.Text.Html)
             }
@@ -700,51 +916,64 @@ class KinetoServerService : Service() {
                 )
             }
 
-            // One-tap trust for the PC page. The browser keeps a random id in
-            // localStorage and sends it as X-Kineto-Client-Id. A trusted id needs no PIN;
-            // an unknown id raises a 60-second prompt on the phone and reports "pending".
-            get("/api/trust/status") {
+            // Session state for the browser gate: authenticated or not, plus the
+            // pairing options the phone currently allows.
+            get("/api/auth/status") {
                 if (!pcBrowserAllowed()) {
                     call.respond(HttpStatusCode.NotFound)
                     return@get
                 }
-                val clientId = clientIdOf(call)
-                val state = if (clientId.isEmpty()) {
-                    "unknown"
-                } else {
-                    LanInbox.pcTrustState(
-                        this@KinetoServerService,
-                        clientId,
-                        clientNameOf(call)
-                    )
-                }
+                val session = ServerAuth.validate(this@KinetoServerService, tokenOf(call))
+                if (session != null) lastActivityMs = SystemClock.elapsedRealtime()
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.respondText(
-                    JSONObject().put("state", state).toString(),
+                    JSONObject()
+                        .put("authenticated", session != null)
+                        .put("mode", session?.mode ?: "")
+                        .put("deviceName", deviceDisplayName(this@KinetoServerService))
+                        .put("expiresAt", session?.expiresAt ?: 0L)
+                        .put(
+                            "guestTtlMinutes",
+                            AppPreferences.guestTtlMinutesFor(this@KinetoServerService)
+                        )
+                        .put(
+                            "clipboardSync",
+                            ClipboardHandoff.isEnabledForPc(this@KinetoServerService)
+                        )
+                        .put(
+                            "clipboardSession",
+                            session != null && session.clipboardSync &&
+                                ClipboardHandoff.isEnabledForPc(this@KinetoServerService)
+                        )
+                        .toString(),
                     ContentType.Application.Json
                 )
             }
 
-            // The PC asked again after a decline or a timeout.
-            post("/api/trust/request") {
+            // Unlock: PIN (or an already approved device) becomes an HttpOnly session
+            // cookie. Only this route checks the PIN. The old /api/auth/session path is
+            // kept as an alias so older pages keep working.
+            post("/api/auth/unlock") {
+                handleUnlock(call)
+            }
+
+            post("/api/auth/session") {
+                handleUnlock(call)
+            }
+
+            // Scratchpad live channel. The upgrade is refused unless Origin and the
+            // session token pass first; this build answers authorized callers with 426
+            // so the page keeps its HTTPS-protected polling loop.
+            get("/ws") {
                 if (!pcBrowserAllowed()) {
                     call.respond(HttpStatusCode.NotFound)
-                    return@post
+                    return@get
                 }
-                val clientId = clientIdOf(call)
-                val state = if (clientId.isEmpty()) {
-                    "unknown"
-                } else {
-                    LanInbox.requestPcTrust(
-                        this@KinetoServerService,
-                        clientId,
-                        clientNameOf(call)
-                    )
-                }
-                call.response.header(HttpHeaders.CacheControl, "no-store")
+                if (!authorize(call)) return@get
                 call.respondText(
-                    JSONObject().put("state", state).toString(),
-                    ContentType.Application.Json
+                    "Live socket is not available. Scratchpad sync stays on HTTPS polling.",
+                    status = HttpStatusCode.UpgradeRequired,
+                    contentType = ContentType.Text.Plain
                 )
             }
 
@@ -768,13 +997,304 @@ class KinetoServerService : Service() {
                 // The PC page only sees files shared from the PC side; phone-to-phone
                 // transfers and phone picks live on the Phone tab, never here.
                 val pcFiles = TransferQueueRepository.queue.value.filter {
-                    it.source == QueuedItem.SOURCE_PC &&
+                    (it.source == QueuedItem.SOURCE_PC || (it.shared && !it.pcSent && !it.phoneSent)) &&
                         it.status != QueuedItem.STATUS_RECEIVED
                 }
                 call.respondText(
                     jsonFor(pcFiles),
                     ContentType.Application.Json
                 )
+            }
+
+            // Cross-device "Continue watching" positions. One small JSON record per
+            // video, keyed by lower-cased name + byte size, so the PC browser and the
+            // phone player find the same entry without touching active streams.
+            fun playbackKeyFor(
+                explicitKey: String,
+                name: String,
+                sizeBytes: Long,
+                item: QueuedItem?
+            ): String {
+                if (item != null) return PlaybackStore.keyFor(item.fileName, item.sizeBytes)
+                if (explicitKey.isNotBlank()) return explicitKey.trim().take(300)
+                if (name.isNotBlank()) return PlaybackStore.keyFor(name, sizeBytes)
+                return ""
+            }
+
+            get("/api/playback") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                if (!authorize(call)) return@get
+                val id = call.request.queryParameters["id"].orEmpty()
+                val item = if (id.isNotBlank()) {
+                    TransferQueueRepository.queue.value.firstOrNull { it.id == id }
+                } else {
+                    null
+                }
+                val key = playbackKeyFor(
+                    call.request.queryParameters["key"].orEmpty(),
+                    call.request.queryParameters["name"].orEmpty(),
+                    call.request.queryParameters["sizeBytes"]?.toLongOrNull() ?: 0L,
+                    item
+                )
+                if (key.isBlank()) {
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    call.respondText(
+                        JSONObject().put("hasPosition", false).toString(),
+                        status = HttpStatusCode.BadRequest,
+                        contentType = ContentType.Application.Json
+                    )
+                    return@get
+                }
+                val saved = withContext(Dispatchers.IO) {
+                    PlaybackStore.get(applicationContext, key)
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(
+                    JSONObject()
+                        .put("key", key)
+                        .put("hasPosition", saved != null)
+                        .put("positionMs", saved?.positionMs ?: 0L)
+                        .put("durationMs", saved?.durationMs ?: 0L)
+                        .put("updatedAt", saved?.updatedAt ?: 0L)
+                        .toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            post("/api/playback") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                val declared = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                if (declared != null && declared > 4096L) {
+                    call.respondText(
+                        "That playback update is too large.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val json = runCatching { JSONObject(call.receiveText()) }.getOrNull()
+                if (json == null) {
+                    call.respondText(
+                        "Send a JSON playback position.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+                val id = json.optString("id")
+                val item = if (id.isNotBlank()) {
+                    TransferQueueRepository.queue.value.firstOrNull { it.id == id }
+                } else {
+                    null
+                }
+                val key = playbackKeyFor(
+                    json.optString("key"),
+                    json.optString("name"),
+                    json.optLong("sizeBytes", 0L),
+                    item
+                )
+                if (key.isBlank()) {
+                    call.respondText(
+                        "Missing the video key.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+                val positionMs = json.optLong("positionMs", 0L).coerceAtLeast(0L)
+                val durationMs = json.optLong("durationMs", 0L).coerceAtLeast(0L)
+                val saved = withContext(Dispatchers.IO) {
+                    PlaybackStore.save(applicationContext, key, positionMs, durationMs)
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(
+                    JSONObject()
+                        .put("key", key)
+                        .put("hasPosition", saved != null)
+                        .put("positionMs", saved?.positionMs ?: 0L)
+                        .put("durationMs", saved?.durationMs ?: 0L)
+                        .put("updatedAt", saved?.updatedAt ?: 0L)
+                        .toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            // Last-48-hour transfer history in both directions, with live availability.
+            get("/api/history") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                if (!authorize(call)) return@get
+                val array = org.json.JSONArray()
+                HistoryStore.entries.value.forEach { entry ->
+                    array.put(
+                        JSONObject()
+                            .put("id", entry.id)
+                            .put("name", entry.name)
+                            .put("mimeType", entry.mimeType)
+                            .put("sizeBytes", entry.sizeBytes)
+                            .put("direction", entry.direction)
+                            .put("transport", entry.transport)
+                            .put("at", entry.at)
+                            .put("status", entry.status)
+                            .put("available", HistoryStore.isAvailable(this@KinetoServerService, entry))
+                    )
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(
+                    JSONObject().put("items", array).toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            post("/api/history/remove") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                val id = runCatching { JSONObject(call.receiveText()).optString("id") }
+                    .getOrNull().orEmpty()
+                if (id.isBlank()) {
+                    call.respondText("Missing entry id.", status = HttpStatusCode.BadRequest)
+                    return@post
+                }
+                HistoryStore.remove(this@KinetoServerService, id)
+                call.respondText("Removed", ContentType.Text.Plain)
+            }
+
+            post("/api/history/resend") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                val id = runCatching { JSONObject(call.receiveText()).optString("id") }
+                    .getOrNull().orEmpty()
+                val entry = HistoryStore.find(id)
+                if (entry == null) {
+                    call.respondText("Not in history.", status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!HistoryStore.isAvailable(this@KinetoServerService, entry)) {
+                    call.respondText(
+                        "The file is no longer on the phone.",
+                        status = HttpStatusCode.NotFound
+                    )
+                    return@post
+                }
+                val item = QueuedItem(
+                    fileName = entry.name,
+                    mimeType = entry.mimeType,
+                    sizeBytes = entry.sizeBytes,
+                    contentUri = Uri.parse(entry.uri),
+                    status = QueuedItem.STATUS_SENT,
+                    bytesTransferred = entry.sizeBytes,
+                    source = QueuedItem.SOURCE_PC
+                )
+                TransferQueueRepository.enqueue(item)
+                call.respondText("Added back to files", ContentType.Text.Plain)
+            }
+
+            get("/api/history/hash") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                if (!authorize(call)) return@get
+                val id = call.request.queryParameters["id"].orEmpty()
+                val entry = HistoryStore.find(id)
+                if (entry == null) {
+                    call.respondText("Not in history.", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                val hash = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    HistoryStore.sha256(this@KinetoServerService, entry)
+                }
+                if (hash.isBlank()) {
+                    call.respondText(
+                        "The file is no longer on the phone.",
+                        status = HttpStatusCode.NotFound
+                    )
+                    return@get
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(
+                    JSONObject().put("hash", hash).toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            get("/api/history/download/{id}") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                if (!authorize(call)) return@get
+                val id = call.parameters["id"].orEmpty()
+                val entry = HistoryStore.find(id)
+                if (entry == null) {
+                    call.respondText("Not in history.", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                val historyUri = runCatching { Uri.parse(entry.uri) }.getOrNull()
+                val stream: InputStream? = try {
+                    if (historyUri?.scheme == "file") {
+                        File(historyUri.path ?: "").inputStream()
+                    } else if (historyUri != null) {
+                        contentResolver.openInputStream(historyUri)
+                    } else {
+                        null
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not open history file ${entry.name}", e)
+                    null
+                }
+                if (stream == null) {
+                    call.respondText(
+                        "The file is no longer on the phone.",
+                        status = HttpStatusCode.NotFound
+                    )
+                    return@get
+                }
+                val safeName = headerSafeName(entry.name)
+                val encodedName = URLEncoder.encode(entry.name, "UTF-8").replace("+", "%20")
+                call.response.header(
+                    HttpHeaders.ContentDisposition,
+                    "attachment; filename=\"$safeName\"; filename*=UTF-8''$encodedName"
+                )
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                val declaredType = entry.mimeType
+                    .takeIf { it.isNotBlank() && it != "*/*" && !it.endsWith("/*") }
+                    ?: "application/octet-stream"
+                val contentType = try {
+                    ContentType.parse(declaredType)
+                } catch (e: Exception) {
+                    ContentType.Application.OctetStream
+                }
+                try {
+                    call.respondOutputStream(
+                        contentType = contentType,
+                        status = HttpStatusCode.OK,
+                        contentLength = entry.sizeBytes.takeIf { it > 0L }
+                    ) {
+                        stream.use { input ->
+                            val buffer = ByteArray(BUFFER_SIZE)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                write(buffer, 0, read)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.d(TAG, "History download of ${entry.name} ended: ${e.message}")
+                }
             }
 
             // The shared clipboard, in both directions. It needs the same PIN as the
@@ -799,6 +1319,7 @@ class KinetoServerService : Service() {
                     return@get
                 }
                 if (!authorize(call)) return@get
+                if (!clipboardAllowed(call)) return@get
 
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.respondText(clipboardJson(), ContentType.Application.Json)
@@ -812,6 +1333,7 @@ class KinetoServerService : Service() {
                     return@post
                 }
                 if (!authorize(call)) return@post
+                if (!clipboardAllowed(call)) return@post
 
                 val declared = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
                 if (declared != null && declared > ClipboardHandoff.MAX_CHARS) {
@@ -852,6 +1374,7 @@ class KinetoServerService : Service() {
                     return@post
                 }
                 if (!authorize(call)) return@post
+                if (!clipboardAllowed(call)) return@post
 
                 ClipboardHandoff.clear()
                 call.response.header(HttpHeaders.CacheControl, "no-store")
@@ -953,7 +1476,7 @@ class KinetoServerService : Service() {
 
                 val id = call.parameters["id"]
                 val item = TransferQueueRepository.queue.value.firstOrNull {
-                    it.id == id && it.source == QueuedItem.SOURCE_PC
+                    it.id == id && (it.source == QueuedItem.SOURCE_PC || it.shared)
                 }
                 if (item == null) {
                     call.respond(HttpStatusCode.NotFound)
@@ -984,7 +1507,7 @@ class KinetoServerService : Service() {
 
                 val id = call.request.queryParameters["id"]
                 val item = TransferQueueRepository.queue.value.firstOrNull {
-                    it.id == id && it.source == QueuedItem.SOURCE_PC
+                    it.id == id && (it.source == QueuedItem.SOURCE_PC || it.shared)
                 }
                 if (item == null) {
                     call.respondText(
@@ -1097,7 +1620,7 @@ class KinetoServerService : Service() {
 
                 val id = call.parameters["id"]
                 val item = TransferQueueRepository.queue.value.firstOrNull {
-                    it.id == id && it.source == QueuedItem.SOURCE_PC
+                    it.id == id && (it.source == QueuedItem.SOURCE_PC || it.shared)
                 }
                 if (item == null) {
                     call.respondText(
@@ -1140,11 +1663,13 @@ class KinetoServerService : Service() {
                     ContentType.Application.OctetStream
                 }
 
+                val sharedItem = item.shared
                 TransferQueueRepository.markStatus(item.id, QueuedItem.STATUS_DOWNLOADING)
                 val transfer = ActiveTransfer(
                     name = item.fileName,
                     outgoing = true,
-                    totalBytes = item.sizeBytes
+                    totalBytes = item.sizeBytes,
+                    queueItemId = item.id
                 )
                 beginTransfer(transfer)
                 var completed = false
@@ -1173,7 +1698,10 @@ class KinetoServerService : Service() {
                 finishTransfer(transfer, completed)
 
                 if (completed) {
-                    if (AppPreferences.keepAfterDownload(this@KinetoServerService)) {
+                    if (sharedItem) {
+                        // Shared items stay visible in the Phone tab with a badge.
+                        TransferQueueRepository.markPcSent(item.id)
+                    } else if (AppPreferences.keepAfterDownload(this@KinetoServerService)) {
                         TransferQueueRepository.markStatus(item.id, QueuedItem.STATUS_SENT)
                     } else {
                         TransferQueueRepository.remove(item.id)
@@ -1181,8 +1709,124 @@ class KinetoServerService : Service() {
                     Log.d(TAG, "Sent ${item.fileName} (${item.sizeBytes} bytes)")
                 } else {
                     // Let the phone retry the same file.
+                    TransferQueueRepository.markProgress(item.id, 0L, 0L, 0L)
                     TransferQueueRepository.markStatus(item.id, QueuedItem.STATUS_QUEUED)
                 }
+            }
+
+            // The PC asks the phone how to handle an incoming video: Download or Play.
+            post("/api/upload/ask") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                val body = runCatching { JSONObject(call.receiveText()) }.getOrNull()
+                val rawName = body?.optString("name").orEmpty()
+                if (rawName.isBlank() || rawName.length > 255 ||
+                    !LanInbox.isSafeIncomingName(rawName)
+                ) {
+                    call.respondText(
+                        "That file name is not allowed.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+                val size = body?.optLong("size", 0L)?.coerceAtLeast(0L) ?: 0L
+                if (size > MAX_UPLOAD_BYTES) {
+                    call.respondText(
+                        "That file is too large.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val mime = body?.optString("mime").orEmpty()
+                    .ifBlank { guessMimeType(sanitizeFileName(rawName)) }
+                val promptId = VideoTransferCoordinator.ask(
+                    sanitizeFileName(rawName),
+                    size,
+                    mime
+                )
+                call.respondText(
+                    JSONObject().put("id", promptId).put("state", "pending").toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            get("/api/upload/ask/{id}") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                if (!authorize(call)) return@get
+                val id = call.parameters["id"].orEmpty()
+                val state = VideoTransferCoordinator.stateOf(id)
+                if (state == null) {
+                    call.respondText(
+                        JSONObject().put("state", "unknown").toString(),
+                        status = HttpStatusCode.NotFound,
+                        contentType = ContentType.Application.Json
+                    )
+                    return@get
+                }
+                call.respondText(
+                    JSONObject().put("state", state).toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            // Stream a video to the phone player with no file saved in Downloads.
+            post("/api/upload/stream") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                val rawName = call.request.queryParameters["name"]
+                    ?: call.request.headers["X-File-Name"]
+                    ?: "upload"
+                if (rawName.length > 255 || !LanInbox.isSafeIncomingName(rawName)) {
+                    call.respondText(
+                        "That file name is not allowed.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+                val totalBytes = call.request.headers[HttpHeaders.ContentLength]
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                    ?: 0L
+                if (totalBytes > MAX_UPLOAD_BYTES) {
+                    call.respondText(
+                        "That file is too large.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                if (totalBytes > 0L) {
+                    val freeBytes = runCatching {
+                        StatFs(cacheDir.absolutePath).availableBytes
+                    }.getOrDefault(Long.MAX_VALUE)
+                    if (totalBytes + MIN_FREE_AFTER_UPLOAD_BYTES > freeBytes) {
+                        call.respondText(
+                            "Not enough free space on the phone.",
+                            status = HttpStatusCode.InsufficientStorage
+                        )
+                        return@post
+                    }
+                }
+                val promptId = call.request.queryParameters["prompt"]
+                if (!promptId.isNullOrBlank()) {
+                    val state = VideoTransferCoordinator.stateOf(promptId)
+                    if (state != null && state != "stream") {
+                        call.respondText(
+                            "The phone did not choose Play without downloading.",
+                            status = HttpStatusCode.Conflict
+                        )
+                        return@post
+                    }
+                }
+                call.receiveVideoUpload(rawName, totalBytes, streamMode = true)
             }
 
             // Save one file uploaded from the PC into Downloads/Kineto.
@@ -1196,10 +1840,52 @@ class KinetoServerService : Service() {
                 val rawName = call.request.queryParameters["name"]
                     ?: call.request.headers["X-File-Name"]
                     ?: "upload"
+                if (rawName.length > 255 || !LanInbox.isSafeIncomingName(rawName)) {
+                    call.respondText(
+                        "That file name is not allowed.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
                 val totalBytes = call.request.headers[HttpHeaders.ContentLength]
                     ?.toLongOrNull()
                     ?.takeIf { it > 0L }
                     ?: 0L
+                if (totalBytes > MAX_UPLOAD_BYTES) {
+                    call.respondText(
+                        "That file is too large.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                if (totalBytes > 0L) {
+                    val freeBytes = runCatching {
+                        StatFs(filesDir.absolutePath).availableBytes
+                    }.getOrDefault(Long.MAX_VALUE)
+                    if (totalBytes + MIN_FREE_AFTER_UPLOAD_BYTES > freeBytes) {
+                        call.respondText(
+                            "Not enough free space on the phone.",
+                            status = HttpStatusCode.InsufficientStorage
+                        )
+                        return@post
+                    }
+                }
+                val promptId = call.request.queryParameters["prompt"]
+                if (!promptId.isNullOrBlank()) {
+                    when (VideoTransferCoordinator.stateOf(promptId)) {
+                        "download" -> {
+                            call.receiveVideoUpload(rawName, totalBytes, streamMode = false)
+                            return@post
+                        }
+                        "stream" -> {
+                            call.respondText(
+                                "The phone chose Play without downloading.",
+                                status = HttpStatusCode.Conflict
+                            )
+                            return@post
+                        }
+                    }
+                }
                 val transfer = ActiveTransfer(
                     name = sanitizeFileName(rawName),
                     outgoing = false,
@@ -1227,16 +1913,22 @@ class KinetoServerService : Service() {
                 } else {
                     // Files uploaded from the PC belong to the PC section, so the
                     // native PC list can show and open what the PC just shared.
-                    TransferQueueRepository.enqueue(
-                        QueuedItem(
-                            fileName = saved.name,
-                            mimeType = guessMimeType(saved.name),
-                            sizeBytes = saved.sizeBytes,
-                            contentUri = saved.uri,
-                            status = QueuedItem.STATUS_RECEIVED,
-                            bytesTransferred = saved.sizeBytes,
-                            source = QueuedItem.SOURCE_PC
-                        )
+                    val uploaded = QueuedItem(
+                        fileName = saved.name,
+                        mimeType = guessMimeType(saved.name),
+                        sizeBytes = saved.sizeBytes,
+                        contentUri = saved.uri,
+                        status = QueuedItem.STATUS_RECEIVED,
+                        bytesTransferred = saved.sizeBytes,
+                        source = QueuedItem.SOURCE_PC
+                    )
+                    TransferQueueRepository.enqueue(uploaded)
+                    HistoryStore.record(
+                        this@KinetoServerService,
+                        uploaded,
+                        QueuedItem.STATUS_RECEIVED,
+                        HistoryStore.DIR_RECEIVED,
+                        "Browser"
                     )
                     call.respondText(
                         JSONObject().put("saved", saved.name).toString(),
@@ -1327,9 +2019,15 @@ class KinetoServerService : Service() {
                     )
                     return@post
                 }
-                val name = sanitizeFileName(
-                    call.request.queryParameters["name"] ?: "received-file"
-                )
+                val rawPeerName = call.request.queryParameters["name"] ?: "received-file"
+                if (!LanInbox.isSafeIncomingName(rawPeerName)) {
+                    call.respondText(
+                        "That file name is not allowed.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+                val name = sanitizeFileName(rawPeerName)
                 AppPreferences.ensureLoaded(this@KinetoServerService)
                 val expected = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
                 NearbyTransferManager.markLanReceiveFlowing(name, expected)
@@ -1363,16 +2061,22 @@ class KinetoServerService : Service() {
                 val uri = saved?.uri
                 if (uri != null) {
                     NearbyTransferManager.showMessage("Received $name over Wi-Fi")
-                    TransferQueueRepository.enqueue(
-                        QueuedItem(
-                            fileName = name,
-                            mimeType = NearbyFileStore.mimeFor(name),
-                            sizeBytes = saved.sizeBytes,
-                            contentUri = uri,
-                            status = QueuedItem.STATUS_RECEIVED,
-                            bytesTransferred = saved.sizeBytes,
-                            source = QueuedItem.SOURCE_PHONE
-                        )
+                    val receivedItem = QueuedItem(
+                        fileName = name,
+                        mimeType = NearbyFileStore.mimeFor(name),
+                        sizeBytes = saved.sizeBytes,
+                        contentUri = uri,
+                        status = QueuedItem.STATUS_RECEIVED,
+                        bytesTransferred = saved.sizeBytes,
+                        source = QueuedItem.SOURCE_PHONE
+                    )
+                    TransferQueueRepository.enqueue(receivedItem)
+                    HistoryStore.record(
+                        this@KinetoServerService,
+                        receivedItem,
+                        QueuedItem.STATUS_RECEIVED,
+                        HistoryStore.DIR_RECEIVED,
+                        "Wi-Fi"
                     )
                     call.respondText(
                         JSONObject().put("saved", name).toString(),
@@ -1400,6 +2104,29 @@ class KinetoServerService : Service() {
                 call.respondText("done")
             }
 
+            // Keyboard triage: dismiss one item from the PC section of the queue.
+            post("/api/remove") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                val id = runCatching { JSONObject(call.receiveText()).optString("id") }
+                    .getOrNull().orEmpty()
+                val item = TransferQueueRepository.queue.value.firstOrNull {
+                    it.id == id && (it.source == QueuedItem.SOURCE_PC || it.shared)
+                }
+                if (item == null) {
+                    call.respondText(
+                        "This file is no longer in the queue.",
+                        status = HttpStatusCode.NotFound
+                    )
+                    return@post
+                }
+                TransferQueueRepository.remove(id)
+                call.respondText("Removed")
+            }
+
             // Clear the PC section; phone-to-phone items on the Phone tab stay.
             post("/api/clear") {
                 if (!pcBrowserAllowed()) {
@@ -1411,6 +2138,114 @@ class KinetoServerService : Service() {
                 call.respondText("Queue cleared")
             }
         }
+    }
+
+    /**
+     * Receives a video sequentially into a temp `.part` file, publishes progress to the
+     * local Range proxy/player, then either keeps it Streaming-only or saves it to
+     * Downloads/Kineto and queues the receipt.
+     */
+    private suspend fun ApplicationCall.receiveVideoUpload(
+        rawName: String,
+        totalBytes: Long,
+        streamMode: Boolean
+    ) {
+        val safeName = sanitizeFileName(rawName)
+        val mime = guessMimeType(safeName)
+        val transfer = ActiveTransfer(name = safeName, outgoing = false, totalBytes = totalBytes)
+        beginTransfer(transfer)
+        val handle = VideoTransferCoordinator.beginSession(
+            this@KinetoServerService,
+            safeName,
+            mime,
+            totalBytes,
+            if (streamMode) "stream" else "download"
+        )
+        if (handle == null) {
+            finishTransfer(transfer, false)
+            respondText(
+                "Could not start the video player.",
+                status = HttpStatusCode.InternalServerError
+            )
+            return
+        }
+        var received = 0L
+        var lastPush = 0L
+        val ok = try {
+            val input = receiveChannel().toInputStream()
+            handle.file.outputStream().use { output ->
+                val buffer = ByteArray(BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                    received += read
+                    reportTransferProgress(transfer, received)
+                    val now = SystemClock.elapsedRealtime()
+                    val complete = totalBytes > 0L && received >= totalBytes
+                    if (now - lastPush >= 180L || complete) {
+                        lastPush = now
+                        VideoTransferCoordinator.onBytes(handle.id, received)
+                    }
+                }
+                output.flush()
+            }
+            received > 0L && (totalBytes <= 0L || received >= totalBytes)
+        } catch (e: Exception) {
+            Log.e(TAG, "Video upload failed", e)
+            false
+        }
+        VideoTransferCoordinator.complete(handle.id, ok, received)
+        finishTransfer(transfer, ok)
+        if (!ok) {
+            respondText(
+                "Could not receive the video on the phone.",
+                status = HttpStatusCode.InternalServerError
+            )
+            return
+        }
+        if (streamMode) {
+            respondText(
+                JSONObject().put("streamed", safeName).toString(),
+                ContentType.Application.Json
+            )
+            return
+        }
+        val saved = try {
+            saveUpload(rawName) { handle.file.inputStream() }
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not save the video", e)
+            null
+        }
+        if (saved == null) {
+            VideoTransferCoordinator.complete(handle.id, false, received)
+            respondText(
+                "Could not save the file on the phone.",
+                status = HttpStatusCode.InternalServerError
+            )
+            return
+        }
+        val uploaded = QueuedItem(
+            fileName = saved.name,
+            mimeType = guessMimeType(saved.name),
+            sizeBytes = saved.sizeBytes,
+            contentUri = saved.uri,
+            status = QueuedItem.STATUS_RECEIVED,
+            bytesTransferred = saved.sizeBytes,
+            source = QueuedItem.SOURCE_PC
+        )
+        TransferQueueRepository.enqueue(uploaded)
+        HistoryStore.record(
+            this@KinetoServerService,
+            uploaded,
+            QueuedItem.STATUS_RECEIVED,
+            HistoryStore.DIR_RECEIVED,
+            "Browser"
+        )
+        respondText(
+            JSONObject().put("saved", saved.name).toString(),
+            ContentType.Application.Json
+        )
     }
 
     /**
@@ -1456,81 +2291,294 @@ class KinetoServerService : Service() {
             ua.contains("Linux") -> "Linux"
             else -> ""
         }
-        return if (os.isEmpty()) "PC browser" else "$browser on $os"
+        return if (os.isEmpty()) "Browser" else "$browser on $os"
     }
 
     /**
      * Validates the PIN, applies escalating lockouts for repeated wrong guesses and
      * writes the error response itself. Returns true when the request may continue.
      */
+    /** Reads the session token from the HttpOnly cookie, a header or a query fallback. */
+    private fun tokenOf(call: ApplicationCall): String {
+        val cookie = call.request.cookies[ServerAuth.COOKIE_NAME]?.trim().orEmpty()
+        if (cookie.isNotEmpty()) return cookie
+        val header = call.request.headers[ServerAuth.HEADER_NAME]?.trim().orEmpty()
+        if (header.isNotEmpty()) return header
+        return call.request.queryParameters["token"]?.trim().orEmpty()
+    }
+
+    private fun setSessionCookie(
+        call: ApplicationCall,
+        token: String,
+        session: ServerAuth.Session
+    ) {
+        val maxAge = when (session.mode) {
+            ServerAuth.MODE_TRUSTED -> 30L * 24 * 60 * 60
+            ServerAuth.MODE_GUEST ->
+                ((session.expiresAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+            else -> null
+        }
+        // Trusted Device uses SameSite=Strict. Ephemeral modes use Lax. No Secure flag
+        // is added behind the plain-HTTP relay, so a local IP login is never dropped;
+        // Secure is added only when Ktor itself terminates TLS.
+        val sameSite = if (session.mode == ServerAuth.MODE_TRUSTED) "Strict" else "Lax"
+        val parts = mutableListOf(
+            "${ServerAuth.COOKIE_NAME}=$token",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=$sameSite"
+        )
+        if (maxAge != null) parts.add("Max-Age=$maxAge")
+        if (call.request.origin.scheme.equals("https", ignoreCase = true)) {
+            parts.add("Secure")
+        }
+        val existing = call.response.headers[HttpHeaders.SetCookie]
+        call.response.header(
+            HttpHeaders.SetCookie,
+            if (existing.isNullOrBlank()) parts.joinToString("; ") else existing
+        )
+    }
+
+    /**
+     * Origin / CSRF guard for state-changing routes and WebSocket upgrades. No Origin
+     * header (curl, native callers, direct navigation) passes. A present Origin must
+     * match the request Host, so same-origin Wi-Fi and USB tethering requests pass,
+     * while unrelated browser tabs are rejected.
+     */
+    private fun originAllowed(call: ApplicationCall): Boolean {
+        val origin = call.request.headers[HttpHeaders.Origin]?.trim().orEmpty()
+        if (origin.isEmpty()) return true
+        if (origin == "null") return false
+        val hostHeader = call.request.headers[HttpHeaders.Host]?.trim().orEmpty()
+        if (hostHeader.isNotEmpty() && UsbLink.sameAuthority(origin, hostHeader)) return true
+        val uri = runCatching { java.net.URI(origin) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "http" && scheme != "https") return false
+        val host = uri.host?.trim().orEmpty()
+        val port = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
+        if (port != httpPort && port != HTTPS_PORT) return false
+        if (host == "127.0.0.1" || host == "localhost" || host == "::1") return true
+        return host in localAddresses()
+    }
+
+    /**
+     * When TLS is active and HTTPS is on, a browser hit on the plain HTTP port moves
+     * to the HTTPS link. Requests that already came through the relay carry :8443 in
+     * the Host header and pass through.
+     */
+    private suspend fun redirectHttpToHttps(call: ApplicationCall): Boolean {
+        if (tlsRelay == null || !AppPreferences.useHttpsFor(this)) return false
+        if (call.request.origin.scheme.equals("https", ignoreCase = true)) return false
+        val hostHeader = call.request.headers[HttpHeaders.Host]?.trim().orEmpty()
+        if (hostHeader.isEmpty()) return false
+        val host = if (hostHeader.startsWith("[")) {
+            hostHeader.substringBefore("]") + "]"
+        } else {
+            hostHeader.substringBefore(':')
+        }
+        val port = hostHeader.substringAfter(':', "").toIntOrNull()
+        if (port == HTTPS_PORT) return false
+        call.respondRedirect("https://$host:$HTTPS_PORT${call.request.uri}", permanent = false)
+        return true
+    }
+
+    /** Session token check used by every protected PC route and WebSocket upgrade. */
     private suspend fun authorize(call: ApplicationCall): Boolean {
-        val client = try {
-            call.request.origin.remoteHost
-        } catch (e: Exception) {
-            "unknown"
+        if (!originAllowed(call)) {
+            call.respondText("Cross-origin request blocked.", status = HttpStatusCode.Forbidden)
+            return false
         }
-        // Only a PIN that was actually sent counts as an attempt. A pasted PIN may carry
-        // a space, so the value is trimmed before the comparison.
-        val rawPin = call.request.queryParameters["pin"] ?: call.request.headers["X-Pin"]
-        val pin = rawPin?.trim()
-        val expected = TransferQueueRepository.sessionPin.value
-        if (!pin.isNullOrEmpty() && pin == expected) {
-            val state = failedAttempts.getOrPut(client) { AttemptState() }
-            synchronized(state) {
-                state.failures = 0
-                state.blockedUntil = 0L
-            }
-            return true
-        }
-
-        // A device the user already trusted (or allowed for this session) needs no PIN.
-        val clientId = clientIdOf(call)
-        if (clientId.isNotEmpty() &&
-            LanInbox.isClientTrusted(this@KinetoServerService, clientId)
-        ) {
-            val state = failedAttempts.getOrPut(client) { AttemptState() }
-            synchronized(state) {
-                state.failures = 0
-                state.blockedUntil = 0L
-            }
-            return true
-        }
-
-        val now = System.currentTimeMillis()
-        val state = failedAttempts.getOrPut(client) { AttemptState() }
-
-        // A correct PIN always works, even during a lockout. The lockout only slows
-        // guessing; it must never lock the owner out of their own phone.
-        if (pin.isNullOrEmpty()) {
-            // No PIN was sent, so this is not a guess. Answer without counting it, or a
-            // stray request could lock the PC out before the user types anything.
+        val session = ServerAuth.validate(this@KinetoServerService, tokenOf(call))
+        if (session == null) {
             call.respond(HttpStatusCode.Unauthorized)
             return false
         }
+        lastActivityMs = SystemClock.elapsedRealtime()
+        return true
+    }
 
+    private fun normalizePin(raw: String): String? {
+        val clean = raw.trim().replace(Regex("\\s+"), "")
+        return clean.takeIf { it.length == 4 && it.all { ch -> ch in '0'..'9' } }
+    }
+
+    private fun clientAddress(call: ApplicationCall): String = try {
+        call.request.origin.remoteHost
+    } catch (e: Exception) {
+        "unknown"
+    }
+
+    private suspend fun respondJson(
+        call: ApplicationCall,
+        status: HttpStatusCode,
+        body: JSONObject
+    ) {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.respondText(body.toString(), ContentType.Application.Json, status)
+    }
+
+    private suspend fun clipboardAllowed(call: ApplicationCall): Boolean {
+        if (!ClipboardHandoff.isEnabledForPc(this)) {
+            call.respondText(
+                "Clipboard sync is off on the phone.",
+                status = HttpStatusCode.Forbidden
+            )
+            return false
+        }
+        val session = ServerAuth.validate(this, tokenOf(call))
+        if (session != null && !session.clipboardSync) {
+            call.respondText(
+                "Clipboard sync is off for this session.",
+                status = HttpStatusCode.Forbidden
+            )
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Handles POST /api/auth/unlock. It writes its own response every time.
+     * Status codes: 200 ok, 202 waiting for phone approval, 400 malformed request,
+     * 401 wrong PIN, 403 origin or phone denial, 429 rate limited.
+     */
+    private suspend fun handleUnlock(call: ApplicationCall) {
+        if (!pcBrowserAllowed()) {
+            respondJson(call, HttpStatusCode.NotFound, JSONObject().put("ok", false).put("error", "server_off"))
+            return
+        }
+        if (!originAllowed(call)) {
+            respondJson(call, HttpStatusCode.Forbidden, JSONObject().put("ok", false).put("error", "origin_blocked"))
+            return
+        }
+        val declared = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if (declared != null && declared > 8 * 1024L) {
+            respondJson(call, HttpStatusCode.PayloadTooLarge, JSONObject().put("ok", false).put("error", "too_large"))
+            return
+        }
+        val body = runCatching { JSONObject(call.receiveText()) }.getOrNull()
+        if (body == null) {
+            Log.w(TAG, "Unlock rejected: malformed request")
+            respondJson(call, HttpStatusCode.BadRequest, JSONObject().put("ok", false).put("error", "malformed_request").put("message", "Send a JSON body."))
+            return
+        }
+        val modeRaw = body.optString("mode").trim().lowercase()
+        val remember = body.optBoolean("remember", false)
+        val mode = when {
+            ServerAuth.isValidMode(modeRaw) -> modeRaw
+            modeRaw.isNotEmpty() -> {
+                Log.w(TAG, "Unlock rejected: unknown mode")
+                respondJson(call, HttpStatusCode.BadRequest, JSONObject().put("ok", false).put("error", "invalid_mode").put("message", "Unknown trust mode."))
+                return
+            }
+            remember -> ServerAuth.MODE_TRUSTED
+            else -> ServerAuth.MODE_PIN
+        }
+        val clientId = body.optString("clientId").trim().ifEmpty { clientIdOf(call) }.take(128)
+        val clientName = body.optString("clientName").trim().ifEmpty { clientNameOf(call) }.take(40)
+        val rawPin = body.optString("pin")
+        val pin = if (rawPin.isBlank()) "" else normalizePin(rawPin).orEmpty()
+        if (rawPin.isNotBlank() && pin.isEmpty()) {
+            Log.w(TAG, "Unlock rejected: malformed PIN from ${clientAddress(call)}")
+            respondJson(call, HttpStatusCode.BadRequest, JSONObject().put("ok", false).put("error", "malformed_pin").put("message", "The PIN must have 4 digits."))
+            return
+        }
+        val clipboardRequested = body.optBoolean("clipboardSync", false)
+        val client = clientAddress(call)
+        val now = System.currentTimeMillis()
+        val state = failedAttempts.getOrPut(client) { AttemptState() }
         val blockedFor = synchronized(state) {
             if (state.blockedUntil > now) state.blockedUntil - now else 0L
         }
         if (blockedFor > 0) {
             val seconds = (blockedFor / 1000 + 1).toInt()
             call.response.header(HttpHeaders.RetryAfter, seconds.toString())
-            call.respondText(
-                "Too many wrong PIN attempts. Try again in $seconds s.",
-                status = HttpStatusCode.TooManyRequests
+            respondJson(
+                call,
+                HttpStatusCode.TooManyRequests,
+                JSONObject()
+                    .put("ok", false)
+                    .put("error", "rate_limited")
+                    .put("rotated", false)
+                    .put("retryAfter", seconds)
+                    .put("message", "Too many wrong PINs. Wait $seconds s.")
             )
-            return false
+            return
         }
-
-        synchronized(state) {
-            state.failures++
-            if (state.failures >= MAX_FAILED_ATTEMPTS) {
-                val over = state.failures - MAX_FAILED_ATTEMPTS
-                val lockout = (BASE_LOCKOUT_MS * (1L shl over.coerceIn(0, 4)))
-                    .coerceAtMost(MAX_LOCKOUT_MS)
-                state.blockedUntil = now + lockout
+        val expected = TransferQueueRepository.sessionPin.value
+        val trustedClient = clientId.isNotEmpty() &&
+            LanInbox.isClientTrusted(this, clientId)
+        val pinOk = pin.isNotEmpty() && pin == expected
+        if (!pinOk) {
+            // An approved Trusted Device may enter without a PIN. A PIN that is sent
+            // must still match, so an old trust entry can never mask a wrong PIN.
+            if (trustedClient && mode == ServerAuth.MODE_TRUSTED && rawPin.isBlank()) {
+                synchronized(state) {
+                    state.failures = 0
+                    state.blockedUntil = 0L
+                }
+            } else if (rawPin.isBlank()) {
+                Log.w(TAG, "Unlock rejected: PIN missing from $client")
+                respondJson(call, HttpStatusCode.Unauthorized, JSONObject().put("ok", false).put("error", "invalid_pin").put("message", "Enter the 4-digit PIN shown in the app."))
+                return
+            } else {
+                var rotatePin = false
+                var lockoutMs = 0L
+                synchronized(state) {
+                    state.failures++
+                    if (state.failures >= MAX_FAILED_ATTEMPTS) {
+                        val over = state.failures - MAX_FAILED_ATTEMPTS
+                        lockoutMs = (BASE_LOCKOUT_MS * (1L shl over.coerceIn(0, 4)))
+                            .coerceAtMost(MAX_LOCKOUT_MS)
+                        state.blockedUntil = now + lockoutMs
+                        if (state.failures == MAX_FAILED_ATTEMPTS) rotatePin = true
+                    }
+                }
+                if (rotatePin) {
+                    TransferQueueRepository.regeneratePin()
+                    ClipboardHandoff.clear()
+                    Log.w(TAG, "PIN rotated after repeated wrong attempts from $client")
+                }
+                if (lockoutMs > 0L) {
+                    val seconds = (lockoutMs / 1000).toInt().coerceAtLeast(1)
+                    call.response.header(HttpHeaders.RetryAfter, seconds.toString())
+                    respondJson(
+                        call,
+                        HttpStatusCode.TooManyRequests,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", "rate_limited")
+                            .put("rotated", rotatePin)
+                            .put("retryAfter", seconds)
+                            .put(
+                                "message",
+                                if (rotatePin) {
+                                    "Too many wrong PINs. Enter the new PIN from the app."
+                                } else {
+                                    "Too many wrong PINs. Wait $seconds s."
+                                }
+                            )
+                    )
+                    return
+                }
+                val left = (MAX_FAILED_ATTEMPTS - state.failures).coerceAtLeast(0)
+                Log.w(TAG, "Unlock rejected: wrong PIN from $client ($left left)")
+                respondJson(
+                    call,
+                    HttpStatusCode.Unauthorized,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("error", "invalid_pin")
+                        .put("attemptsLeft", left)
+                        .put("message", "PIN is not correct.")
+                )
+                return
+            }
+        } else {
+            synchronized(state) {
+                state.failures = 0
+                state.blockedUntil = 0L
             }
         }
-        // Keep the table small: drop clients that are not locked and have no strikes.
         if (failedAttempts.size > 128) {
             failedAttempts.keys
                 .filter { key ->
@@ -1540,8 +2588,35 @@ class KinetoServerService : Service() {
                 }
                 .forEach { key -> failedAttempts.remove(key) }
         }
-        call.respond(HttpStatusCode.Unauthorized)
-        return false
+        val issued = ServerAuth.issue(
+            this,
+            clientId,
+            clientName,
+            mode,
+            clipboardRequested
+        )
+        if (issued == null) {
+            respondJson(call, HttpStatusCode.InternalServerError, JSONObject().put("ok", false).put("error", "session_failed"))
+            return
+        }
+        val (token, session) = issued
+        lastActivityMs = SystemClock.elapsedRealtime()
+        setSessionCookie(call, token, session)
+        Log.d(TAG, "Unlocked ${session.mode} session for $client")
+        respondJson(
+            call,
+            HttpStatusCode.OK,
+            JSONObject()
+                .put("ok", true)
+                .put("mode", session.mode)
+                .put("deviceName", deviceDisplayName(this@KinetoServerService))
+                .put("expiresAt", session.expiresAt)
+                .put(
+                    "clipboardSync",
+                    session.clipboardSync &&
+                        ClipboardHandoff.isEnabledForPc(this)
+                )
+        )
     }
 
     /**
@@ -1638,7 +2713,13 @@ class KinetoServerService : Service() {
                 "\"fileName\":\"${escape(item.fileName)}\"," +
                 "\"mimeType\":\"${escape(item.mimeType)}\"," +
                 "\"sizeBytes\":${item.sizeBytes}," +
-                "\"status\":\"${escape(item.status)}\"" +
+                "\"status\":\"${escape(item.status)}\"," +
+                "\"bytesTransferred\":${item.bytesTransferred}," +
+                "\"speedBps\":${item.speedBps}," +
+                "\"etaSeconds\":${item.etaSeconds}," +
+                "\"shared\":${item.shared}," +
+                "\"pcSent\":${item.pcSent}," +
+                "\"phoneSent\":${item.phoneSent}" +
                 "}"
         }
         return "{\"count\":${items.size},\"items\":[$entries]}"
@@ -1732,6 +2813,7 @@ class KinetoServerService : Service() {
      * a storage permission.
      */
     private fun saveUpload(rawName: String, open: () -> InputStream): SavedUpload? {
+        if (!LanInbox.isSafeIncomingName(rawName)) return null
         val name = sanitizeFileName(rawName)
         val mime = guessMimeType(name)
         AppPreferences.ensureLoaded(this)
@@ -1786,11 +2868,23 @@ class KinetoServerService : Service() {
                     baseDir
                 }
                 dir.mkdirs()
-                val target = uniqueFile(dir, name)
-                target.outputStream().use { output ->
-                    open().use { input -> input.copyTo(output, BUFFER_SIZE) }
+                val target = LanInbox.safeResolveInInbox(dir, name) ?: return null
+                val finalFile = uniqueFile(dir, target.name)
+                // Write to a .part file first, so a dropped transfer leaves no corrupt file.
+                val part = File(dir, ".${finalFile.name}.part")
+                try {
+                    part.outputStream().use { output ->
+                        open().use { input -> input.copyTo(output, BUFFER_SIZE) }
+                    }
+                    if (!part.renameTo(finalFile)) {
+                        part.copyTo(finalFile, overwrite = true)
+                        part.delete()
+                    }
+                } catch (e: Exception) {
+                    part.delete()
+                    throw e
                 }
-                SavedUpload(target.name, Uri.fromFile(target), target.length())
+                SavedUpload(finalFile.name, Uri.fromFile(finalFile), finalFile.length())
             }
         } catch (e: Exception) {
             Log.e(TAG, "Could not save upload $name", e)
@@ -1882,9 +2976,17 @@ class KinetoServerService : Service() {
             } else {
                 createKeyStore(addresses)
             }
+            val previousFingerprint = AppPreferences.certFingerprint.value
+            val regenerated = existing == null || store !== existing
             keyStore = store
             sslContext = createSslContext(store)
             certificateFingerprint = fingerprintFor(store, CERT_ALIAS)
+            if (regenerated && previousFingerprint.isNotBlank() &&
+                previousFingerprint != certificateFingerprint
+            ) {
+                Log.d(TAG, "HTTPS certificate rotated; fingerprint changed")
+                AppPreferences.setCertRotatedNotice(this, true)
+            }
             AppPreferences.setCertFingerprint(this, certificateFingerprint.orEmpty())
             true
         } catch (e: Exception) {
@@ -1990,11 +3092,12 @@ class KinetoServerService : Service() {
 
     private fun fingerprintFor(keyStore: KeyStore, alias: String): String {
         val certificate = keyStore.getCertificate(alias) ?: return ""
-        val digest = MessageDigest.getInstance(FINGERPRINT_ALGORITHM)
-        val bytes = certificate.encoded
-        val hash = digest.digest(bytes)
-        val hex = hash.joinToString(":") { String.format("%02X", it) }
-        return hex
+        return try {
+            LocalCertificate.sha256Fingerprint(certificate.encoded)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not hash the certificate", e)
+            ""
+        }
     }
 
     private fun createNotificationChannel() {
@@ -2024,6 +3127,12 @@ class KinetoServerService : Service() {
             Intent(this, KinetoServerService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val turnOffReceiveIntent = PendingIntent.getService(
+            this,
+            4,
+            Intent(this, KinetoServerService::class.java).setAction(ACTION_TURN_OFF_RECEIVING),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val pcOn = TransferQueueRepository.serverRunning.value
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -2038,6 +3147,12 @@ class KinetoServerService : Service() {
                 android.R.drawable.ic_menu_close_clear_cancel,
                 "Stop server",
                 stopIntent
+            )
+        } else {
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Turn off",
+                turnOffReceiveIntent
             )
         }
 
@@ -2065,9 +3180,16 @@ class KinetoServerService : Service() {
                         "${transfer.name} · saved to Downloads/Kineto"
                     }
 
-                transfer.totalBytes > 0L ->
-                    "${transfer.name} · $percent% · " +
-                        "${humanSize(transfer.bytes)} of ${humanSize(transfer.totalBytes)}"
+                transfer.totalBytes > 0L -> buildString {
+                    append("${transfer.name} · $percent% · ")
+                    append("${humanSize(transfer.bytes)} of ${humanSize(transfer.totalBytes)}")
+                    if (transfer.speedBps > 0L) {
+                        append(" · ${humanSize(transfer.speedBps)}/s")
+                    }
+                    if (transfer.etaSeconds > 0L) {
+                        append(" · ETA ${transfer.etaSeconds}s")
+                    }
+                }
 
                 else -> "${transfer.name} · ${humanSize(transfer.bytes)}"
             }
@@ -2102,9 +3224,9 @@ class KinetoServerService : Service() {
             val text = if (url != null) {
                 val fp = if (https) certificateFingerprint else null
                 if (fp != null) {
-                    "Open on your PC · fingerprint $fp"
+                    "PIN $pin · fingerprint $fp"
                 } else {
-                    "Open this link on your PC"
+                    "PIN $pin · open this link on your PC"
                 }
             } else {
                 "Waiting for a network"
@@ -2127,10 +3249,12 @@ class KinetoServerService : Service() {
         stopServerAction = null
         notificationJob?.cancel()
         notificationJob = null
+        stopIdleWatch()
         stopObservingNetwork()
         stopPcLinkWatch()
         activeTransfer = null
         releaseLocks()
+        ServerAuth.revokeEphemeral()
         LanInbox.noteServerStopped()
         serviceScope.cancel()
         TransferQueueRepository.setServerRunning(false)

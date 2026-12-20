@@ -186,11 +186,14 @@ fun DirectionalTransferOverlay(
     val glow = LocalTransferGlowColors.current
     val view = LocalView.current
     val phase = rememberUpdatedState(current.phase)
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
+    val disableShareAnimations by AppPreferences.disablePeerShareAnimations.collectAsState()
+    val skipShareAnimation = disableShareAnimations
 
     var seconds by remember(current.id) { mutableStateOf(0f) }
     var terminalAt by remember(current.id) { mutableStateOf(-1f) }
-    var fullUntil by remember(current.id) { mutableStateOf(AirDropStyle.FULL_STAGE_SECONDS) }
+    var fullUntil by remember(current.id) {
+        mutableStateOf(if (skipShareAnimation) 0f else AirDropStyle.FULL_STAGE_SECONDS)
+    }
 
     LaunchedEffect(current.id) {
         val first = withFrameNanos { it }
@@ -232,7 +235,7 @@ fun DirectionalTransferOverlay(
         Float.MAX_VALUE
     }
     val pillShown = !full && (terminalAt >= 0f || seconds < pillHidesAt)
-    val stageSpec = tween<Float>(if (reduceMotion) 0 else (AirDropStyle.PILL_FADE_SECONDS * 1000f).toInt())
+    val stageSpec = tween<Float>(if (skipShareAnimation) 0 else (AirDropStyle.PILL_FADE_SECONDS * 1000f).toInt())
     val fullAlpha by animateFloatAsState(if (full) 1f else 0f, stageSpec, label = "full-stage")
     val pillAlpha by animateFloatAsState(if (pillShown) 1f else 0f, stageSpec, label = "pill-stage")
 
@@ -262,7 +265,7 @@ fun DirectionalTransferOverlay(
             outgoing = current.outgoing,
             completed = current.isTerminal,
             completedAt = terminalAt,
-            reduceMotion = reduceMotion,
+            reduceMotion = skipShareAnimation,
             modifier = Modifier.fillMaxSize()
         )
 

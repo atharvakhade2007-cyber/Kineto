@@ -160,7 +160,7 @@ fun ProgressTransferPill(
     modifier: Modifier = Modifier
 ) {
     val glow = LocalTransferGlowColors.current
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
+    val reduceMotion = false
     val shape = RoundedCornerShape(22.dp)
 
     Row(

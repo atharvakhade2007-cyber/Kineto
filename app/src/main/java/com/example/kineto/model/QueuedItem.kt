@@ -20,7 +20,17 @@ data class QueuedItem(
     val bytesTransferred: Long = 0L,
     val error: String? = null,
     /** Where the file was shared from: PC browser / PC tab, or phone / phone-to-phone. */
-    val source: String = SOURCE_PHONE
+    val source: String = SOURCE_PHONE,
+    /** Live transfer speed in bytes per second while active. */
+    val speedBps: Long = 0L,
+    /** Seconds left for the active transfer, or 0 when unknown. */
+    val etaSeconds: Long = 0L,
+    /** Shared into Kineto from another app: visible in both the PC and Phone tabs. */
+    val shared: Boolean = false,
+    /** Shared item already delivered to the PC browser. */
+    val pcSent: Boolean = false,
+    /** Shared item already delivered to another phone. */
+    val phoneSent: Boolean = false
 ) {
     companion object {
         const val STATUS_QUEUED = "QUEUED"

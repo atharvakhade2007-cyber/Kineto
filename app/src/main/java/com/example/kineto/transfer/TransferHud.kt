@@ -62,7 +62,7 @@ fun TransferHud(
     modifier: Modifier = Modifier
 ) {
     val glow = LocalTransferGlowColors.current
-    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
+    val reduceMotion = false
 
     val completed = session.phase == TransferSession.Phase.COMPLETED
     val failed = session.phase == TransferSession.Phase.FAILED
