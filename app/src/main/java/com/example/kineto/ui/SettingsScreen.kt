@@ -63,12 +63,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.kineto.BuildConfig
+import com.example.kineto.AppVersion
 import com.example.kineto.discovery.QuickSettingsTiles
 import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.privacy.PrivacyControls
 import com.example.kineto.service.ServerAuth
+import com.example.kineto.service.UniversalRefresh
 import com.example.kineto.ui.components.AppleRow
 import com.example.kineto.ui.components.ChevronLeft
 import com.example.kineto.ui.components.GroupSection
@@ -119,6 +121,7 @@ internal fun SettingsScreen(
     val certRotated by AppPreferences.certRotatedNotice.collectAsState()
 
     val keepAfterDownload by queue.keepAfterDownload.collectAsState()
+    val sessionPin by queue.sessionPin.collectAsState()
     val useHttps by queue.useHttps.collectAsState()
     val clipboardHandoff by AppPreferences.clipboardHandoff.collectAsState()
     val certFingerprint by AppPreferences.certFingerprint.collectAsState()
@@ -153,6 +156,10 @@ internal fun SettingsScreen(
         }.getOrDefault(false)
     }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pinRotationNote by remember { mutableStateOf<String?>(null) }
+    var refreshStatus by remember { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    var showActiveRefreshPrompt by remember { mutableStateOf(false) }
 
     BackHandler { onBack() }
     LaunchedEffect(Unit) { AppPreferences.ensureLoaded(context) }
@@ -216,6 +223,24 @@ internal fun SettingsScreen(
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
+    fun runRefresh(confirmed: Boolean) {
+        if (refreshing) return
+        refreshing = true
+        refreshStatus = "Refreshing\u2026"
+        scope.launch {
+            val outcome = UniversalRefresh.run(context.applicationContext, confirmed)
+            refreshing = false
+            if (outcome.needsConfirm) {
+                refreshStatus = null
+                showActiveRefreshPrompt = true
+            } else {
+                refreshStatus = outcome.message
+                queue.refreshConnection(context)
+                if (outcome.ok) nearby.showMessage(outcome.message)
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -261,9 +286,9 @@ internal fun SettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
-            // ---------------------------------------------------------- this phone
+            // ------------------------------------------- this phone & connection
             item {
-                GroupSection(title = "THIS PHONE") {
+                GroupSection(title = "THIS PHONE & CONNECTION") {
                     AppleRow {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -282,155 +307,183 @@ internal fun SettingsScreen(
                             }
                         )
                     }
-                }
-            }
-
-            // ---------------------------------------------------------- appearance
-            item {
-                GroupSection(title = "APPEARANCE") {
-                    SettingsSwitchRow(
-                        title = "Dark theme",
-                        subtitle = "OLED black. Off follows the phone setting.",
-                        checked = forceDark,
-                        onCheckedChange = { AppPreferences.setForceDark(context, it) }
-                    )
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                    SettingsSwitchRow(
-                        title = "Animate over other apps",
-                        subtitle = null,
-                        checked = overlayAnimation,
-                        onCheckedChange = { enabled ->
-                            if (enabled && !Settings.canDrawOverlays(context)) {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                            Uri.parse("package:${context.packageName}")
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    AppleRow {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (running) grouped.brand else grouped.onPill
+                                        )
+                                )
+                                Text(
+                                    text = if (running) "Server on" else "Server off",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Text(
+                                text = serverUrl ?: "No network address yet",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = grouped.onPill,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        RowAction(
+                            text = if (running) "Stop" else "Start",
+                            onClick = {
+                                if (running) queue.stopServer(context)
+                                else queue.startServer(context)
+                            }
+                        )
+                    }
+                    if (untrustedNetwork) {
+                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                        AppleRow {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(grouped.onPill)
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Untrusted network",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "Hotspot or unknown network. Guest access expires.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = grouped.onPill
                                     )
                                 }
                             }
-                            AppPreferences.setOverlayAnimation(context, enabled)
-                        }
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                    SettingsSwitchRow(
-                        title = "Remove sharing animations",
-                        subtitle = "Skips Tap, QR, and Wi-Fi/Bluetooth share animations only. General UI transitions stay on.",
-                        checked = disablePeerShareAnimations,
-                        onCheckedChange = { AppPreferences.setDisablePeerShareAnimations(context, it) }
-                    )
-                }
-            }
-
-            // ---------------------------------------------------------- phone to phone
-            item {
-                GroupSection(title = "NEARBY PHONES") {
-                    SettingsSwitchRow(
-                        title = "Visible now",
-                        subtitle = null,
-                        checked = visible,
-                        onCheckedChange = { enabled ->
-                            if (enabled) {
-                                withPermissions {
-                                    withBluetooth { nearby.setVisible(context, true) }
+                            RowAction(
+                                text = "Revoke guests",
+                                onClick = {
+                                    ServerAuth.revokeGuests()
+                                    nearby.showMessage("Guest sessions revoked.")
                                 }
-                            } else {
-                                nearby.setVisible(context, false)
-                            }
+                            )
                         }
-                    )
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                    SettingsSwitchRow(
-                        title = "Always accept",
-                        subtitle = "Only for phones you accepted before",
-                        checked = autoAccept,
-                        onCheckedChange = { nearby.setAutoAccept(context, it) }
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                    SettingsSwitchRow(
-                        title = "Hide when idle",
-                        subtitle = "After 5 minutes without a transfer",
-                        checked = autoHide,
-                        onCheckedChange = { nearby.setAutoHideVisible(context, it) }
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                    SettingsSwitchRow(
-                        title = "Skip identical copies",
-                        subtitle = null,
-                        checked = skipIdentical,
-                        onCheckedChange = { nearby.setSkipIdenticalFiles(context, it) }
-                    )
-                }
-            }
-
-            // ---------------------------------------------------------- received files
-            item {
-                GroupSection(title = "RECEIVED FILES") {
                     AppleRow {
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = "Save folder",
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "Refresh everything",
+                                style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
-                                text = when {
-                                    saveTree != null -> "A folder you picked"
-                                    autoOrganize -> "Downloads/Kineto · sorted by type"
-                                    else -> "Downloads/Kineto"
-                                },
+                                text = refreshStatus
+                                    ?: "Re-check IP, server, discovery, files and notifications",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = grouped.onPill,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (saveTree != null) {
-                            RowAction(
-                                text = "Reset",
-                                onClick = { nearby.setSaveTree(context, null) }
+                                color = grouped.onPill
                             )
                         }
                         RowAction(
-                            text = "Choose",
-                            onClick = { folderLauncher.launch(null) }
+                            text = if (refreshing) "Refreshing\u2026" else "Refresh",
+                            onClick = { runRefresh(confirmed = false) }
                         )
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
-                        title = "Auto-organize",
-                        subtitle = "Photos, Videos, Audio, Documents, Archives, APKs, Other",
-                        checked = autoOrganize,
-                        onCheckedChange = { AppPreferences.setAutoOrganizeFiles(context, it) }
+                        title = "Use HTTPS",
+                        subtitle = "On by default. The browser warns until you trust the phone certificate",
+                        checked = useHttps,
+                        onCheckedChange = { queue.setUseHttps(context, it) }
                     )
+                    if (certRotated) {
+                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                        AppleRow {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Certificate updated",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = "The HTTPS fingerprint changed. Verify it on your PC before you continue.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                            RowAction(
+                                text = "Dismiss",
+                                onClick = {
+                                    AppPreferences.setCertRotatedNotice(context, false)
+                                }
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (useHttps) {
+                                "On the PC: open the HTTPS link and install /kineto.crt once."
+                            } else {
+                                "USB tethering or adb reverse tcp:8080 tcp:8080 gives the PC a route."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = grouped.onPill
+                        )
+                        if (useHttps && certFingerprint.isNotBlank()) {
+                            Text(
+                                text = certFingerprint,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = grouped.onPill,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            RowAction(
+                                text = "Copy fingerprint",
+                                onClick = { copy(certFingerprint, "Fingerprint") },
+                                modifier = Modifier.padding(start = 0.dp)
+                            )
+                        }
+                        RowAction(
+                            text = "USB tethering settings",
+                            onClick = {
+                                NetworkMonitor(context.applicationContext).openTetheringSettings()
+                            },
+                            modifier = Modifier.padding(start = 0.dp)
+                        )
+                    }
                 }
             }
 
-            // ---------------------------------------------------------- privacy
-            item {
-                GroupSection(title = "PRIVACY") {
-                    SettingsSwitchRow(
-                        title = "Incognito mode",
-                        subtitle = "Nothing is saved to history, scratchpad or thumbnails",
-                        checked = incognito,
-                        onCheckedChange = { AppPreferences.setIncognitoMode(context, it) }
-                    )
-                }
-            }
-
-            // ---------------------------------------------------------- trusted devices
+            // ------------------------------------------- security & timers
             item {
                 val legacyNames = trusted.filterNot { name ->
                     trustedDevices.any { it.name.equals(name, ignoreCase = true) }
                 }
                 val totalTrusted = trustedDevices.size + legacyNames.size
                 val expandInteraction = remember { MutableInteractionSource() }
-                GroupSection(title = "TRUSTED DEVICES") {
+                GroupSection(title = "SECURITY & TIMERS") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -515,6 +568,7 @@ internal fun SettingsScreen(
                                             text = "Remove",
                                             onClick = {
                                                 AppPreferences.removeTrustedDevice(context, device.id)
+                                                ServerAuth.revokeClient(context, device.id)
                                             }
                                         )
                                     }
@@ -540,84 +594,38 @@ internal fun SettingsScreen(
                             }
                         }
                     }
-                }
-            }
-
-            // ---------------------------------------------------------- PC browser
-            item {
-                GroupSection(title = "BROWSER") {
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     AppleRow {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (running) grouped.brand else grouped.onPill
-                                        )
-                                )
-                                Text(
-                                    text = if (running) "Server on" else "Server off",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
-                                text = serverUrl ?: "No network address yet",
+                                text = "Session PIN",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = pinRotationNote
+                                    ?: "PIN $sessionPin · browser sessions expire after 12 h (trusted: 30 days) or when revoked",
                                 style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = grouped.onPill,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = grouped.onPill
                             )
                         }
                         RowAction(
-                            text = if (running) "Stop" else "Start",
+                            text = "New PIN",
                             onClick = {
-                                if (running) queue.stopServer(context)
-                                else queue.startServer(context)
+                                queue.regeneratePin()
+                                pinRotationNote = "New PIN active now. The old PIN stops working; existing browser sessions expire on their own timer."
                             }
                         )
                     }
-                    if (untrustedNetwork) {
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                        AppleRow {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(grouped.onPill)
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = "Untrusted network",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                    Text(
-                                        text = "Hotspot or unknown network. Guest access expires.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = grouped.onPill
-                                    )
-                                }
-                            }
-                            RowAction(
-                                text = "Revoke guests",
-                                onClick = {
-                                    ServerAuth.revokeGuests()
-                                    nearby.showMessage("Guest sessions revoked.")
-                                }
-                            )
-                        }
-                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Incognito mode",
+                        subtitle = "Clears history, recents and clipboard; saves nothing new",
+                        checked = incognito,
+                        onCheckedChange = { PrivacyControls.setIncognitoMode(context, it) }
+                    )
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     AppleRow {
                         Column(modifier = Modifier.weight(1f)) {
@@ -687,7 +695,12 @@ internal fun SettingsScreen(
                             }
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                }
+            }
+
+            // ------------------------------------------- browser & transfers
+            item {
+                GroupSection(title = "BROWSER & TRANSFERS") {
                     SettingsSwitchRow(
                         title = "Keep files after download",
                         subtitle = null,
@@ -695,96 +708,147 @@ internal fun SettingsScreen(
                         onCheckedChange = { queue.setKeepAfterDownload(context, it) }
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                    SettingsSwitchRow(
-                        title = "Use HTTPS",
-                        subtitle = "On by default. The browser warns until you trust the phone certificate",
-                        checked = useHttps,
-                        onCheckedChange = { queue.setUseHttps(context, it) }
-                    )
+                    AppleRow {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Save folder",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    saveTree != null -> "A folder you picked"
+                                    autoOrganize -> "Downloads/Kineto · sorted by type"
+                                    else -> "Downloads/Kineto"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (saveTree != null) {
+                            RowAction(
+                                text = "Reset",
+                                onClick = { nearby.setSaveTree(context, null) }
+                            )
+                        }
+                        RowAction(
+                            text = "Choose",
+                            onClick = { folderLauncher.launch(null) }
+                        )
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
-                        title = "Clipboard handoff",
-                        subtitle = "Pick up copied text when Kineto opens",
+                        title = "Auto-organize",
+                        subtitle = "Photos, Videos, Audio, Documents, Archives, APKs, Other",
+                        checked = autoOrganize,
+                        onCheckedChange = { AppPreferences.setAutoOrganizeFiles(context, it) }
+                    )
+                }
+            }
+
+            // ------------------------------------------- clipboard & scratchpad
+            item {
+                GroupSection(title = "CLIPBOARD & SCRATCHPAD") {
+                    SettingsSwitchRow(
+                        title = ClipboardLabels.HANDOFF_TITLE,
+                        subtitle = ClipboardLabels.HANDOFF_SUBTITLE,
                         checked = clipboardHandoff,
                         onCheckedChange = { AppPreferences.setClipboardHandoff(context, it) }
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     SettingsSwitchRow(
-                        title = "Clipboard sync with PC",
-                        subtitle = "Off by default. The PC page needs a session and this switch.",
+                        title = ClipboardLabels.PC_SYNC_TITLE,
+                        subtitle = ClipboardLabels.PC_SYNC_SUBTITLE,
                         checked = pcClipboardSync,
                         onCheckedChange = { AppPreferences.setPcClipboardSync(context, it) }
                     )
-                    if (certRotated) {
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                        AppleRow {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Certificate updated",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    text = "The HTTPS fingerprint changed. Verify it on your PC before you continue.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = grouped.onPill
-                                )
-                            }
-                            RowAction(
-                                text = "Dismiss",
-                                onClick = {
-                                    AppPreferences.setCertRotatedNotice(context, false)
-                                }
-                            )
-                        }
-                    }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (useHttps) {
-                                "On the PC: open the HTTPS link and install /kineto.crt once."
-                            } else {
-                                "USB tethering or adb reverse tcp:8080 tcp:8080 gives the PC a route."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = grouped.onPill
-                        )
-                        if (useHttps && certFingerprint.isNotBlank()) {
-                            Text(
-                                text = certFingerprint,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = grouped.onPill,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            RowAction(
-                                text = "Copy fingerprint",
-                                onClick = { copy(certFingerprint, "Fingerprint") },
-                                modifier = Modifier.padding(start = 0.dp)
-                            )
-                        }
-                        RowAction(
-                            text = "USB tethering settings",
-                            onClick = {
-                                NetworkMonitor(context.applicationContext).openTetheringSettings()
-                            },
-                            modifier = Modifier.padding(start = 0.dp)
-                        )
-                    }
                 }
             }
 
-            // ---------------------------------------------------------- readiness
+            // ------------------------------------------- nearby & tap
             item {
-                GroupSection(title = "READINESS") {
+                GroupSection(title = "NEARBY & TAP") {
+                    SettingsSwitchRow(
+                        title = "Visible now",
+                        subtitle = null,
+                        checked = visible,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                withPermissions {
+                                    withBluetooth { nearby.setVisible(context, true) }
+                                }
+                            } else {
+                                nearby.setVisible(context, false)
+                            }
+                        }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Always accept",
+                        subtitle = "Only for phones you accepted before",
+                        checked = autoAccept,
+                        onCheckedChange = { nearby.setAutoAccept(context, it) }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Hide when idle",
+                        subtitle = "After 5 minutes without a transfer",
+                        checked = autoHide,
+                        onCheckedChange = { nearby.setAutoHideVisible(context, it) }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Skip identical copies",
+                        subtitle = null,
+                        checked = skipIdentical,
+                        onCheckedChange = { nearby.setSkipIdenticalFiles(context, it) }
+                    )
+                }
+            }
+
+            // ------------------------------------------- device & readiness
+            item {
+                GroupSection(title = "DEVICE & READINESS") {
+                    SettingsSwitchRow(
+                        title = "Dark theme",
+                        subtitle = "OLED black. Off follows the phone setting.",
+                        checked = forceDark,
+                        onCheckedChange = { AppPreferences.setForceDark(context, it) }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Animate over other apps",
+                        subtitle = null,
+                        checked = overlayAnimation,
+                        onCheckedChange = { enabled ->
+                            if (enabled && !Settings.canDrawOverlays(context)) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                            AppPreferences.setOverlayAnimation(context, enabled)
+                        }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    SettingsSwitchRow(
+                        title = "Remove sharing animations",
+                        subtitle = "Skips Tap transfer, QR and Wi-Fi/Bluetooth share animations only. " +
+                            "The static Tap sheet and general UI transitions stay on.",
+                        checked = disablePeerShareAnimations,
+                        onCheckedChange = { AppPreferences.setDisablePeerShareAnimations(context, it) }
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                     val diagnostics = remember(tick) { diagnosticsFor(context) }
                     Column(
                         modifier = Modifier
@@ -845,16 +909,11 @@ internal fun SettingsScreen(
                             onAction = null
                         )
                     }
-                }
-            }
-
-            // ---------------------------------------------------------- quick settings
-            if (QuickSettingsTiles.isAddSupported()) {
-                item {
-                    GroupSection(title = "QUICK SETTINGS") {
+                    if (QuickSettingsTiles.isAddSupported()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
                         AppleRow {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Tiles", style = MaterialTheme.typography.bodyMedium)
+                                Text("Quick Settings tiles", style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     text = "Receiving and Server",
                                     style = MaterialTheme.typography.bodySmall,
@@ -870,7 +929,7 @@ internal fun SettingsScreen(
                 }
             }
 
-            // ---------------------------------------------------------- about
+            // ------------------------------------------- about
             item {
                 GroupSection(title = "ABOUT") {
                     AppleRow {
@@ -880,7 +939,7 @@ internal fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = BuildConfig.VERSION_NAME,
+                            text = AppVersion.label,
                             style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace,
                             color = grouped.onPill
@@ -941,6 +1000,34 @@ internal fun SettingsScreen(
 
             item { Spacer(modifier = Modifier.height(8.dp)) }
         }
+    }
+
+    if (showActiveRefreshPrompt) {
+        AlertDialog(
+            onDismissRequest = { showActiveRefreshPrompt = false },
+            title = { Text("Transfer active") },
+            text = {
+                Text(
+                    "A transfer or waiting offer is active. Refresh can stop it. " +
+                        "Wait until it finishes, or continue and stop it now."
+                )
+            },
+            confirmButton = {
+                RowAction(
+                    text = "Refresh anyway",
+                    onClick = {
+                        showActiveRefreshPrompt = false
+                        runRefresh(confirmed = true)
+                    }
+                )
+            },
+            dismissButton = {
+                RowAction(
+                    text = "Wait",
+                    onClick = { showActiveRefreshPrompt = false }
+                )
+            }
+        )
     }
 
     if (showNameEditor) {

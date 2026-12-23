@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.transfer.TransferFormat
 import com.example.kineto.ui.theme.AppMotion
 import com.example.kineto.ui.theme.LocalGroupedColors
 
@@ -94,7 +95,7 @@ fun FileChip(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = humanSize(sizeBytes),
+                text = TransferFormat.bytes(sizeBytes, "—"),
                 style = MaterialTheme.typography.labelSmall,
                 color = grouped.onPill
             )
@@ -165,10 +166,3 @@ fun AddFileTile(onClick: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-private fun humanSize(bytes: Long): String = when {
-    bytes <= 0L -> "—"
-    bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
-    bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
-    else -> "$bytes B"
-}

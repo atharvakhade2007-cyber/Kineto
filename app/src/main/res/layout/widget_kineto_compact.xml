@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4x1 compact: paper-plane mark, live state line, and the three one-touch actions. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widgetRoot"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/widget_bg"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="10dp"
+    android:paddingTop="7dp"
+    android:paddingRight="10dp"
+    android:paddingBottom="7dp">
+
+    <ImageView
+        android:id="@+id/widgetMark"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:contentDescription="@string/widget_mark_desc"
+        android:src="@drawable/ic_stat_kineto" />
+
+    <View
+        android:id="@+id/widgetPulse"
+        android:layout_width="6dp"
+        android:layout_height="6dp"
+        android:layout_marginLeft="5dp"
+        android:background="@drawable/widget_pulse" />
+
+    <ViewFlipper
+        android:id="@+id/widgetStateFlip"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginLeft="6dp"
+        android:layout_marginRight="6dp"
+        android:layout_weight="1"
+        android:animateFirstView="false"
+        android:inAnimation="@anim/widget_state_in"
+        android:outAnimation="@anim/widget_state_out">
+
+        <TextView
+            android:id="@+id/widgetStatePrivacy"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="Private session"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/widgetStateActive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="Ready to share"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/widgetStateRecent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="Recent transfers"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/widgetStateIdle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="Ready to share"
+            android:textColor="#8E8E93"
+            android:textSize="10sp" />
+    </ViewFlipper>
+
+    <TextView
+        android:id="@+id/widgetStop"
+        android:layout_width="wrap_content"
+        android:layout_height="28dp"
+        android:background="@drawable/widget_button_primary"
+        android:clickable="true"
+        android:contentDescription="@string/widget_stop"
+        android:focusable="true"
+        android:fontFamily="sans-serif-bold"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.04"
+        android:paddingLeft="8dp"
+        android:paddingRight="8dp"
+        android:text="@string/widget_stop_short"
+        android:textColor="#000000"
+        android:textSize="8.5sp" />
+
+    <TextView
+        android:id="@+id/widgetLock"
+        android:layout_width="wrap_content"
+        android:layout_height="28dp"
+        android:layout_marginLeft="4dp"
+        android:background="@drawable/widget_button_secondary"
+        android:clickable="true"
+        android:contentDescription="@string/widget_lock"
+        android:focusable="true"
+        android:fontFamily="sans-serif-bold"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.04"
+        android:paddingLeft="7dp"
+        android:paddingRight="7dp"
+        android:text="@string/widget_lock"
+        android:textColor="#FFFFFF"
+        android:textSize="8.5sp" />
+
+    <TextView
+        android:id="@+id/widgetTap"
+        android:layout_width="wrap_content"
+        android:layout_height="28dp"
+        android:layout_marginLeft="4dp"
+        android:background="@drawable/widget_button_secondary"
+        android:clickable="true"
+        android:contentDescription="@string/widget_tap"
+        android:focusable="true"
+        android:fontFamily="sans-serif-bold"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.04"
+        android:paddingLeft="8dp"
+        android:paddingRight="8dp"
+        android:text="@string/widget_tap_short"
+        android:textColor="#FFFFFF"
+        android:textSize="8.5sp" />
+</LinearLayout>

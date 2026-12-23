@@ -18,7 +18,9 @@ class NetworkMonitor(private val context: Context) {
         val isConnected: Boolean = false,
         val isUsbTethering: Boolean = false,
         val ipAddress: String? = null,
-        val interfaceName: String? = null
+        val interfaceName: String? = null,
+        /** Address for NFC/QR phone-to-phone payloads: Wi-Fi first, USB tether last. */
+        val peerIpAddress: String? = null
     )
 
     private companion object {
@@ -28,6 +30,20 @@ class NetworkMonitor(private val context: Context) {
         val ETHERNET_INTERFACE_HINTS = listOf("eth")
         val CELLULAR_INTERFACE_HINTS = listOf("rmnet", "ccmni", "pdp", "seth", "wwan")
         val VPN_INTERFACE_HINTS = listOf("tun", "tap", "ppp", "wg")
+    }
+
+    /** Prefer the normal station LAN interface over hotspot and P2P interfaces. */
+    private fun interfaceRank(rawName: String): Int {
+        val name = rawName.lowercase()
+        return when {
+            USB_INTERFACE_HINTS.any { name.contains(it) } -> 0
+            ETHERNET_INTERFACE_HINTS.any { name.contains(it) } -> 1
+            name.contains("wlan") && !name.contains("swlan") && !name.contains("p2p") -> 1
+            name.contains("swlan") || name.contains("softap") || name.startsWith("ap") -> 2
+            name.contains("p2p") -> 3
+            WIFI_INTERFACE_HINTS.any { name.contains(it) } -> 4
+            else -> 5
+        }
     }
 
     /** Reads the current connection state. Safe to call repeatedly. */
@@ -47,7 +63,7 @@ class NetworkMonitor(private val context: Context) {
             val interfaces = NetworkInterface.getNetworkInterfaces()
                 ?.toList()
                 .orEmpty()
-                .sortedBy { it.name }
+                .sortedWith(compareBy({ interfaceRank(it.name) }, { it.name.lowercase() }))
             for (iface in interfaces) {
                 if (!iface.isUp || iface.isLoopback) continue
                 val name = iface.name.lowercase()
@@ -110,7 +126,10 @@ class NetworkMonitor(private val context: Context) {
             isConnected = ip != null,
             isUsbTethering = tetherIp != null,
             ipAddress = ip,
-            interfaceName = interfaceName
+            interfaceName = interfaceName,
+            // Phones on the same Wi-Fi or hotspot reach wifiIp directly. USB tether is
+            // only reachable from the tethered PC, so keep it as the last choice here.
+            peerIpAddress = wifiIp ?: ethernetIp ?: tetherIp ?: otherIp
         )
     }
 

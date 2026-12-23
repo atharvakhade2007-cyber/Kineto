@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,6 +62,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -91,6 +93,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
@@ -102,8 +105,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -112,7 +118,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import com.example.kineto.BuildConfig
+import com.example.kineto.AppVersion
 import com.example.kineto.R
 import com.example.kineto.clipboard.ClipboardHandoff
 import com.example.kineto.clipboard.ClipboardSource
@@ -123,6 +129,10 @@ import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.privacy.PrivacyControls
+import com.example.kineto.service.KinetoServerService
+import com.example.kineto.service.UniversalRefresh
+import com.example.kineto.transfer.TransferFormat
 import com.example.kineto.ui.components.FileKind
 import com.example.kineto.ui.components.FilePreviewDialog
 import com.example.kineto.ui.components.FileThumbSurface
@@ -176,6 +186,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val scratchpad by AppPreferences.scratchpad.collectAsState()
     val scratchCollapsed by AppPreferences.scratchpadCollapsed.collectAsState()
     val queuePaused by viewModel.queuePaused.collectAsState()
+    val tapArmRequest by viewModel.tapArmRequest.collectAsState()
 
     val scope = rememberCoroutineScope()
     var previewItem by remember { mutableStateOf<QueuedItem?>(null) }
@@ -198,6 +209,8 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         showHistory = false
     }
     var showNotifRationale by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var showActiveRefreshPrompt by remember { mutableStateOf(false) }
     // The text box follows the shared value, but never overwrites what is being typed.
     var clipDraft by remember { mutableStateOf(clipState.text) }
     var clipEditing by remember { mutableStateOf(false) }
@@ -230,6 +243,10 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     }
     var mode by rememberSaveable { mutableStateOf(MODE_PC) }
     val pagerState = rememberPagerState(initialPage = mode, pageCount = { 2 })
+    // A home-screen widget tap opens the Phone tab so the reader arms in one touch.
+    LaunchedEffect(tapArmRequest) {
+        if (tapArmRequest > 0) mode = MODE_PHONE
+    }
     // Keep the docked control and the pager in sync in both directions.
     LaunchedEffect(pagerState.currentPage) {
         if (mode != pagerState.currentPage) mode = pagerState.currentPage
@@ -315,6 +332,22 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         viewModel.stopServer(context)
     }
 
+    fun runRefresh(confirmed: Boolean) {
+        if (refreshing) return
+        feedback()
+        refreshing = true
+        scope.launch {
+            val outcome = UniversalRefresh.run(context.applicationContext, confirmed)
+            refreshing = false
+            if (outcome.needsConfirm) {
+                showActiveRefreshPrompt = true
+            } else {
+                viewModel.refreshConnection(context)
+                Toast.makeText(context, outcome.message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = grouped.page
@@ -329,8 +362,10 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                         incognito = incognito,
                         onToggleIncognito = {
                             feedback()
-                            AppPreferences.setIncognitoMode(context, !incognito)
+                            PrivacyControls.setIncognitoMode(context, !incognito)
                         },
+                        onRefresh = { runRefresh(confirmed = false) },
+                        refreshing = refreshing,
                         onOpenSettings = { showSettings = true },
                         onOpenHistory = { showHistory = true }
                     )
@@ -403,6 +438,12 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                     )
                                 }
                             }
+                        },
+                        onCopyUrl = {
+                            serverUrl?.let { url -> copy(url, "Server URL") }
+                        },
+                        onCopyPin = {
+                            if (sessionPin.isNotBlank()) copy(sessionPin, "PIN")
                         },
                         onOpenTethering = {
                             feedback()
@@ -553,6 +594,19 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                         onPause = {
                                             feedback()
                                             viewModel.setQueuePaused(true)
+                                        },
+                                        onStop = {
+                                            feedback()
+                                            when (item.status) {
+                                                QueuedItem.STATUS_DOWNLOADING ->
+                                                    KinetoServerService.cancelActiveTransfer(context)
+                                                QueuedItem.STATUS_RECEIVING,
+                                                QueuedItem.STATUS_SENDING -> {
+                                                    KinetoServerService.cancelActiveTransfer(context)
+                                                    nearbyViewModel.cancelActive()
+                                                }
+                                                else -> Unit
+                                            }
                                         },
                                         onResume = {
                                             feedback()
@@ -733,6 +787,8 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                     viewModel = nearbyViewModel,
                                     queuedFiles = queue,
                                     modifier = Modifier.fillMaxWidth(),
+                                    armTapRequest = tapArmRequest,
+                                    onTapArmHandled = { viewModel.consumeTapArmRequest() },
                                     onRemoveQueued = { viewModel.removeQueued(it) },
                                     onClearQueue = {
                                         feedback()
@@ -830,6 +886,34 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         )
     }
 
+    if (showActiveRefreshPrompt) {
+        AlertDialog(
+            onDismissRequest = { showActiveRefreshPrompt = false },
+            title = { Text("Transfer active") },
+            text = {
+                Text(
+                    "A transfer or waiting offer is active. Refresh can stop it. " +
+                        "Wait until it finishes, or continue and stop it now."
+                )
+            },
+            confirmButton = {
+                RowAction(
+                    text = "Refresh anyway",
+                    onClick = {
+                        showActiveRefreshPrompt = false
+                        runRefresh(confirmed = true)
+                    }
+                )
+            },
+            dismissButton = {
+                RowAction(
+                    text = "Wait",
+                    onClick = { showActiveRefreshPrompt = false }
+                )
+            }
+        )
+    }
+
     val shownPreview = previewItem
     if (shownPreview != null) {
         FilePreviewDialog(
@@ -850,6 +934,8 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
 private fun MainHeader(
     incognito: Boolean,
     onToggleIncognito: () -> Unit,
+    onRefresh: () -> Unit,
+    refreshing: Boolean,
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit
 ) {
@@ -866,25 +952,37 @@ private fun MainHeader(
                 style = MaterialTheme.typography.displayLarge
             )
             Text(
-                text = "v${BuildConfig.VERSION_NAME}",
+                text = AppVersion.label,
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = FontFamily.Monospace,
                 color = grouped.onPill
             )
         }
         // Icon-only Incognito toggle: open eye when off, slashed eye on a soft
-        // charcoal disc when on.
+        // charcoal disc when on. Colour is animated on the GPU and taps are debounced.
         val eyeInteraction = remember { MutableInteractionSource() }
+        var lastEyeToggleAt by remember { mutableStateOf(0L) }
+        val eyeBackground by animateColorAsState(
+            targetValue = if (incognito) grouped.cardSoft else Color.Transparent,
+            animationSpec = tween(durationMillis = 180),
+            label = "incognito-eye-bg"
+        )
         Box(
             modifier = Modifier
                 .size(44.dp)
                 .clip(CircleShape)
-                .background(if (incognito) grouped.cardSoft else Color.Transparent)
+                .background(eyeBackground)
                 .pressBounce(eyeInteraction, pressedScale = 0.86f)
                 .clickable(
                     interactionSource = eyeInteraction,
                     indication = null,
-                    onClick = onToggleIncognito
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        if (now - lastEyeToggleAt >= 350L) {
+                            lastEyeToggleAt = now
+                            onToggleIncognito()
+                        }
+                    }
                 )
                 .semantics {
                     contentDescription = if (incognito) {
@@ -892,6 +990,8 @@ private fun MainHeader(
                     } else {
                         "Incognito mode off"
                     }
+                    stateDescription = if (incognito) "On" else "Off"
+                    role = Role.Switch
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -912,6 +1012,26 @@ private fun MainHeader(
         }
         Spacer(modifier = Modifier.width(4.dp))
         CircleIconButton(
+            onClick = { if (!refreshing) onRefresh() },
+            modifier = Modifier
+                .size(44.dp)
+                .semantics {
+                    contentDescription = "Refresh everything"
+                    stateDescription = if (refreshing) "Refreshing" else "Idle"
+                }
+        ) {
+            if (refreshing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = grouped.onPill,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                RefreshGlyph(tint = grouped.onPill, modifier = Modifier.size(20.dp))
+            }
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        CircleIconButton(
             onClick = onOpenSettings,
             modifier = Modifier
                 .size(44.dp)
@@ -919,6 +1039,48 @@ private fun MainHeader(
         ) {
             GearIcon(color = grouped.onPill)
         }
+    }
+}
+
+/** Dual-arrow sync loop with a small central network pulse dot. */
+@Composable
+private fun RefreshGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = 1.8.dp.toPx()
+        val radius = size.minDimension * 0.36f
+        val center = Offset(size.width / 2f, size.height / 2f)
+        fun drawSyncArc(startAngle: Float, sweepAngle: Float) {
+            drawArc(
+                color = tint,
+                startAngle = startAngle,
+                sweepAngle = sweepAngle,
+                useCenter = false,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = Size(radius * 2f, radius * 2f),
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            val end = Math.toRadians((startAngle + sweepAngle).toDouble())
+            val tip = Offset(
+                center.x + radius * kotlin.math.cos(end).toFloat(),
+                center.y + radius * kotlin.math.sin(end).toFloat()
+            )
+            val tangent = end + Math.PI / 2.0
+            val head = radius * 0.46f
+            val spread = Math.toRadians(38.0)
+            val armA = Offset(
+                tip.x - head * kotlin.math.cos(tangent - spread).toFloat(),
+                tip.y - head * kotlin.math.sin(tangent - spread).toFloat()
+            )
+            val armB = Offset(
+                tip.x - head * kotlin.math.cos(tangent + spread).toFloat(),
+                tip.y - head * kotlin.math.sin(tangent + spread).toFloat()
+            )
+            drawLine(tint, armA, tip, stroke, cap = StrokeCap.Round)
+            drawLine(tint, armB, tip, stroke, cap = StrokeCap.Round)
+        }
+        drawSyncArc(startAngle = 200f, sweepAngle = 140f)
+        drawSyncArc(startAngle = 20f, sweepAngle = 140f)
+        drawCircle(color = tint, radius = size.minDimension * 0.085f, center = center)
     }
 }
 
@@ -1034,8 +1196,11 @@ private fun DockedModeSwitcher(
 }
 
 /**
- * Header server block: live :8080 status line, the link, and one full-width
- * Share link pill. Three faces: stopped, live and USB-cable hint.
+ * Header server block. Three faces: stopped, live and USB-cable hint.
+ *
+ * Action order is fixed: Stop is the high-contrast solid white pill, while Share link is
+ * the secondary outlined pill in the top-right slot. The URL field and the PIN badge copy
+ * on tap.
  */
 @Composable
 private fun StatusHeroCard(
@@ -1049,6 +1214,8 @@ private fun StatusHeroCard(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onShareLink: () -> Unit,
+    onCopyUrl: () -> Unit,
+    onCopyPin: () -> Unit,
     onOpenTethering: () -> Unit
 ) {
     val grouped = LocalGroupedColors.current
@@ -1136,8 +1303,9 @@ private fun StatusHeroCard(
                     }
                 }
             }
-            if (running) {
-                TonalPill(text = "Stop", onClick = onStop)
+            // Secondary outlined action sits in the top-right slot; Stop is the white pill.
+            if (running && serverUrl != null) {
+                ShareLinkPill(onClick = onShareLink)
             }
         }
 
@@ -1154,11 +1322,23 @@ private fun StatusHeroCard(
                 modifier = Modifier.fillMaxWidth()
             )
         } else if (serverUrl != null) {
-            // State B: live link and one full-width white Share link pill.
-            Surface(
-                color = grouped.cardSoft,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth()
+            // State B: the whole URL field copies on tap, with a compact PIN badge
+            // beside the usual read-only details.
+            val urlInteraction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(grouped.cardSoft)
+                    .pressBounce(urlInteraction, pressedScale = 0.98f)
+                    .clickable(
+                        interactionSource = urlInteraction,
+                        indication = null,
+                        onClick = onCopyUrl
+                    )
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = serverUrl,
@@ -1166,17 +1346,48 @@ private fun StatusHeroCard(
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Tap to copy",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = grouped.onPill
                 )
             }
             if (pin.isNotBlank()) {
-                Text(
-                    text = "PIN  $pin",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontFamily = FontFamily.Monospace,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
+                val pinInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(grouped.cardSoft)
+                        .border(1.dp, Color(0xFF27272A), CircleShape)
+                        .pressBounce(pinInteraction, pressedScale = 0.95f)
+                        .clickable(
+                            interactionSource = pinInteraction,
+                            indication = null,
+                            onClick = onCopyPin
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "PIN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = grouped.onPill
+                    )
+                    Text(
+                        text = pin,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = grouped.onPill
+                    )
+                }
             }
             if (httpsOn && fingerprint.isNotBlank()) {
                 Text(
@@ -1189,11 +1400,21 @@ private fun StatusHeroCard(
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
-            PillButton(
-                text = "Share link",
-                onClick = onShareLink,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Hairline()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Server runs until you stop it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = grouped.onPill,
+                    modifier = Modifier.weight(1f)
+                )
+                // High-contrast Stop pill, matching the old white Share button.
+                StopServerPill(onClick = onStop)
+            }
         } else {
             Text(
                 text = "Connect to Wi-Fi or USB tethering to get the link.",
@@ -1226,35 +1447,94 @@ private fun StatusHeroCard(
     }
 }
 
-/** A quiet heartbeat: the dot pings only while the server is up. */
+/** Secondary outlined control for sharing the link; Stop owns the high-contrast style. */
+@Composable
+private fun ShareLinkPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val grouped = LocalGroupedColors.current
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(grouped.cardSoft)
+            .border(1.dp, Color(0xFF27272A), CircleShape)
+            .pressBounce(interaction, pressedScale = 0.97f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Share link",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White
+        )
+    }
+}
+
+/** High-contrast solid white Stop control, matching the old primary Share pill. */
+@Composable
+private fun StopServerPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color.White)
+            .pressBounce(interaction, pressedScale = 0.97f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(Color.Black, RoundedCornerShape(2.dp))
+        )
+        Text(
+            text = "Stop",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.Black
+        )
+    }
+}
+
+/** A quiet heartbeat: the pulse animation runs only while the server is up. */
 @Composable
 private fun ServerHeartbeat(running: Boolean) {
+    val idleColor = LocalGroupedColors.current.onPill
+    if (!running) {
+        Canvas(Modifier.size(18.dp)) {
+            drawCircle(
+                color = idleColor,
+                radius = size.minDimension * 0.16f,
+                center = Offset(size.width / 2f, size.height / 2f)
+            )
+        }
+        return
+    }
     val phase by rememberInfiniteTransition(label = "heartbeat").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)),
         label = "heartbeat-phase"
     )
-    val live = running
-    val liveColor = Color.White
-    val idleColor = LocalGroupedColors.current.onPill
-
     Canvas(Modifier.size(18.dp)) {
         val center = Offset(size.width / 2f, size.height / 2f)
         val dot = size.minDimension * 0.16f
-        if (live) {
-            drawCircle(
-                color = liveColor.copy(alpha = (1f - phase) * 0.45f),
-                radius = dot + size.minDimension * 0.28f * phase,
-                center = center,
-                style = Stroke(width = 1.4.dp.toPx())
-            )
-        }
         drawCircle(
-            color = if (running) liveColor else idleColor,
-            radius = dot,
-            center = center
+            color = Color.White.copy(alpha = (1f - phase) * 0.45f),
+            radius = dot + size.minDimension * 0.28f * phase,
+            center = center,
+            style = Stroke(width = 1.4.dp.toPx())
         )
+        drawCircle(color = Color.White, radius = dot, center = center)
     }
 }
 
@@ -1368,11 +1648,11 @@ private fun ClipboardCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Auto-sync when app opens",
+                            text = ClipboardLabels.HANDOFF_TITLE,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = "Reads the phone clipboard when Kineto comes to the front",
+                            text = ClipboardLabels.HANDOFF_SUBTITLE,
                             style = MaterialTheme.typography.bodySmall,
                             color = grouped.onPill
                         )
@@ -1588,6 +1868,7 @@ private fun QueuedItemRow(
     modifier: Modifier = Modifier,
     onMoveToTop: () -> Unit = {},
     onPause: () -> Unit = {},
+    onStop: () -> Unit = {},
     onResume: () -> Unit = {},
     onRetry: () -> Unit = {},
     onOpenFile: () -> Unit = {},
@@ -1606,14 +1887,30 @@ private fun QueuedItemRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (selecting) Modifier.clickable(onClick = onToggleSelect) else Modifier
+                    if (selecting) {
+                        Modifier
+                            .semantics {
+                                role = Role.Checkbox
+                                stateDescription = if (checked) "Selected" else "Not selected"
+                            }
+                            .clickable(onClick = onToggleSelect)
+                    } else {
+                        Modifier
+                    }
                 )
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (selecting) {
-                Checkbox(checked = checked, onCheckedChange = { onToggleSelect() })
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.semantics {
+                        contentDescription = "Select ${item.fileName}"
+                        stateDescription = if (checked) "Selected" else "Not selected"
+                    }
+                )
             }
             FileThumbSurface(
                 uri = item.contentUri,
@@ -1649,9 +1946,9 @@ private fun QueuedItemRow(
                         text = if (active && item.bytesTransferred > 0L && item.sizeBytes > 0L) {
                             val pct = ((item.bytesTransferred.coerceAtMost(item.sizeBytes) * 100L) /
                                 item.sizeBytes).toInt()
-                            "$pct% \u00b7 ${humanSize(item.bytesTransferred)} / ${humanSize(item.sizeBytes)}"
+                            "$pct% \u00b7 ${TransferFormat.bytes(item.bytesTransferred)} / ${TransferFormat.bytes(item.sizeBytes)}"
                         } else {
-                            humanSize(item.sizeBytes)
+                            TransferFormat.bytes(item.sizeBytes, "unknown size")
                         },
                         style = MaterialTheme.typography.bodySmall.withTabularNumbers(),
                         fontFamily = FontFamily.Monospace,
@@ -1699,18 +1996,35 @@ private fun QueuedItemRow(
             }
         }
 
-        if (active && item.sizeBytes > 0L) {
-            LinearProgressIndicator(
-                progress = {
+        if (active) {
+            val progress by animateFloatAsState(
+                targetValue = if (item.sizeBytes > 0L) {
                     (item.bytesTransferred.toFloat() / item.sizeBytes).coerceIn(0f, 1f)
+                } else {
+                    0f
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 70.dp, end = 16.dp, bottom = 8.dp)
-                    .height(4.dp),
-                color = Color.White,
-                trackColor = grouped.hairline
+                animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+                label = "queue-row-progress"
             )
+            val barModifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 70.dp, end = 16.dp, bottom = 8.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(50))
+            if (item.sizeBytes > 0L) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = barModifier,
+                    color = Color.White,
+                    trackColor = grouped.hairline
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = barModifier,
+                    color = Color.White,
+                    trackColor = grouped.hairline
+                )
+            }
         }
 
         if (!selecting) {
@@ -1724,12 +2038,22 @@ private fun QueuedItemRow(
                 ) {
                     RowAction(
                         text = "\u2191 Top",
-                        onClick = onMoveToTop
+                        onClick = onMoveToTop,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Move ${item.fileName} to top"
+                        }
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     RowAction(
                         text = if (item.status == QueuedItem.STATUS_PAUSED) "Resume" else "Pause",
-                        onClick = if (item.status == QueuedItem.STATUS_PAUSED) onResume else onPause
+                        onClick = if (item.status == QueuedItem.STATUS_PAUSED) onResume else onPause,
+                        modifier = Modifier.semantics {
+                            contentDescription = if (item.status == QueuedItem.STATUS_PAUSED) {
+                                "Resume ${item.fileName}"
+                            } else {
+                                "Pause ${item.fileName}"
+                            }
+                        }
                     )
                 }
                 active -> Row(
@@ -1746,16 +2070,18 @@ private fun QueuedItemRow(
                     }
                     val stats = buildString {
                         append("$percent% \u00b7 ")
-                        append(humanSize(item.bytesTransferred))
+                        append(TransferFormat.bytes(item.bytesTransferred))
                         append(" / ")
-                        append(humanSize(item.sizeBytes))
+                        append(TransferFormat.bytes(item.sizeBytes, "unknown size"))
                         if (item.speedBps > 0L) {
                             append(" \u00b7 ")
-                            append(queueSpeed(item.speedBps))
+                            append(TransferFormat.perSecond(item.speedBps))
                         }
                         if (item.etaSeconds > 0L) {
                             append(" \u00b7 ETA ")
-                            append(queueEta(item.etaSeconds))
+                            append(TransferFormat.eta(item.etaSeconds))
+                        } else if (item.sizeBytes > 0L && item.bytesTransferred < item.sizeBytes) {
+                            append(" \u00b7 ETA Calculating...")
                         }
                     }
                     Text(
@@ -1767,7 +2093,11 @@ private fun QueuedItemRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    RowAction(text = "Pause", onClick = onPause)
+                    RowAction(
+                        text = "Stop",
+                        onClick = onStop,
+                        modifier = Modifier.semantics { contentDescription = "Stop ${item.fileName}" }
+                    )
                 }
                 failed -> Row(
                     modifier = Modifier
@@ -1784,7 +2114,11 @@ private fun QueuedItemRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    TonalPill(text = "Retry", onClick = onRetry)
+                    TonalPill(
+                        text = "Retry",
+                        onClick = onRetry,
+                        modifier = Modifier.semantics { contentDescription = "Retry ${item.fileName}" }
+                    )
                 }
                 completed -> Row(
                     modifier = Modifier
@@ -1792,9 +2126,21 @@ private fun QueuedItemRow(
                         .padding(start = 64.dp, end = 8.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    RowAction(text = "Open file", onClick = onOpenFile)
-                    RowAction(text = "Open folder", onClick = onOpenFolder)
-                    RowAction(text = "Share again", onClick = onShareAgain)
+                    RowAction(
+                        text = "Open file",
+                        onClick = onOpenFile,
+                        modifier = Modifier.semantics { contentDescription = "Open ${item.fileName}" }
+                    )
+                    RowAction(
+                        text = "Open folder",
+                        onClick = onOpenFolder,
+                        modifier = Modifier.semantics { contentDescription = "Open folder for ${item.fileName}" }
+                    )
+                    RowAction(
+                        text = "Share again",
+                        onClick = onShareAgain,
+                        modifier = Modifier.semantics { contentDescription = "Share ${item.fileName} again" }
+                    )
                 }
             }
         }
@@ -1960,23 +2306,3 @@ private fun typeBadge(kind: FileKind): String = when (kind) {
     else -> "FILE"
 }
 
-private fun queueSpeed(bps: Long): String {
-    if (bps <= 0L) return "0 MB/s"
-    val mb = bps / 1_000_000.0
-    return if (mb >= 10.0) "%.0f MB/s".format(mb) else "%.1f MB/s".format(mb)
-}
-
-private fun queueEta(seconds: Long): String {
-    val value = seconds.coerceAtLeast(0L)
-    val minutes = value / 60L
-    val secs = value % 60L
-    return if (minutes > 0L) "%d:%02d".format(minutes, secs) else "${secs}s"
-}
-
-private fun humanSize(bytes: Long): String = when {
-    bytes <= 0 -> "unknown size"
-    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1_000_000_000.0)
-    bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
-    bytes >= 1_000 -> "%.0f KB".format(bytes / 1_000.0)
-    else -> "$bytes B"
-}

@@ -42,6 +42,7 @@ class QueueViewModel : ViewModel() {
 
     val queue: StateFlow<List<QueuedItem>> = TransferQueueRepository.queue
     val queuePaused: StateFlow<Boolean> = TransferQueueRepository.paused
+    val pendingImportCount: StateFlow<Int> = TransferQueueRepository.pendingImports
     val sessionPin: StateFlow<String> = TransferQueueRepository.sessionPin
     val isServerRunning: StateFlow<Boolean> = TransferQueueRepository.serverRunning
     val tlsError: StateFlow<String?> = TransferQueueRepository.tlsError
@@ -51,6 +52,18 @@ class QueueViewModel : ViewModel() {
 
     private val _connectionStatus = MutableStateFlow(NetworkMonitor.ConnectionStatus())
     val connectionStatus: StateFlow<NetworkMonitor.ConnectionStatus> = _connectionStatus.asStateFlow()
+
+    /** One-shot counter used by the home-screen widget to arm Tap in one touch. */
+    private val _tapArmRequest = MutableStateFlow(0)
+    val tapArmRequest: StateFlow<Int> = _tapArmRequest.asStateFlow()
+
+    fun requestTapArm() {
+        _tapArmRequest.value += 1
+    }
+
+    fun consumeTapArmRequest() {
+        _tapArmRequest.value = 0
+    }
 
     /** True while a cable is in and a PC has negotiated the link. */
     private val _usbConnected = MutableStateFlow(false)
@@ -132,6 +145,7 @@ class QueueViewModel : ViewModel() {
         if (TransferQueueRepository.queue.value.any { it.contentUri == uri }) return
 
         pendingShares += key
+        TransferQueueRepository.beginImport()
         val appContext = context.applicationContext
         viewModelScope.launch {
             try {
@@ -147,6 +161,7 @@ class QueueViewModel : ViewModel() {
                 }
             } finally {
                 pendingShares -= key
+                TransferQueueRepository.endImport()
             }
         }
     }
@@ -157,26 +172,31 @@ class QueueViewModel : ViewModel() {
      */
     fun enqueueText(context: Context, text: String) {
         val appContext = context.applicationContext
+        TransferQueueRepository.beginImport()
         viewModelScope.launch {
-            val item = withContext(Dispatchers.IO) {
-                val dir = File(appContext.noBackupFilesDir, "outbox")
-                dir.mkdirs()
-                val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
-                val base = firstLine.take(40)
-                    .replace(Regex("[\\r\\n\\t\"\\\\:*?<>|]"), "_")
-                    .trim()
-                    .ifBlank { "Shared text" }
-                val file = File(dir, "${UUID.randomUUID()}-$base.txt")
-                file.writeText(text)
-                QueuedItem(
-                    fileName = "$base.txt",
-                    mimeType = "text/plain",
-                    sizeBytes = file.length(),
-                    contentUri = Uri.fromFile(file),
-                    shared = true
-                )
+            try {
+                val item = withContext(Dispatchers.IO) {
+                    val dir = File(appContext.noBackupFilesDir, "outbox")
+                    dir.mkdirs()
+                    val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                    val base = firstLine.take(40)
+                        .replace(Regex("[\\r\\n\\t\"\\\\:*?<>|]"), "_")
+                        .trim()
+                        .ifBlank { "Shared text" }
+                    val file = File(dir, "${UUID.randomUUID()}-$base.txt")
+                    file.writeText(text)
+                    QueuedItem(
+                        fileName = "$base.txt",
+                        mimeType = "text/plain",
+                        sizeBytes = file.length(),
+                        contentUri = Uri.fromFile(file),
+                        shared = true
+                    )
+                }
+                TransferQueueRepository.enqueue(item)
+            } finally {
+                TransferQueueRepository.endImport()
             }
-            TransferQueueRepository.enqueue(item)
         }
     }
 
@@ -374,9 +394,10 @@ class QueueViewModel : ViewModel() {
             ?: "application/octet-stream"
 
         // Share intents usually grant only temporary access. Keep a private copy so
-        // the queue still works after the task or process goes away.
+        // the queue still works after the task or process goes away. Incognito skips
+        // both the persisted grant and the private copy, so nothing is left on disk.
         var storedUri = uri
-        if (!OutboxStore.retainAccess(context, uri)) {
+        if (!AppPreferences.isIncognito(context) && !OutboxStore.retainAccess(context, uri)) {
             val copy = OutboxStore.copy(context, uri, name)
             if (copy != null) {
                 storedUri = copy

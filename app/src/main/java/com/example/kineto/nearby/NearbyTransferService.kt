@@ -1,13 +1,10 @@
 package com.example.kineto.nearby
 
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -15,6 +12,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.kineto.MainActivity
 import com.example.kineto.R
+import com.example.kineto.service.KinetoServerService
+import com.example.kineto.service.ReceiverNotifications
+import com.example.kineto.transfer.TransferFormat
 import com.example.kineto.transfer.TransferSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,13 +35,24 @@ import kotlinx.coroutines.launch
 class NearbyTransferService : Service() {
 
     companion object {
-        const val NOTIFICATION_ID = 1002
+        const val NOTIFICATION_ID = ReceiverNotifications.NEARBY_NOTIFICATION_ID
         /** Both startForeground and notify updates use this untagged id pair. */
         @JvmField val NOTIFICATION_TAG: String? = null
-        private const val CHANNEL_ID = "kineto_nearby"
+
+        @Volatile
+        private var runningInstance: NearbyTransferService? = null
+
+        /** Re-posts the current notification from the single owner (Universal Refresh). */
+        fun resyncNotification() {
+            runningInstance?.forceResyncNotification()
+        }
 
         const val ACTION_START = "com.example.kineto.nearby.action.START"
         const val ACTION_STOP = "com.example.kineto.nearby.action.STOP"
+        const val ACTION_CANCEL_TRANSFER = "com.example.kineto.nearby.action.CANCEL_TRANSFER"
+
+        private const val EXTRA_SESSION_ID = "com.example.kineto.nearby.extra.SESSION_ID"
+        private const val EXTRA_CORRELATION_ID = "com.example.kineto.nearby.extra.CORRELATION_ID"
 
         /** Removes the visibility/progress notification with its exact tag/id pair. */
         fun cancelNotification(context: Context) {
@@ -60,12 +71,13 @@ class NearbyTransferService : Service() {
         /**
          * Starts the service when the platform allows it. NFC callbacks and other
          * background entry points cannot start a foreground service on Android 12+, and
-         * an exception there would abort the transfer handshake, so it is swallowed.
+         * an exception there would abort the transfer handshake, so it is swallowed and
+         * reported to the caller so it can retry from a visible window.
          */
-        fun startIfPermitted(context: Context) {
+        fun startIfPermitted(context: Context): Boolean =
             runCatching { start(context) }
                 .onFailure { Log.w("NearbyTransfer", "Foreground service not allowed now", it) }
-        }
+                .isSuccess
 
         fun stop(context: Context) {
             val intent = Intent(context, NearbyTransferService::class.java)
@@ -80,25 +92,91 @@ class NearbyTransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var progressJob: Job? = null
 
+    @Volatile
+    private var latestStartId = -1
+
+    @Volatile
+    private var enteredForeground = false
+
     /** Terminal sessions usually clear via the HUD; this is the fallback when no HUD runs. */
     private var terminalSessionId: Long? = null
     private var terminalSince = 0L
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        runningInstance = this
+        ReceiverNotifications.ensureChannel(this, ReceiverNotifications.Slot.NEARBY)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        val action = intent?.action
+        if (action == ACTION_STOP || action == ACTION_CANCEL_TRANSFER) {
+            // A delayed stop/cancel from an older start must never tear down a newer one.
+            if (startId < latestStartId) return START_NOT_STICKY
+        }
+        latestStartId = maxOf(latestStartId, startId)
+        if (action == ACTION_STOP) {
+            // A stale stop racing a new transfer must not remove its foreground service
+            // or notification.
+            if (hasLiveWork()) return START_NOT_STICKY
+            enteredForeground = false
             stopForeground(true)
             cancelNotification(this)
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION_ID, buildNotification())
+        if (action == ACTION_CANCEL_TRANSFER) {
+            val targetId = intent.getLongExtra(EXTRA_SESSION_ID, -1L)
+            val targetCorrelation = intent.getStringExtra(EXTRA_CORRELATION_ID)
+            val current = NearbyTransferManager.session.value
+            if (targetId > 0L) {
+                val matches = current != null && !current.isTerminal &&
+                    current.id == targetId &&
+                    (targetCorrelation.isNullOrBlank() ||
+                        current.correlationId == targetCorrelation)
+                if (!matches) {
+                    // A duplicate/old Stop action must not cancel the next transfer.
+                    ensureForeground()
+                    updateNotification()
+                    return START_NOT_STICKY
+                }
+            }
+            NearbyTransferManager.cancelActive()
+            ensureForeground()
+            updateNotification()
+            startProgressUpdates()
+            return START_NOT_STICKY
+        }
+        ensureForeground()
         startProgressUpdates()
         return START_NOT_STICKY
+    }
+
+    private fun hasLiveWork(): Boolean {
+        val session = NearbyTransferManager.session.value
+        return (session != null && !session.isTerminal) ||
+            NearbyTransferManager.transfers.value.any {
+                it.state == NearbyTransferManager.State.ACTIVE
+            } ||
+            NearbyTransferManager.isAdvertising.value
+    }
+
+    private fun ensureForeground() {
+        if (!enteredForeground) {
+            enteredForeground = true
+            enterForeground()
+        } else {
+            updateNotification()
+        }
+    }
+
+    /** Enters the foreground with the fixed ID and records the posted key. */
+    private fun enterForeground() {
+        startForeground(NOTIFICATION_ID, buildNotification())
+        ReceiverNotifications.noteForeground(
+            ReceiverNotifications.Slot.NEARBY,
+            notificationKey(NearbyTransferManager.session.value)
+        )
     }
 
     /**
@@ -107,7 +185,7 @@ class NearbyTransferService : Service() {
      * itself down once the HUD has dismissed the session and nothing is advertising.
      */
     private fun startProgressUpdates() {
-        if (progressJob != null) return
+        if (progressJob?.isActive == true) return
         progressJob = scope.launch {
             var lastKey: String? = null
             while (isActive) {
@@ -146,7 +224,8 @@ class NearbyTransferService : Service() {
                             ?.let { NearbyTransferManager.dismissSession(it.id) }
                         stopForeground(true)
                         cancelNotification(this@NearbyTransferService)
-                        stopSelf()
+                        enteredForeground = false
+                        if (latestStartId >= 0) stopSelf(latestStartId) else stopSelf()
                         return@launch
                     }
                 } else {
@@ -170,10 +249,13 @@ class NearbyTransferService : Service() {
     }
 
     private fun notificationKey(session: TransferSession?): String {
-        if (session == null) {
-            return "idle:${NearbyTransferManager.isAdvertising.value}"
+        val serverOwnsTransfer = KinetoServerService.isReceivingTransfer()
+        if (session == null || serverOwnsTransfer) {
+            return "idle:${NearbyTransferManager.isAdvertising.value}:$serverOwnsTransfer"
         }
         return buildString {
+            append(session.correlationId?.takeIf { it.isNotBlank() } ?: session.id)
+            append(':')
             append(session.id)
             append(':')
             append(session.phase)
@@ -188,21 +270,6 @@ class NearbyTransferService : Service() {
         }
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Nearby Phones",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Shown while this phone is visible or transferring nearby"
-                setShowBadge(false)
-            }
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
-        }
-    }
-
     private fun buildNotification(): Notification {
         val openApp = PendingIntent.getActivity(
             this,
@@ -211,7 +278,10 @@ class NearbyTransferService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(
+            this,
+            ReceiverNotifications.Slot.NEARBY.channelId
+        )
             .setSmallIcon(R.drawable.ic_stat_kineto)
             .setColor(0xFFFFFFFF.toInt())
             .setOngoing(true)
@@ -220,10 +290,37 @@ class NearbyTransferService : Service() {
             .setContentIntent(openApp)
 
         val session = NearbyTransferManager.session.value
-        if (session == null) {
+        val serverOwnsTransfer = session != null && KinetoServerService.isReceivingTransfer()
+        val transferActive = !serverOwnsTransfer &&
+            ((session != null && !session.isTerminal) ||
+                NearbyTransferManager.transfers.value.any {
+                    it.state == NearbyTransferManager.State.ACTIVE
+                })
+        if (transferActive) {
+            val cancelIntent = Intent(this, NearbyTransferService::class.java)
+                .setAction(ACTION_CANCEL_TRANSFER)
+            if (session != null) {
+                cancelIntent
+                    .putExtra(EXTRA_SESSION_ID, session.id)
+                    .putExtra(EXTRA_CORRELATION_ID, session.correlationId)
+            }
+            val cancelTransfer = PendingIntent.getService(
+                this,
+                1,
+                cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Stop",
+                cancelTransfer
+            )
+        }
+        if (session == null || serverOwnsTransfer) {
+            val waitingForTapChoice = NearbyTransferManager.isTapChoicePending()
             builder
                 .setContentTitle("Kineto")
-                .setContentText("Receiving on")
+                .setContentText(if (waitingForTapChoice) "Tap to share" else "Receiving on")
         } else {
             val outgoing = session.outgoing
             val title = when (session.phase) {
@@ -238,7 +335,7 @@ class NearbyTransferService : Service() {
                 TransferSession.Phase.COMPLETED -> "Tap to open Kineto"
                 TransferSession.Phase.FAILED -> "Move the phones closer and try again"
                 else -> if (session.total > 0L) {
-                    "${session.percent}% · ${humanSize(session.bytes)} of ${humanSize(session.total)}"
+                    "${session.percent}% · ${TransferFormat.bytes(session.bytes)} of ${TransferFormat.bytes(session.total)}"
                 } else {
                     "Preparing file…"
                 }
@@ -263,29 +360,45 @@ class NearbyTransferService : Service() {
         return builder.build()
     }
 
+    private fun forceResyncNotification() {
+        ReceiverNotifications.resync(
+            this,
+            ReceiverNotifications.Slot.NEARBY,
+            notificationKey(NearbyTransferManager.session.value)
+        ) { buildNotification() }
+    }
+
     private fun updateNotification() {
-        try {
-            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification())
-        } catch (e: SecurityException) {
-            Log.d("NearbyTransfer", "Notification permission not granted", e)
-        } catch (e: Exception) {
-            Log.w("NearbyTransfer", "Could not update notification", e)
+        val session = NearbyTransferManager.session.value
+        val key = notificationKey(session)
+        if (session != null && session.isTerminal &&
+            !KinetoServerService.isReceivingTransfer()
+        ) {
+            ReceiverNotifications.postTerminalOnce(
+                this,
+                ReceiverNotifications.Slot.NEARBY,
+                "session:${session.correlationId?.takeIf { it.isNotBlank() } ?: session.id}:${session.id}",
+                key
+            ) { buildNotification() }
+        } else {
+            ReceiverNotifications.post(
+                this,
+                ReceiverNotifications.Slot.NEARBY,
+                key
+            ) { buildNotification() }
         }
     }
 
-    private fun humanSize(bytes: Long): String = when {
-        bytes <= 0L -> "0 B"
-        bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
-        bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
-        bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
-        else -> "$bytes B"
-    }
-
     override fun onDestroy() {
+        val ownsService = runningInstance === this
+        if (ownsService) runningInstance = null
         progressJob?.cancel()
         progressJob = null
+        enteredForeground = false
+        latestStartId = -1
         runCatching { stopForeground(true) }
-        cancelNotification(this)
+        // A late destroy from an older instance must not clear a newer instance's card.
+        if (ownsService || runningInstance == null) cancelNotification(this)
         scope.cancel()
         super.onDestroy()
     }

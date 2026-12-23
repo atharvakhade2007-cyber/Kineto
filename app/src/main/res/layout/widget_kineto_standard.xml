@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4x2 standard: live transfer line, progress bar, and the three actions. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widgetRoot"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:paddingLeft="12dp"
+    android:paddingTop="9dp"
+    android:paddingRight="12dp"
+    android:paddingBottom="9dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/widgetMark"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:contentDescription="@string/widget_mark_desc"
+            android:src="@drawable/ic_stat_kineto" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="8dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widgetTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-bold"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="@string/widget_title"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/widgetSubtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="PC server off"
+                android:textColor="#8E8E93"
+                android:textSize="9.5sp" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/widgetPulse"
+            android:layout_width="7dp"
+            android:layout_height="7dp"
+            android:layout_marginLeft="6dp"
+            android:background="@drawable/widget_pulse" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widgetProgressWrap"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="7dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:id="@+id/widgetProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="5dp"
+            android:max="100"
+            android:progressDrawable="@drawable/widget_progress" />
+
+        <TextView
+            android:id="@+id/widgetActiveMeta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#8E8E93"
+            android:textSize="9.5sp" />
+    </LinearLayout>
+
+    <ViewFlipper
+        android:id="@+id/widgetStateFlip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:animateFirstView="false"
+        android:inAnimation="@anim/widget_state_in"
+        android:outAnimation="@anim/widget_state_out">
+
+        <TextView
+            android:id="@+id/widgetStatePrivacy"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="Private session"
+            android:textColor="#FFFFFF"
+            android:textSize="10.5sp" />
+
+        <TextView
+            android:id="@+id/widgetStateActive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="Ready to share"
+            android:textColor="#FFFFFF"
+            android:textSize="10.5sp" />
+
+        <TextView
+            android:id="@+id/widgetStateRecent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="No recent transfers"
+            android:textColor="#8E8E93"
+            android:textSize="10.5sp" />
+
+        <TextView
+            android:id="@+id/widgetStateIdle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="Ready to share"
+            android:textColor="#8E8E93"
+            android:textSize="10.5sp" />
+    </ViewFlipper>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widgetStop"
+            android:layout_width="0dp"
+            android:layout_height="30dp"
+            android:layout_weight="1.4"
+            android:background="@drawable/widget_button_primary"
+            android:clickable="true"
+            android:contentDescription="@string/widget_stop"
+            android:focusable="true"
+            android:fontFamily="sans-serif-bold"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:letterSpacing="0.04"
+            android:paddingLeft="8dp"
+            android:paddingRight="8dp"
+            android:text="@string/widget_stop"
+            android:textColor="#000000"
+            android:textSize="9sp" />
+
+        <TextView
+            android:id="@+id/widgetLock"
+            android:layout_width="0dp"
+            android:layout_height="30dp"
+            android:layout_marginLeft="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_button_secondary"
+            android:clickable="true"
+            android:contentDescription="@string/widget_lock"
+            android:focusable="true"
+            android:fontFamily="sans-serif-bold"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:letterSpacing="0.04"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:text="@string/widget_lock"
+            android:textColor="#FFFFFF"
+            android:textSize="9sp" />
+
+        <TextView
+            android:id="@+id/widgetTap"
+            android:layout_width="0dp"
+            android:layout_height="30dp"
+            android:layout_marginLeft="6dp"
+            android:layout_weight="1.4"
+            android:background="@drawable/widget_button_secondary"
+            android:clickable="true"
+            android:contentDescription="@string/widget_tap"
+            android:focusable="true"
+            android:fontFamily="sans-serif-bold"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:letterSpacing="0.04"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:text="@string/widget_tap"
+            android:textColor="#FFFFFF"
+            android:textSize="9sp" />
+    </LinearLayout>
+</LinearLayout>

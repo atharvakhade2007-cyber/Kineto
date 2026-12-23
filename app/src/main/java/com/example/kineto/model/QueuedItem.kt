@@ -64,3 +64,26 @@ data class QueuedItem(
                 status == STATUS_RECEIVED
     }
 }
+
+/** One shared rule for which queue rows an NFC tap or Nearby send may pick up. */
+object QueueRules {
+    /**
+     * Waiting, paused, failed, and SENDING rows that are not moving right now.
+     * PC-tab rows are excluded unless they were shared into the phone queue.
+     */
+    fun nfcSendable(
+        queue: List<QueuedItem>,
+        activeUris: Set<Uri> = emptySet()
+    ): List<QueuedItem> = queue.filter { item ->
+        val phoneRow = item.source == QueuedItem.SOURCE_PHONE || item.shared
+        if (!phoneRow) return@filter false
+        when (item.status) {
+            QueuedItem.STATUS_QUEUED,
+            QueuedItem.STATUS_PAUSED,
+            QueuedItem.STATUS_FAILED -> true
+            // SENDING is active only while the manager reports it as moving.
+            QueuedItem.STATUS_SENDING -> item.contentUri !in activeUris
+            else -> false
+        }
+    }
+}

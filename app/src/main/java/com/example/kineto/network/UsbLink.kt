@@ -51,13 +51,14 @@ object UsbLink {
             as? ConnectivityManager
         if (manager != null) {
             try {
-                for (network in manager.allNetworks) {
-                    val caps = manager.getNetworkCapabilities(network) ?: continue
-                    val props = manager.getLinkProperties(network) ?: continue
-                    val name = props.interfaceName?.lowercase() ?: ""
+                val network = manager.activeNetwork
+                if (network != null) {
+                    val caps = manager.getNetworkCapabilities(network)
+                    val props = manager.getLinkProperties(network)
+                    val name = props?.interfaceName?.lowercase() ?: ""
                     val usbName = name.contains("rndis") || name.contains("usb") || name.contains("ncm")
                     val usbTransport = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_USB) == true
                     if (usbTransport || usbName) return true
                 }
             } catch (e: Exception) {

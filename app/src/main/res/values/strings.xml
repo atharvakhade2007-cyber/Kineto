@@ -2,4 +2,14 @@
 <resources>
     <string name="app_name">Kineto</string>
     <string name="hello_jetpack_compose">Hello Jetpack Compose</string>
+    <string name="widget_label">Kineto</string>
+    <string name="widget_description">Share files, stop the server and lock the session.</string>
+    <string name="widget_stop">STOP SERVER</string>
+    <string name="widget_stop_short">STOP</string>
+    <string name="widget_lock">LOCK</string>
+    <string name="widget_tap">TAP TO SHARE</string>
+    <string name="widget_tap_short">TAP</string>
+    <string name="widget_title">Kineto</string>
+    <string name="widget_mark_desc">Kineto paper-plane mark</string>
+    <string name="widget_recent_title">RECENT</string>
 </resources>

@@ -46,7 +46,7 @@
     -->
     <application
         android:usesCleartextTraffic="true"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -175,5 +175,18 @@
         <receiver
             android:name=".update.UpdateActionReceiver"
             android:exported="false" />
+
+        <!-- One resizable home-screen widget: compact 4x1, live 4x2 and full 4x3 -->
+        <receiver
+            android:name=".widget.KinetoWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/kineto_widget_info" />
+        </receiver>
     </application>
 </manifest>

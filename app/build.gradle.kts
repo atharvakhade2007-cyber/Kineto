@@ -5,8 +5,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Release version follows the latest git tag (v1.2.0 -> 1.2.0), with a property
-// override (-PkinetoVersionName=...) and a safe fallback when git is unavailable.
+// Single source of truth for the app version. This value becomes BuildConfig.VERSION_NAME,
+// which AppVersion.kt exposes to every UI screen as "v" + VERSION_NAME (header and
+// Settings both read AppVersion.label). Release version follows the latest git tag
+// (v1.3.0 -> 1.3.0), with a property override (-PkinetoVersionName=...) and a safe
+// fallback when git is unavailable. Never hardcode a version string in the UI: tag the
+// release and rebuild so BuildConfig, header and Settings move together.
 val releaseVersionName: String = run {
     val fromProperty = (findProperty("kinetoVersionName") as String?)
         ?.trim()
@@ -171,4 +175,7 @@ dependencies {
 
     // Background GitHub release checks
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+
+    // Focused JVM unit tests for pure logic and header rewrites.
+    testImplementation("junit:junit:4.13.2")
 }

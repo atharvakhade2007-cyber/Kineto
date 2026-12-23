@@ -51,8 +51,23 @@ object LanDiscovery {
     /** Active port of the embedded Ktor server, shared by PC and phone-to-phone. */
     val LAN_PORT: Int get() = LanInbox.activePort
 
-    /** Random ID for this app run. Each phone has its own ID, even with the same name. */
-    val instanceId: String = UUID.randomUUID().toString()
+    /**
+     * Persistent ID for this phone, stored in [AppPreferences] so "Always trust" on the
+     * other phone survives an app restart. Falls back to a random id before first load.
+     */
+    private val fallbackInstanceId: String = UUID.randomUUID().toString()
+
+    @Volatile
+    private var savedInstanceId: String? = null
+
+    val instanceId: String get() = savedInstanceId ?: fallbackInstanceId
+
+    /** Loads the persistent id from preferences once a Context is available. */
+    fun ensureInstanceId(context: Context) {
+        if (savedInstanceId == null) {
+            savedInstanceId = AppPreferences.instanceId(context.applicationContext)
+        }
+    }
 
     /**
      * IPv4 addresses of every local interface (Wi-Fi, hotspot, USB).
@@ -140,8 +155,22 @@ object LanDiscovery {
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
 
+    /** Invalidates late NSD resolve/lost callbacks from a stopped discovery. */
+    @Volatile
+    private var discoveryGeneration = 0
+
+    /** NSD advertises a display service name; peers are keyed by their persistent ID. */
+    private val nsdServiceToPeerId = ConcurrentHashMap<String, String>()
+
+    private class NsdPeer(val peer: LanPeer)
+
+    private val nsdPeers = ConcurrentHashMap<String, NsdPeer>()
+
     fun advertise(context: Context, deviceName: String, port: Int = LAN_PORT) {
+        // Do not publish a port before the receiver socket is actually bound.
+        if (!LanInbox.serverListening) return
         val app = context.applicationContext
+        ensureInstanceId(app)
         val nsd = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         stopAdvertising()
         appContextRef = app
@@ -211,6 +240,7 @@ object LanDiscovery {
         onLost: (String) -> Unit
     ) {
         val app = context.applicationContext
+        ensureInstanceId(app)
         val nsd = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         if (discoverer != null) return
         appContextRef = app
@@ -226,25 +256,35 @@ object LanDiscovery {
         discovererNsd = nsd
         onPeerRef = onPeer
         onLostRef = onLost
+        val generation = ++discoveryGeneration
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w(TAG, "Could not start discovery: $errorCode")
-                stopDiscovery(app)
+                if (generation == discoveryGeneration) stopDiscovery(app)
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
             override fun onDiscoveryStopped(serviceType: String) = Unit
 
             override fun onServiceFound(info: NsdServiceInfo) {
+                if (generation != discoveryGeneration) return
                 if (info.serviceType?.contains("_kineto") != true) return
                 resolveQueue.addLast(info)
                 pump()
             }
 
             override fun onServiceLost(info: NsdServiceInfo) {
-                onLostRef?.invoke(info.serviceName)
+                if (generation != discoveryGeneration) return
+                val lostId = nsdServiceToPeerId.remove(info.serviceName)
+                    ?: (info.attributes?.get("id")?.toString(Charsets.UTF_8))
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    ?: info.serviceName
+                nsdPeers.remove(lostId)
+                // Keep the peer while the UDP beacon path still sees it.
+                if (udpPeers[lostId] == null) onLostRef?.invoke(lostId)
             }
         }
         try {
@@ -257,9 +297,12 @@ object LanDiscovery {
 
     fun stopDiscovery(context: Context) {
         val listener = discoverer
+        discoveryGeneration++
         discoverer = null
         resolving = false
         resolveQueue.clear()
+        nsdServiceToPeerId.clear()
+        nsdPeers.clear()
         onPeerRef = null
         onLostRef = null
         udpPeers.clear()
@@ -279,16 +322,19 @@ object LanDiscovery {
     /** NsdManager resolves one service at a time, so finds are taken from a queue. */
     private fun pump() {
         val nsd = discovererNsd ?: return
-        if (resolving) return
+        if (discoverer == null || resolving) return
         val next = resolveQueue.pollFirst() ?: return
         resolving = true
+        val generation = discoveryGeneration
         val listener = object : NsdManager.ResolveListener {
             override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                if (generation != discoveryGeneration) return
                 resolving = false
                 pump()
             }
 
             override fun onServiceResolved(info: NsdServiceInfo) {
+                if (generation != discoveryGeneration) return
                 val address = info.host
                 if (address is Inet4Address && info.port > 0) {
                     val advertised = runCatching {
@@ -297,7 +343,11 @@ object LanDiscovery {
                     val remoteInstanceId = runCatching {
                         info.attributes?.get("id")?.toString(Charsets.UTF_8)
                     }.getOrNull()?.takeIf { it.isNotBlank() }
-                    val host = address.hostAddress.orEmpty()
+                    // The UDP beacon carries the source address that actually reached us.
+                    // Prefer it over an mDNS record that may list an old or secondary IP.
+                    val udpPeer = remoteInstanceId?.let { udpPeers[it]?.peer }
+                    val host = udpPeer?.host ?: address.hostAddress.orEmpty()
+                    val port = udpPeer?.port ?: info.port
                     // Drop our own record: same instance ID or one of our own IP addresses.
                     if (isSelfPeer(remoteInstanceId, host)) {
                         Log.d(TAG, "Skipped self record ${info.serviceName}")
@@ -305,14 +355,21 @@ object LanDiscovery {
                         pump()
                         return
                     }
+                    val peerId = remoteInstanceId ?: info.serviceName
                     val peer = LanPeer(
-                        id = remoteInstanceId ?: info.serviceName,
+                        id = peerId,
                         name = advertised
                             ?: info.serviceName.removePrefix("Kineto-").ifBlank { "Kineto phone" },
                         host = host,
-                        port = info.port
+                        port = port
                     )
-                    if (peer.host.isNotBlank()) onPeerRef?.invoke(peer)
+                    if (peer.host.isNotBlank()) {
+                        nsdServiceToPeerId[info.serviceName] = peer.id
+                        val previous = nsdPeers.put(peer.id, NsdPeer(peer))
+                        if (previous == null || previous.peer != peer) {
+                            onPeerRef?.invoke(peer)
+                        }
+                    }
                 }
                 resolving = false
                 pump()
@@ -412,18 +469,21 @@ object LanDiscovery {
         val id = json.optString("id").trim()
         val port = json.optInt("port", 0)
         val host = packet.address?.hostAddress?.trim().orEmpty()
-        if (id.isEmpty() || host.isEmpty() || port !in 1..65535) return
+        if (id.isEmpty() || host.isEmpty()) return
         if (isSelfPeer(id, host)) return
-        val name = json.optString("name").trim().ifBlank { "Kineto phone" }
-        val peer = LanPeer(id = id, name = name, host = host, port = port)
         val now = System.currentTimeMillis()
-        val old = udpPeers.put(id, UdpPeer(peer, now))
-        if (old == null || old.peer != peer) {
-            onPeerRef?.invoke(peer)
+        // Port 0 is a discovery probe from a phone that is not receiving; answer it
+        // so the probing phone can find us, but do not list it as a receiver.
+        if (port in 1..65535) {
+            val name = json.optString("name").trim().ifBlank { "Kineto phone" }
+            val peer = LanPeer(id = id, name = name, host = host, port = port)
+            val old = udpPeers.put(id, UdpPeer(peer, now))
+            if (old == null || old.peer != peer) {
+                onPeerRef?.invoke(peer)
+            }
         }
-        // Reply by unicast when a plain beacon arrives, so a phone whose broadcast
-        // was dropped still learns our address. A reply is never answered again.
-        if (!json.optBoolean("reply", false)) {
+        // Reply by unicast only while our own receiver port is live.
+        if (!json.optBoolean("reply", false) && LanInbox.serverListening) {
             val last = repliedAt[host] ?: 0L
             if (now - last >= REPLY_MIN_INTERVAL_MS) {
                 repliedAt[host] = now
@@ -437,7 +497,9 @@ object LanDiscovery {
         val lost = ArrayList<LanPeer>()
         for ((key, value) in udpPeers) {
             if (now - value.seenAt > PEER_TIMEOUT_MS) {
-                if (udpPeers.remove(key, value)) lost.add(value.peer)
+                if (udpPeers.remove(key, value) && !nsdPeers.containsKey(key)) {
+                    lost.add(value.peer)
+                }
             }
         }
         lost.forEach { onLostRef?.invoke(it.id) }
@@ -448,7 +510,7 @@ object LanDiscovery {
         .put("v", 1)
         .put("id", instanceId)
         .put("name", beaconName.ifBlank { "Android phone" })
-        .put("port", LanInbox.activePort)
+        .put("port", if (LanInbox.serverListening) LanInbox.activePort else 0)
         .put("reply", reply)
         .toString()
         .toByteArray(Charsets.UTF_8)

@@ -135,8 +135,33 @@ object ServerAuth {
             }
             return null
         }
+        // Removing a trusted device deletes its stored token. Do not keep serving the
+        // in-memory copy after that revocation.
+        if (session.mode == MODE_TRUSTED) {
+            val stored = AppPreferences.trustedTokens(context).map { it.tokenHash }.toSet()
+            if (!isTrustedTokenStillStored(session, stored)) {
+                sessions.remove(tokenHash)
+                return null
+            }
+        }
         return session
     }
+
+    /** Pure revocation helper, covered by unit tests. */
+    internal fun removeSessionsForClient(
+        sessions: MutableMap<String, Session>,
+        clientId: String
+    ): Int {
+        val id = clientId.trim()
+        if (id.isEmpty()) return 0
+        val before = sessions.size
+        sessions.entries.removeAll { it.value.clientId == id }
+        return before - sessions.size
+    }
+
+    /** A remembered trusted session is valid only while its token is still stored. */
+    internal fun isTrustedTokenStillStored(session: Session, storedHashes: Set<String>): Boolean =
+        session.mode != MODE_TRUSTED || session.tokenHash in storedHashes
 
     /** Cleans stored trust tokens and drops in-memory ones that no longer exist. */
     fun pruneStored(context: Context) {
@@ -172,7 +197,7 @@ object ServerAuth {
     fun revokeClient(context: Context, clientId: String) {
         val id = clientId.trim()
         if (id.isEmpty()) return
-        sessions.entries.removeAll { it.value.clientId == id }
+        removeSessionsForClient(sessions, id)
         AppPreferences.removeTrustedTokensForClient(context, id)
     }
 

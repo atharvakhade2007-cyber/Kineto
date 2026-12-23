@@ -197,15 +197,17 @@ object NearbyFileStore {
         val written = try {
             resolver.openOutputStream(pending)?.use { raw ->
                 BufferedOutputStream(raw, BUFFER_SIZE).use { output ->
-                    copyStream(input, output, needHash)
+                    copyStream(input, output, needHash, expectedSize)
                 }
             } ?: CopyOutcome(false, 0L, null)
         } catch (e: Exception) {
             Log.e(TAG, "Could not write $name", e)
             CopyOutcome(false, 0L, null)
         }
-        if (!written.ok) {
-            resolver.delete(pending, null, null)
+        if (!written.ok || written.bytes <= 0L ||
+            (expectedSize > 0L && written.bytes != expectedSize)
+        ) {
+            runCatching { resolver.delete(pending, null, null) }
             return SaveResult(null)
         }
 
@@ -217,20 +219,36 @@ object NearbyFileStore {
                 null
             }
             if (duplicate != null) {
-                resolver.delete(pending, null, null)
+                runCatching { resolver.delete(pending, null, null) }
                 Log.d(TAG, "Skipped identical copy of $duplicate")
                 return SaveResult(null, duplicateOf = duplicate, sizeBytes = written.bytes)
             }
         }
 
-        resolver.update(
-            pending,
-            ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-            null,
-            null
-        )
-        if (sha != null) remember(context, displayNameFor(context, pending, name), written.bytes, sha)
-        return SaveResult(pending, sizeBytes = written.bytes)
+        // Commit only after the full stream is verified on disk. A failed commit
+        // removes the pending row so no partial file stays behind.
+        val committed = try {
+            resolver.update(
+                pending,
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                null,
+                null
+            ) > 0
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not commit $name", e)
+            false
+        }
+        if (!committed) {
+            runCatching { resolver.delete(pending, null, null) }
+            return SaveResult(null)
+        }
+        val persisted = persistedSize(context, pending, written.bytes)
+        if (persisted <= 0L || (expectedSize > 0L && persisted != expectedSize)) {
+            runCatching { resolver.delete(pending, null, null) }
+            return SaveResult(null)
+        }
+        if (sha != null) remember(context, displayNameFor(context, pending, name), persisted, sha)
+        return SaveResult(pending, sizeBytes = persisted)
     }
 
     /**
@@ -273,14 +291,16 @@ object NearbyFileStore {
         val written = try {
             resolver.openOutputStream(target)?.use { raw ->
                 BufferedOutputStream(raw, BUFFER_SIZE).use { output ->
-                    copyStream(input, output, needHash)
+                    copyStream(input, output, needHash, expectedSize)
                 }
             } ?: CopyOutcome(false, 0L, null)
         } catch (e: Exception) {
             Log.e(TAG, "Could not write $name", e)
             CopyOutcome(false, 0L, null)
         }
-        if (!written.ok) {
+        if (!written.ok || written.bytes <= 0L ||
+            (expectedSize > 0L && written.bytes != expectedSize)
+        ) {
             runCatching { DocumentsContract.deleteDocument(resolver, target) }
             return SaveResult(null)
         }
@@ -297,8 +317,13 @@ object NearbyFileStore {
                 return SaveResult(null, duplicateOf = duplicate, sizeBytes = written.bytes)
             }
         }
-        if (sha != null) remember(context, name, written.bytes, sha)
-        return SaveResult(target, sizeBytes = written.bytes)
+        val persisted = persistedSize(context, target, written.bytes)
+        if (persisted <= 0L || (expectedSize > 0L && persisted != expectedSize)) {
+            runCatching { DocumentsContract.deleteDocument(resolver, target) }
+            return SaveResult(null)
+        }
+        if (sha != null) remember(context, name, persisted, sha)
+        return SaveResult(target, sizeBytes = persisted)
     }
 
     private fun saveToAppFolder(
@@ -321,14 +346,16 @@ object NearbyFileStore {
         val staging = File(dir, ".incoming-${System.nanoTime()}")
         val outcome = try {
             BufferedOutputStream(staging.outputStream(), BUFFER_SIZE).use { output ->
-                copyStream(input, output, needHash)
+                copyStream(input, output, needHash, expectedSize)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Could not write $name", e)
             staging.delete()
             return SaveResult(null)
         }
-        if (!outcome.ok) {
+        if (!outcome.ok || outcome.bytes <= 0L ||
+            (expectedSize > 0L && outcome.bytes != expectedSize)
+        ) {
             staging.delete()
             return SaveResult(null)
         }
@@ -351,24 +378,34 @@ object NearbyFileStore {
             } catch (e: Exception) {
                 Log.e(TAG, "Could not finish $name", e)
                 staging.delete()
+                target.delete()
                 return SaveResult(null)
             }
             staging.delete()
         }
-        if (sha != null) remember(context, target.name, outcome.bytes, sha)
-        return SaveResult(Uri.fromFile(target), sizeBytes = outcome.bytes)
+        val persisted = target.length()
+        if (persisted <= 0L || persisted != outcome.bytes ||
+            (expectedSize > 0L && persisted != expectedSize)
+        ) {
+            target.delete()
+            staging.delete()
+            return SaveResult(null)
+        }
+        if (sha != null) remember(context, target.name, persisted, sha)
+        return SaveResult(Uri.fromFile(target), sizeBytes = persisted)
     }
 
-    private class CopyOutcome(val ok: Boolean, val bytes: Long, val sha: String?)
+    internal class CopyOutcome(val ok: Boolean, val bytes: Long, val sha: String?)
 
     /**
      * Copies [input] to [output] with a 1 MB buffer. The SHA-256 pass is optional, so a
      * save with the duplicate check off writes the bytes and nothing else.
      */
-    private fun copyStream(
+    internal fun copyStream(
         input: InputStream,
         output: OutputStream,
-        hash: Boolean
+        hash: Boolean,
+        expectedSize: Long = 0L
     ): CopyOutcome {
         val digest = if (hash) MessageDigest.getInstance("SHA-256") else null
         val buffer = ByteArray(BUFFER_SIZE)
@@ -384,6 +421,12 @@ object NearbyFileStore {
             }
         }
         output.flush()
+        // An empty or short stream must not become a saved RECEIVED file. The caller
+        // deletes the partial target when ok is false.
+        if (total <= 0L) return CopyOutcome(false, total, null)
+        if (expectedSize > 0L && total != expectedSize) {
+            return CopyOutcome(false, total, null)
+        }
         val sha = digest?.digest()?.joinToString("") { "%02x".format(it) }
         return CopyOutcome(true, total, sha)
     }
@@ -400,6 +443,30 @@ object NearbyFileStore {
             )?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             } ?: fallback
+        } catch (e: Exception) {
+            fallback
+        }
+    }
+
+    /** Reads back the committed size; falls back to the written count if unknown. */
+    private fun persistedSize(context: Context, uri: Uri, fallback: Long): Long {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (index >= 0 && !cursor.isNull(index)) {
+                        val size = cursor.getLong(index)
+                        if (size >= 0L) return size
+                    }
+                }
+            }
+            fallback
         } catch (e: Exception) {
             fallback
         }
@@ -422,6 +489,15 @@ object NearbyFileStore {
             .toMutableList()
         entries.add(0, IndexEntry(name, size, sha))
         writeIndex(context, entries.take(INDEX_LIMIT))
+    }
+
+    /** Removes the received-file duplicate index and its temp file. */
+    fun clearIndex(context: Context) {
+        val app = context.applicationContext
+        runCatching {
+            File(app.filesDir, INDEX_FILE).delete()
+            File(app.filesDir, "$INDEX_FILE.tmp").delete()
+        }
     }
 
     private fun readIndex(context: Context): List<IndexEntry> {

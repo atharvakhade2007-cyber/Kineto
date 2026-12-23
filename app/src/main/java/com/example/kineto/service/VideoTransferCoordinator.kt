@@ -16,6 +16,9 @@ import io.ktor.server.response.respondText
 import io.ktor.server.response.respondOutputStream
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
+import com.example.kineto.transfer.ByteRange
+import com.example.kineto.transfer.TransferFormat
+import com.example.kineto.transfer.TransferRateWindow
 import io.ktor.utils.io.write
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,7 +51,8 @@ data class ActiveVideoPlayback(
     val speedBps: Long,
     val etaSeconds: Long,
     val complete: Boolean,
-    val bufferingAhead: Boolean
+    val bufferingAhead: Boolean,
+    val failed: Boolean = false
 )
 
 /**
@@ -88,8 +92,7 @@ object VideoTransferCoordinator {
         var speedBps: Long = 0L
         var etaSeconds: Long = 0L
         var startedAt: Long = System.currentTimeMillis()
-        var lastSampleAt: Long = startedAt
-        var lastSampleBytes: Long = 0L
+        val rate = TransferRateWindow()
         var lastPublishAt: Long = 0L
         var lastTouchedAt: Long = startedAt
         var bytesAtComplete: Long = -1L
@@ -116,10 +119,14 @@ object VideoTransferCoordinator {
     @Volatile
     private var serverPort: Int = 0
 
+    @Volatile
+    private var appContextForCache: Context? = null
+
     // ------------------------------------------------------------ prompt flow
 
     fun ask(name: String, sizeBytes: Long, mimeType: String): String {
         prunePrompts()
+        pruneSessions(System.currentTimeMillis(), null)
         val id = UUID.randomUUID().toString()
         val item = VideoPrompt(
             id = id,
@@ -182,12 +189,13 @@ object VideoTransferCoordinator {
     ): SessionHandle? {
         return try {
             ensureServer()
+            val now = System.currentTimeMillis()
+            pruneSessions(now, context)
             val id = UUID.randomUUID().toString()
             val dir = File(context.applicationContext.cacheDir, "video_streams").apply { mkdirs() }
             val file = File(dir, "$id.part")
             val url = "http://127.0.0.1:$serverPort/stream/$id"
             val session = Session(id, name, mimeType, totalBytes, file, mode, url)
-            session.lastSampleAt = System.currentTimeMillis()
             sessions[id] = session
             synchronized(sessionLock) {
                 _playback.value = snapshot(session)
@@ -206,24 +214,12 @@ object VideoTransferCoordinator {
         synchronized(session.lock) {
             session.written = written
             session.lastTouchedAt = now
-            val dt = now - session.lastSampleAt
-            if (dt >= PUBLISH_INTERVAL_MS) {
-                val delta = written - session.lastSampleBytes
-                if (dt > 0 && delta > 0) {
-                    val instant = delta * 1000L / dt
-                    session.speedBps = if (session.speedBps <= 0L) {
-                        instant
-                    } else {
-                        (session.speedBps * 2L + instant) / 3L
-                    }
-                }
-                session.lastSampleAt = now
-                session.lastSampleBytes = written
-                if (session.totalBytes > 0L && session.speedBps > 0L) {
-                    session.etaSeconds = ((session.totalBytes - written)
-                        .coerceAtLeast(0L) * 1000L) / session.speedBps
-                }
-            }
+            val speed = session.rate.add(now, written)
+            session.speedBps = speed
+            session.etaSeconds = TransferFormat.etaSeconds(
+                (session.totalBytes - written).coerceAtLeast(0L),
+                speed
+            ) ?: 0L
             if (now - session.lastPublishAt < PUBLISH_INTERVAL_MS && !session.complete) return
             session.lastPublishAt = now
         }
@@ -238,6 +234,8 @@ object VideoTransferCoordinator {
             session.complete = success
             session.failed = !success
             session.bytesAtComplete = if (success) finished else -1L
+            session.lastTouchedAt = System.currentTimeMillis()
+            session.rate.reset()
             if (success) {
                 session.speedBps = 0L
                 session.etaSeconds = 0L
@@ -248,12 +246,14 @@ object VideoTransferCoordinator {
     }
 
     fun dismissPlayback(id: String?) {
-        val target = id ?: _playback.value?.id ?: return
-        val session = sessions.remove(target) ?: return
-        synchronized(session.lock) {
-            runCatching { session.file.delete() }
+        val target = id ?: _playback.value?.id
+        val session = target?.let { sessions.remove(it) }
+        if (session != null) {
+            synchronized(session.lock) {
+                runCatching { session.file.delete() }
+            }
         }
-        if (_playback.value?.id == target) {
+        if (target != null && _playback.value?.id == target) {
             synchronized(sessionLock) {
                 val next = sessions.values
                     .filter { it.complete }
@@ -261,6 +261,82 @@ object VideoTransferCoordinator {
                 _playback.value = next?.let { snapshot(it) }
             }
         }
+        pruneSessions(System.currentTimeMillis(), appContextForCache)
+    }
+
+    /** Deletes expired sessions and any `.part` file that no live session owns. */
+    @Synchronized
+    private fun pruneSessions(now: Long, context: Context?) {
+        if (context != null) appContextForCache = context.applicationContext
+        val expired = sessions.entries.filter { entry ->
+            now - entry.value.lastTouchedAt > SESSION_TTL_MS
+        }
+        expired.forEach { (id, session) ->
+            sessions.remove(id)
+            runCatching { session.file.delete() }
+        }
+        if (expired.any { it.key == _playback.value?.id }) {
+            synchronized(sessionLock) {
+                _playback.value = sessions.values
+                    .filter { it.complete }
+                    .maxByOrNull { it.lastTouchedAt }
+                    ?.let { snapshot(it) }
+            }
+        }
+        val app = context?.applicationContext ?: appContextForCache ?: return
+        val dir = File(app.cacheDir, "video_streams")
+        val activeNames = sessions.keys.map { "$it.part" }.toSet()
+        dir.listFiles()?.forEach { file ->
+            if (file.name.endsWith(".part") && file.name !in activeNames) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    /** Deletes the temp file of a failed or aborted upload. */
+    fun discardFailedFile(id: String) {
+        val session = sessions[id] ?: return
+        if (session.complete) return
+        runCatching { session.file.delete() }
+    }
+
+    /** Reconciles live video sessions with their temp files. Returns the changed count. */
+    @Synchronized
+    fun reconcile(context: Context): Int {
+        val now = System.currentTimeMillis()
+        var changed = 0
+        val iterator = sessions.entries.iterator()
+        while (iterator.hasNext()) {
+            val session = iterator.next().value
+            val missing = !session.file.exists() ||
+                (session.file.length() <= 0L && (session.complete || session.written > 0L))
+            if (session.complete && missing) {
+                synchronized(session.lock) {
+                    session.complete = false
+                    session.failed = true
+                }
+                changed++
+            }
+            if (session.failed || now - session.lastTouchedAt > SESSION_TTL_MS) {
+                iterator.remove()
+                runCatching { session.file.delete() }
+                changed++
+            }
+        }
+        if (changed > 0) {
+            synchronized(sessionLock) {
+                _playback.value = sessions.values
+                    .filter { it.complete }
+                    .maxByOrNull { it.lastTouchedAt }
+                    ?.let { snapshot(it) }
+            }
+        }
+        pruneSessions(now, context)
+        return changed
+    }
+
+    fun cleanup(context: Context? = null) {
+        pruneSessions(System.currentTimeMillis(), context)
     }
 
     fun isPlaybackOpen(id: String): Boolean = sessions.containsKey(id)
@@ -278,7 +354,8 @@ object VideoTransferCoordinator {
                 speedBps = session.speedBps,
                 etaSeconds = session.etaSeconds,
                 complete = session.complete,
-                bufferingAhead = session.bufferingAhead
+                bufferingAhead = session.bufferingAhead,
+                failed = session.failed
             )
         }
     }
@@ -319,8 +396,9 @@ object VideoTransferCoordinator {
             call.respondText("Not ready", status = HttpStatusCode.NotFound)
             return
         }
+        session.lastTouchedAt = System.currentTimeMillis()
         val rangeHeader = call.request.header(HttpHeaders.Range)
-        val range = parseRange(rangeHeader, total)
+        val range = ByteRange.parse(rangeHeader, total)
         if (range == null && !rangeHeader.isNullOrBlank()) {
             call.response.header(HttpHeaders.ContentRange, "bytes */$total")
             call.respondText(
@@ -401,25 +479,4 @@ object VideoTransferCoordinator {
         }
     }
 
-    private fun parseRange(header: String?, totalSize: Long): Pair<Long, Long>? {
-        if (header.isNullOrBlank()) return null
-        val value = header.trim()
-        if (!value.startsWith("bytes=", ignoreCase = true)) return null
-        val spec = value.substring(6).substringBefore(',').trim()
-        val dash = spec.indexOf('-')
-        if (dash < 0) return null
-        val startText = spec.substring(0, dash).trim()
-        val endText = spec.substring(dash + 1).trim()
-        if (startText.isEmpty()) {
-            val suffix = endText.toLongOrNull() ?: return null
-            if (suffix <= 0L) return null
-            return (totalSize - suffix).coerceAtLeast(0L) to (totalSize - 1L)
-        }
-        val start = startText.toLongOrNull() ?: return null
-        if (start < 0L || start >= totalSize) return null
-        val end = if (endText.isEmpty()) totalSize - 1L
-        else endText.toLongOrNull() ?: return null
-        if (end < start) return null
-        return start to end.coerceAtMost(totalSize - 1L)
-    }
 }

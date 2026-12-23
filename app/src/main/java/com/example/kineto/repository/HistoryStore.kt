@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.widget.KinetoWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,6 +95,7 @@ object HistoryStore {
             .take(MAX_ENTRIES)
         _entries.value = next
         persist(ctx, next)
+        KinetoWidgetProvider.requestUpdate(ctx)
     }
 
     @Synchronized
@@ -103,14 +105,20 @@ object HistoryStore {
         if (next.size == _entries.value.size) return
         _entries.value = next
         persist(ctx, next)
+        KinetoWidgetProvider.requestUpdate(ctx)
     }
 
     fun find(id: String): Entry? = _entries.value.firstOrNull { it.id == id }
 
+    @Synchronized
     fun clear(context: Context) {
         val ctx = context.applicationContext
         _entries.value = emptyList()
-        runCatching { File(ctx.filesDir, FILE_NAME).delete() }
+        runCatching {
+            File(ctx.filesDir, FILE_NAME).delete()
+            File(ctx.filesDir, "$FILE_NAME.tmp").delete()
+        }
+        KinetoWidgetProvider.requestUpdate(ctx, immediate = true)
     }
 
     /** True when the file recorded in [entry] still exists and can be opened. */

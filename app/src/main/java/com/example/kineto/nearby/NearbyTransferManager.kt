@@ -1,7 +1,9 @@
 package com.example.kineto.nearby
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -23,7 +25,11 @@ import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.service.KinetoServerService
 import com.example.kineto.transfer.OverlayHudService
+import com.example.kineto.transfer.PortalWarp
 import com.example.kineto.transfer.TransferFlowDirection
+import com.example.kineto.transfer.TransferFormat
+import com.example.kineto.transfer.TransferRateWindow
+import com.example.kineto.widget.KinetoWidgetProvider
 import com.example.kineto.transfer.TransferSession
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.nearby.Nearby
@@ -45,7 +51,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.util.ArrayDeque
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -67,6 +75,9 @@ object NearbyTransferManager {
     /** How long a phone accepts one specific tap connection without a confirmation. */
     private const val TAP_TRUST_WINDOW_MS = 20_000L
 
+    /** Longer trust window once the user explicitly chose Receive for the tapped phone. */
+    private const val TAP_RECEIVE_TRUST_WINDOW_MS = 60_000L
+
     /** How long "Visible" stays on before it switches itself off (when enabled). */
     private const val VISIBILITY_AUTO_OFF_MS = 5 * 60_000L
 
@@ -74,6 +85,8 @@ object NearbyTransferManager {
     // so it is intentionally longer than a plain connection timeout.
     private const val HANDSHAKE_TIMEOUT_MS = 120_000L
     private const val FLOW_TIMEOUT_MS = 45_000L
+    private const val SERVICE_START_RETRY_MAX = 3
+    private const val SERVICE_START_RETRY_MS = 750L
 
     data class Device(val endpointId: String, val name: String)
 
@@ -81,6 +94,14 @@ object NearbyTransferManager {
         val endpointId: String,
         val deviceName: String,
         val authCode: String
+    )
+
+    /** The other phone's Wi-Fi handshake, received over NFC during a tap. */
+    data class TapPeerOffer(
+        val name: String,
+        val host: String? = null,
+        val port: Int = 0,
+        val nonce: String? = null
     )
 
     enum class Direction { SEND, RECEIVE }
@@ -123,8 +144,8 @@ object NearbyTransferManager {
     private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
     val transfers: StateFlow<List<Transfer>> = _transfers.asStateFlow()
 
-    /** Last (time, bytes) sample per active transfer, used to smooth speed and ETA. */
-    private val transferSamples = ConcurrentHashMap<Long, Pair<Long, Long>>()
+    /** Rolling speed window per active transfer, used to smooth speed and ETA. */
+    private val transferRates = ConcurrentHashMap<Long, TransferRateWindow>()
 
     private const val HISTORY_FILE = "transfer_history.json"
     private const val HISTORY_LIMIT = 20
@@ -137,10 +158,30 @@ object NearbyTransferManager {
         if (restored.isNotEmpty()) _transfers.value = restored
     }
 
+    /**
+     * Incognito switch-on cleanup: keep only live rows (tagged incognito so they can
+     * never be written later) and delete the recent-transfer file.
+     */
+    @Synchronized
+    fun clearRecent(context: Context) {
+        _transfers.value = _transfers.value
+            .filter { it.state == State.ACTIVE }
+            .map { if (it.incognito) it else it.copy(incognito = true) }
+        runCatching {
+            val app = context.applicationContext
+            File(app.filesDir, HISTORY_FILE).delete()
+            File(app.filesDir, "$HISTORY_FILE.tmp").delete()
+        }
+        KinetoWidgetProvider.requestUpdate(context.applicationContext, immediate = true)
+    }
+
     private fun persistHistory() {
         val context = appContext ?: return
-        val finished = _transfers.value
-            .filter { it.state != State.ACTIVE && !it.incognito }
+        val finished = if (AppPreferences.isIncognito(context)) {
+            emptyList()
+        } else {
+            _transfers.value.filter { it.state != State.ACTIVE && !it.incognito }
+        }
             .takeLast(HISTORY_LIMIT)
         runCatching {
             val array = org.json.JSONArray()
@@ -236,6 +277,41 @@ object NearbyTransferManager {
     private var clientRef: ConnectionsClient? = null
     private var appContext: Context? = null
 
+    @Volatile
+    private var nearbyPermissionLogged = false
+
+    private fun missingAdvertisingPermissions(context: Context): List<String> {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            needed += Manifest.permission.BLUETOOTH_ADVERTISE
+            needed += Manifest.permission.BLUETOOTH_CONNECT
+        } else {
+            needed += Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed += Manifest.permission.NEARBY_WIFI_DEVICES
+        }
+        return needed.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    /** Keeps Wi-Fi and HTTP receiving usable when Nearby advertising cannot start. */
+    private fun fallbackToLan(context: Context, message: String) {
+        val app = context.applicationContext
+        appContext = app
+        val hasLan = runCatching { NetworkMonitor(app).hasLanAddress() }.getOrDefault(false)
+        if (hasLan) {
+            startLanVisibility(app)
+        } else {
+            LanInbox.ensureServer(app)
+            _nearbyAdvertising.value = false
+            refreshAdvertising()
+        }
+        _message.value = message
+        VisibilityTileService.requestRefresh(app)
+    }
+
     /** endpointId -> remote device name, for every live connection. */
     private val connections = ConcurrentHashMap<String, String>()
 
@@ -256,6 +332,15 @@ object NearbyTransferManager {
     @Volatile
     private var tapWindowUntil = 0L
 
+    /** One-time nonce from the last NFC/QR offer; consumed by /api/peer/offer. */
+    @Volatile
+    private var tapNonce: String? = null
+
+    @Volatile
+    private var tapNonceUntil = 0L
+
+    private val nonceRandom = SecureRandom()
+
     /** Device name we promised to connect to after an NFC tap. */
     @Volatile
     private var pendingTapTarget: String? = null
@@ -263,6 +348,21 @@ object NearbyTransferManager {
     /** True when a tap started Wi-Fi receiving that was off before the tap. */
     @Volatile
     private var lanStartedForTap = false
+
+    /** True when receiving was auto-enabled for one tap session and should stop after it. */
+    @Volatile
+    private var tapAutoReceive = false
+
+    /** True when this phone's receiver server was started only for a tap send handshake. */
+    @Volatile
+    private var tapSendServerTemporary = false
+
+    /** Until when the tap Send/Receive prompt is waiting for the user's answer. */
+    @Volatile
+    private var tapChoiceUntil = 0L
+
+    private val _tapPeerOffer = MutableStateFlow<TapPeerOffer?>(null)
+    val tapPeerOffer: StateFlow<TapPeerOffer?> = _tapPeerOffer.asStateFlow()
 
     /**
      * Turns visibility off after a few idle minutes so the phone does not stay
@@ -298,6 +398,7 @@ object NearbyTransferManager {
      */
     fun stopVisibility(context: Context) {
         val app = context.applicationContext
+        tapAutoReceive = false
         mainHandler.removeCallbacks(visibilityAutoOff)
         stopAdvertising()
         stopLanAdvertising()
@@ -318,6 +419,55 @@ object NearbyTransferManager {
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val serviceStartAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+
+    @Volatile
+    private var serviceRetryPending = false
+
+    /**
+     * Starts the nearby foreground service, retrying a bounded number of times when a
+     * background NFC callback is not yet allowed to start it. A visible app window resets
+     * the budget and retries immediately in [setAppVisible].
+     */
+    private fun ensureTransferService(context: Context): Boolean {
+        val app = context.applicationContext
+        appContext = app
+        if (NearbyTransferService.startIfPermitted(app)) {
+            serviceStartAttempts.set(0)
+            serviceRetryPending = false
+            return true
+        }
+        val attempt = serviceStartAttempts.incrementAndGet()
+        if (attempt > SERVICE_START_RETRY_MAX) {
+            serviceStartAttempts.set(0)
+            serviceRetryPending = false
+            return false
+        }
+        serviceRetryPending = true
+        mainHandler.postDelayed({
+            if (!serviceRetryPending) return@postDelayed
+            serviceRetryPending = false
+            val retryContext = appContext ?: return@postDelayed
+            if (hasActiveTransfer() || _isAdvertising.value || _lanAdvertising.value) {
+                ensureTransferService(retryContext)
+            } else {
+                serviceStartAttempts.set(0)
+            }
+        }, SERVICE_START_RETRY_MS * attempt)
+        return false
+    }
+
+    /** Starts LAN advertising only after the receiver server has a real listening port. */
+    private val lanServerReady: () -> Unit = {
+        mainHandler.post {
+            val context = appContext
+            if (_lanAdvertising.value && context != null && LanInbox.serverListening) {
+                LanDiscovery.advertise(context, localBaseName(), LanInbox.activePort)
+                VisibilityTileService.requestRefresh(context)
+            }
+        }
+    }
     private var sessionTimeout: Runnable? = null
     private var flowTimeout: Runnable? = null
 
@@ -336,7 +486,8 @@ object NearbyTransferManager {
         val expected: Int,
         val totalBytes: Long,
         val label: String,
-        val sessionId: Long
+        val sessionId: Long,
+        val correlationId: String
     ) {
         var remaining = expected
         var failures = 0
@@ -348,7 +499,8 @@ object NearbyTransferManager {
         val totalBytes: Long,
         val label: String,
         val sessionId: Long,
-        val endpointId: String
+        val endpointId: String,
+        val correlationId: String
     ) {
         var remaining = expected
         var failures = 0
@@ -368,6 +520,7 @@ object NearbyTransferManager {
 
     fun setVisible(context: Context, visible: Boolean) {
         if (visible) {
+            tapAutoReceive = false
             startAdvertising(context)
         } else {
             stopVisibility(context)
@@ -375,7 +528,24 @@ object NearbyTransferManager {
     }
 
     fun startAdvertising(context: Context) {
-        val client = client(context) ?: return
+        val app = context.applicationContext
+        appContext = app
+        val missing = missingAdvertisingPermissions(app)
+        if (missing.isNotEmpty()) {
+            if (!nearbyPermissionLogged) {
+                nearbyPermissionLogged = true
+                Log.w(TAG, "Nearby advertising skipped: missing ${missing.joinToString()}")
+            }
+            _nearbyAdvertising.value = false
+            refreshAdvertising()
+            fallbackToLan(
+                app,
+                "Allow Nearby devices permission for Bluetooth sharing. Wi-Fi/LAN receiving is still on."
+            )
+            return
+        }
+        nearbyPermissionLogged = false
+        val client = client(app) ?: return
         if (_nearbyAdvertising.value) return
         val options = AdvertisingOptions.Builder()
             .setStrategy(Strategy.P2P_POINT_TO_POINT)
@@ -389,9 +559,10 @@ object NearbyTransferManager {
                 scheduleVisibilityAutoOff()
             }
             .addOnFailureListener { error ->
+                val code = statusCode(error)
                 // A registration that is still live makes the next start fail with 8001.
                 // That phone is already visible, so this is success, not an error.
-                if (statusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING) {
+                if (code == ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING) {
                     _nearbyAdvertising.value = true
                     refreshAdvertising()
                     _message.value = "This phone is visible to nearby Kineto devices."
@@ -399,11 +570,29 @@ object NearbyTransferManager {
                     scheduleVisibilityAutoOff()
                     return@addOnFailureListener
                 }
-                Log.w(TAG, "Could not advertise", error)
                 _nearbyAdvertising.value = false
                 refreshAdvertising()
-                _message.value = "Could not become visible: ${describe(error)}"
+                if (isNearbyPermissionError(code, error)) {
+                    if (!nearbyPermissionLogged) {
+                        nearbyPermissionLogged = true
+                        Log.w(TAG, "Nearby advertising blocked by missing permission (code $code)")
+                    }
+                    fallbackToLan(
+                        app,
+                        "Allow Nearby devices permission for Bluetooth sharing. Wi-Fi/LAN receiving is still on."
+                    )
+                } else {
+                    Log.w(TAG, "Could not advertise (code $code): ${describe(error)}")
+                    _message.value = "Could not become visible: ${describe(error)}"
+                }
             }
+    }
+
+    private fun isNearbyPermissionError(code: Int, error: Throwable): Boolean {
+        if (code == 8038) return true
+        val text = error.message.orEmpty()
+        return text.contains("MISSING_PERMISSION", ignoreCase = true) ||
+            text.contains("BLUETOOTH_ADVERTISE", ignoreCase = true)
     }
 
     fun stopAdvertising() {
@@ -445,7 +634,7 @@ object NearbyTransferManager {
                     _isDiscovering.value = true
                     return@addOnFailureListener
                 }
-                Log.w(TAG, "Could not discover", error)
+                Log.w(TAG, "Could not discover (code ${statusCode(error)}): ${describe(error)}")
                 _isDiscovering.value = false
                 if (pendingTapTarget != null || _session.value?.phase == TransferSession.Phase.HANDSHAKING) {
                     failSession("Could not search for phones: ${describe(error)}")
@@ -469,18 +658,29 @@ object NearbyTransferManager {
     @Volatile
     private var lanReceiveSession = 0L
 
+    @Volatile
+    private var lanReceiveCorrelationId: String? = null
+
     /** Makes this phone visible on Wi-Fi with mDNS, so no Bluetooth is needed. */
     fun startLanAdvertising(context: Context) {
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
         _lanAdvertising.value = true
         refreshAdvertising()
-        LanDiscovery.advertise(context, localBaseName(), LanDiscovery.LAN_PORT)
-        VisibilityTileService.requestRefresh(appContext)
+        LanInbox.addServerStartedListener(lanServerReady)
+        if (LanInbox.serverListening) {
+            LanDiscovery.advertise(app, localBaseName(), LanInbox.activePort)
+        } else {
+            // Never publish a guessed port. The listener advertises once the socket is bound.
+            LanInbox.ensureServer(app)
+        }
+        VisibilityTileService.requestRefresh(app)
         scheduleVisibilityAutoOff()
     }
 
     fun stopLanAdvertising() {
         _lanAdvertising.value = false
+        LanInbox.removeServerStartedListener(lanServerReady)
         refreshAdvertising()
         LanDiscovery.stopAdvertising()
         VisibilityTileService.requestRefresh(appContext)
@@ -490,8 +690,10 @@ object NearbyTransferManager {
      * Wi-Fi-first visibility: receive over the local network with mDNS and the embedded
      * server. No Bluetooth check and no Nearby BLE advertising.
      */
-    fun startLanVisibility(context: Context) {
+    fun startLanVisibility(context: Context, autoTap: Boolean = false) {
+        if (!autoTap) tapAutoReceive = false
         appContext = context.applicationContext
+        ensureTransferService(context)
         // The receiver server binds 0.0.0.0 before beacons advertise its port.
         LanInbox.ensureServer(context)
         startLanAdvertising(context)
@@ -505,7 +707,11 @@ object NearbyTransferManager {
             context,
             onPeer = { peer ->
                 if (!LanDiscovery.isSelfPeer(peer.id, peer.host)) {
-                    _lanPeers.value = _lanPeers.value.filterNot { it.id == peer.id } + peer
+                    val existing = _lanPeers.value.firstOrNull { it.id == peer.id }
+                    if (existing != peer) {
+                        _lanPeers.value =
+                            _lanPeers.value.filterNot { it.id == peer.id } + peer
+                    }
                 }
             },
             onLost = { id ->
@@ -542,7 +748,8 @@ object NearbyTransferManager {
         context: Context,
         peer: LanPeer,
         uris: List<Uri>,
-        direction: TransferFlowDirection
+        direction: TransferFlowDirection,
+        nonce: String? = null
     ) {
         if (uris.isEmpty()) {
             _message.value = "Choose files first."
@@ -560,52 +767,51 @@ object NearbyTransferManager {
         }
         // One file: show its real name, so the capsule carries the right type mark.
         val label = if (uris.size == 1) displayNameOf(context, uris.first()) else "${uris.size} files"
+        val correlationId = UUID.randomUUID().toString()
         val session = startSession(
             phase = TransferSession.Phase.HANDSHAKING,
             outgoing = true,
             direction = direction,
             fileName = label,
             deviceName = peer.name,
-            total = 0L
+            total = 0L,
+            correlationId = correlationId
         )
-        var lanLastAt = 0L
-        var lanLastBytes = 0L
+        val lanRate = TransferRateWindow()
         var lanLastQueuePush = 0L
-        var lanSpeed = 0L
         LanSender.send(
             context = context,
             peer = peer,
             uris = uris,
+            nonce = nonce,
+            sessionId = correlationId,
             onState = { state ->
                 when (state) {
                     "waiting" -> _message.value = "Waiting for ${peer.name} to accept…"
-                    "accepted" -> _message.value = "Sending to ${peer.name} over Wi-Fi…"
+                    "accepted" -> {
+                        val current = _session.value
+                        if (current != null && current.id == session && !current.isTerminal) {
+                            _message.value = "Sending to ${peer.name} over Wi-Fi…"
+                            // The LAN session is live now; arm the same silence timeout
+                            // that Nearby uses so a dead Wi-Fi link cannot spin forever.
+                            clearSessionTimeout()
+                            armFlowTimeout(session)
+                        }
+                    }
                 }
             },
             onProgress = { bytes, total ->
                 val current = _session.value
-                if (current != null && current.id == session) {
-                    _session.value = current.copy(
-                        phase = TransferSession.Phase.FLOWING,
-                        fileName = label,
-                        bytes = bytes,
-                        total = if (total > 0L) total else current.total
-                    )
-                }
+                if (current == null || current.id != session || current.isTerminal) return@send
+                _session.value = current.copy(
+                    phase = TransferSession.Phase.FLOWING,
+                    fileName = label,
+                    bytes = bytes,
+                    total = if (total > 0L) total else current.total
+                )
+                armFlowTimeout(session)
                 val now = SystemClock.elapsedRealtime()
-                if (lanLastAt == 0L) {
-                    lanLastAt = now
-                    lanLastBytes = bytes
-                } else if (now - lanLastAt >= 180L || (total > 0L && bytes >= total)) {
-                    val dt = now - lanLastAt
-                    val delta = bytes - lanLastBytes
-                    if (dt > 0L && delta > 0L) {
-                        val instant = delta * 1000L / dt
-                        lanSpeed = if (lanSpeed <= 0L) instant else (lanSpeed * 2L + instant) / 3L
-                    }
-                    lanLastAt = now
-                    lanLastBytes = bytes
-                }
+                val lanSpeed = lanRate.add(now, bytes)
                 val shouldPush = now - lanLastQueuePush >= 180L || bytes <= 0L ||
                     (total > 0L && bytes >= total)
                 if (!shouldPush) return@send
@@ -630,7 +836,7 @@ object NearbyTransferManager {
                         } else {
                             (item.sizeBytes - clamped).coerceAtLeast(0L)
                         }
-                        val eta = if (lanSpeed > 0L) remaining * 1000L / lanSpeed else 0L
+                        val eta = TransferFormat.etaSeconds(remaining, lanSpeed) ?: 0L
                         TransferQueueRepository.markProgress(item.id, clamped, lanSpeed, eta)
                     }
                 }
@@ -709,30 +915,60 @@ object NearbyTransferManager {
     }
 
     /** Receiver side: shows the HUD before the first byte lands. */
-    fun beginLanReceive(deviceName: String, fileCount: Int, totalBytes: Long) {
+    fun beginLanReceive(
+        deviceName: String,
+        fileCount: Int,
+        totalBytes: Long,
+        correlationId: String? = null
+    ) {
+        val correlation = correlationId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: UUID.randomUUID().toString()
+        val existing = _session.value
+        if (existing != null && !existing.isTerminal && !existing.outgoing &&
+            existing.correlationId == correlation
+        ) {
+            lanReceiveSession = existing.id
+            lanReceiveCorrelationId = correlation
+            return
+        }
+        lanReceiveCorrelationId = correlation
         lanReceiveSession = startSession(
             phase = TransferSession.Phase.HANDSHAKING,
             outgoing = false,
             direction = TransferFlowDirection.Default,
             fileName = if (fileCount == 1) "Incoming file…" else "$fileCount incoming files…",
             deviceName = deviceName,
-            total = totalBytes
+            total = totalBytes,
+            correlationId = correlation
         )
     }
 
-    fun markLanReceiveFlowing(fileName: String, totalBytes: Long) {
+    fun markLanReceiveFlowing(
+        fileName: String,
+        totalBytes: Long,
+        correlationId: String? = null
+    ) {
         val current = _session.value ?: return
-        if (current.id != lanReceiveSession) return
+        if (current.isTerminal || current.outgoing || current.id != lanReceiveSession) return
+        val expected = correlationId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: lanReceiveCorrelationId
+            ?: return
+        if (current.correlationId != expected) return
         _session.value = current.copy(
             phase = TransferSession.Phase.FLOWING,
             fileName = fileName,
             total = if (totalBytes > 0L) totalBytes else current.total
         )
+        armFlowTimeout(current.id)
     }
 
-    fun reportLanReceive(bytes: Long) {
+    fun reportLanReceive(bytes: Long, correlationId: String? = null) {
         val current = _session.value ?: return
-        if (current.id != lanReceiveSession) return
+        if (current.isTerminal || current.outgoing || current.id != lanReceiveSession) return
+        val expected = correlationId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: lanReceiveCorrelationId
+            ?: return
+        if (current.correlationId != expected) return
         val now = SystemClock.elapsedRealtime()
         // Copying the session thousands of times a second only costs frames. Ten updates
         // a second look the same to the eye.
@@ -740,12 +976,26 @@ object NearbyTransferManager {
             return
         }
         lanReceiveReportedAt = now
-        _session.value = current.copy(bytes = bytes)
+        _session.value = current.copy(bytes = bytes.coerceAtLeast(0L))
+        armFlowTimeout(current.id)
     }
 
-    fun finishLanReceive(success: Boolean, note: String?) {
+    fun finishLanReceive(success: Boolean, note: String?, correlationId: String? = null) {
+        val current = _session.value ?: return
+        if (current.isTerminal || current.outgoing || current.id != lanReceiveSession) return
+        val expected = correlationId?.trim()?.takeIf { it.isNotEmpty() }
+        if (expected != null && current.correlationId != expected) return
+        if (expected == null && lanReceiveCorrelationId != null &&
+            current.correlationId != lanReceiveCorrelationId
+        ) {
+            return
+        }
         if (note != null) _message.value = note
-        finishSession(success, lanReceiveSession)
+        finishSession(success, current.id)
+        if (lanReceiveSession == current.id) {
+            lanReceiveSession = 0L
+            lanReceiveCorrelationId = null
+        }
     }
 
     // --------------------------------------------------------------- connecting
@@ -925,17 +1175,23 @@ object NearbyTransferManager {
                 "${prepared.size} files"
             }
             val reuseExisting = active.outgoing && currentSendBatch == null
-            val batchSessionId = if (reuseExisting) {
+            val batchSessionId: Long
+            val batchCorrelationId: String
+            if (reuseExisting) {
                 clearSessionTimeout()
+                val correlation = active.correlationId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: UUID.randomUUID().toString()
                 _session.value = active.copy(
                     phase = TransferSession.Phase.FLOWING,
                     fileName = label,
-                    total = knownTotal
+                    total = knownTotal,
+                    correlationId = correlation
                 )
                 armFlowTimeout(active.id)
-                active.id
+                batchSessionId = active.id
+                batchCorrelationId = correlation
             } else {
-                startSession(
+                batchSessionId = startSession(
                     phase = TransferSession.Phase.FLOWING,
                     outgoing = true,
                     direction = direction,
@@ -943,12 +1199,18 @@ object NearbyTransferManager {
                     deviceName = connections[endpointId],
                     total = knownTotal
                 )
+                batchCorrelationId = _session.value
+                    ?.takeIf { it.id == batchSessionId }
+                    ?.correlationId
+                    ?.takeIf { it.isNotBlank() }
+                    ?: UUID.randomUUID().toString()
             }
             val batch = SendBatch(
                 expected = prepared.size,
                 totalBytes = knownTotal,
                 label = label,
-                sessionId = batchSessionId
+                sessionId = batchSessionId,
+                correlationId = batchCorrelationId
             )
             // Files that vanished between the picker and the send are failures too, so
             // the session does not report success when only some files went out.
@@ -990,7 +1252,8 @@ object NearbyTransferManager {
                                 direction,
                                 index + 1,
                                 prepared.size,
-                                batch.totalBytes
+                                batch.totalBytes,
+                                batch.correlationId
                             )
                         )
                     )
@@ -1231,8 +1494,13 @@ object NearbyTransferManager {
     }
 
     private fun trackReceiveBatch(payload: Payload, endpointId: String, meta: ReceivedMeta) {
+        val metaSid = meta.correlationId?.trim()?.takeIf { it.isNotEmpty() }
         val running = currentReceiveBatch
-        if (running != null && running.remaining > 0 && running.endpointId == endpointId) {
+        val runningMatchesSid = running != null &&
+            (metaSid == null || running.correlationId == metaSid)
+        if (running != null && running.remaining > 0 && running.endpointId == endpointId &&
+            runningMatchesSid
+        ) {
             receiveBatchByPayload[payload.id] = running
             armFlowTimeout(running.sessionId)
             return
@@ -1242,26 +1510,43 @@ object NearbyTransferManager {
         val batchTotal = if (meta.batchTotal > 0L) meta.batchTotal else meta.size
         val label = if (count > 1) "$count files" else meta.name
         val existing = _session.value
-        val sessionId = if (existing != null && !existing.isTerminal && !existing.outgoing) {
+        val canReuseExisting = existing != null &&
+            !existing.isTerminal && !existing.outgoing &&
+            (metaSid == null || existing.correlationId == null || existing.correlationId == metaSid)
+        val sessionId: Long
+        val correlationId: String
+        if (canReuseExisting && existing != null) {
             clearSessionTimeout()
+            val resolved = existing.correlationId?.takeIf { it.isNotBlank() }
+                ?: metaSid
+                ?: UUID.randomUUID().toString()
             _session.value = existing.copy(
                 phase = TransferSession.Phase.FLOWING,
                 direction = meta.direction,
                 fileName = label,
                 deviceName = connections[endpointId] ?: existing.deviceName,
-                total = batchTotal
+                total = batchTotal,
+                correlationId = resolved
             )
             armFlowTimeout(existing.id)
-            existing.id
+            sessionId = existing.id
+            correlationId = resolved
         } else {
-            startSession(
+            sessionId = startSession(
                 phase = TransferSession.Phase.FLOWING,
                 outgoing = false,
                 direction = meta.direction,
                 fileName = label,
                 deviceName = connections[endpointId],
-                total = batchTotal
+                total = batchTotal,
+                correlationId = metaSid
             )
+            correlationId = _session.value
+                ?.takeIf { it.id == sessionId }
+                ?.correlationId
+                ?.takeIf { it.isNotBlank() }
+                ?: metaSid
+                ?: UUID.randomUUID().toString()
         }
 
         val batch = ReceiveBatch(
@@ -1269,7 +1554,8 @@ object NearbyTransferManager {
             totalBytes = batchTotal,
             label = label,
             sessionId = sessionId,
-            endpointId = endpointId
+            endpointId = endpointId,
+            correlationId = correlationId
         )
         currentReceiveBatch = batch
         receiveBatchByPayload[payload.id] = batch
@@ -1543,9 +1829,83 @@ object NearbyTransferManager {
         persistHistory()
     }
 
+    /** True while Nearby/LAN transfer work, a send thread or an accepted offer is live. */
+    fun hasActiveWork(): Boolean =
+        hasActiveTransfer() ||
+            LanSender.isActive() ||
+            appContext?.let { LanInbox.hasActiveOffers() } == true
+
+    /** Re-advertises discovery with the live server port and phone name. */
+    fun refreshDiscovery(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        if (_lanAdvertising.value && LanInbox.serverListening) {
+            LanDiscovery.advertise(app, localBaseName(), LanInbox.activePort)
+        }
+        if (_isDiscovering.value) {
+            startLanDiscovery(app)
+        }
+        VisibilityTileService.requestRefresh(app)
+    }
+
+    /** Marks recent received rows failed when their saved file is gone or empty. */
+    @Synchronized
+    fun reconcileSavedFiles(context: Context): Int {
+        val app = context.applicationContext
+        var changed = 0
+        val updated = _transfers.value.map { transfer ->
+            val uri = transfer.savedUri
+            if (transfer.state == State.DONE && transfer.direction == Direction.RECEIVE &&
+                uri != null && !isSavedUriValid(app, uri)
+            ) {
+                changed++
+                transfer.copy(state = State.FAILED, note = "Saved file is missing on this phone.")
+            } else {
+                transfer
+            }
+        }
+        if (changed > 0) {
+            _transfers.value = updated
+            persistHistory()
+            KinetoWidgetProvider.requestUpdate(app)
+        }
+        return changed
+    }
+
+    private fun isSavedUriValid(context: Context, uri: Uri): Boolean = try {
+        when (uri.scheme?.lowercase()) {
+            "file" -> {
+                val file = uri.path?.let { File(it) }
+                file != null && file.exists() && file.length() > 0L
+            }
+            "content" -> {
+                var size = -1L
+                runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst() && !cursor.isNull(0)) size = cursor.getLong(0)
+                    }
+                }
+                val readable = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { true } ?: false
+                }.getOrDefault(false)
+                readable && size != 0L
+            }
+            else -> true
+        }
+    } catch (_: Exception) {
+        false
+    }
+
     /** Stops the transfer in progress: the Wi-Fi stream and the Nearby connection. */
     fun cancelActive() {
         LanSender.cancel()
+        appContext?.let { KinetoServerService.cancelActiveTransfer(it) }
         clientRef?.let { runCatching { it.stopAllEndpoints() } }
         connections.clear()
         _connectedDevice.value = null
@@ -1624,6 +1984,212 @@ object NearbyTransferManager {
 
     fun isTapTrustOpen(): Boolean = System.currentTimeMillis() < tapWindowUntil
 
+    /**
+     * Accepts a LAN offer only when it presents the one-time nonce from our most
+     * recent NFC/QR handshake. The nonce is cleared after one successful use.
+     */
+    @Synchronized
+    fun consumeTapTrust(nonce: String?): Boolean {
+        val value = nonce?.trim().orEmpty()
+        val current = tapNonce
+        val valid = value.isNotEmpty() && current != null && value == current &&
+            System.currentTimeMillis() < tapNonceUntil
+        if (valid) {
+            tapNonce = null
+            tapNonceUntil = 0L
+        }
+        return valid
+    }
+
+    private fun newTapNonce(): String {
+        val bytes = ByteArray(16)
+        nonceRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Starts only the receiver socket for a pending NFC handshake, without turning receiving on. */
+    fun warmUpTapServer(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        LanInbox.ensureServer(app)
+    }
+
+    /** True while a tap is waiting for the user to choose Send or Receive. */
+    fun isTapChoicePending(): Boolean = System.currentTimeMillis() < tapChoiceUntil
+
+    /** Opens (or extends) the Send/Receive decision window after an NFC tap. */
+    fun markTapChoicePending() {
+        tapChoiceUntil = System.currentTimeMillis() + TAP_TRUST_WINDOW_MS
+        KinetoServerService.resyncNotification()
+        NearbyTransferService.resyncNotification()
+    }
+
+    /** Remembers the other phone's Wi-Fi handshake received over NFC. */
+    fun setTapPeerOffer(name: String, host: String?, port: Int, nonce: String?) {
+        val cleanName = name.trim().ifBlank { "Nearby phone" }
+        val cleanHost = host?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanNonce = nonce?.trim()?.takeIf { it.isNotEmpty() }
+        tapChoiceUntil = System.currentTimeMillis() + TAP_TRUST_WINDOW_MS
+        _tapPeerOffer.value = TapPeerOffer(
+            name = cleanName,
+            host = cleanHost,
+            port = port,
+            nonce = cleanNonce
+        )
+        KinetoServerService.resyncNotification()
+    }
+
+    /** Parses and stores the peer handshake JSON written by the phone that read our tag. */
+    fun setTapPeerOfferJson(json: String) {
+        val obj = runCatching { JSONObject(json) }.getOrNull() ?: return
+        val name = obj.optString("d").trim()
+        if (name.isEmpty()) return
+        val host = obj.optString("ip").trim().takeIf { it.isNotEmpty() }
+        val port = obj.optInt("port", 0)
+        val nonce = obj.optString("nonce").trim().takeIf { it.isNotEmpty() }
+        setTapPeerOffer(name, host, port, nonce)
+    }
+
+    /**
+     * The user chose Send. Close the tap decision and stop the receiver server if this
+     * tap was the only reason it was running.
+     */
+    fun resolveTapChoiceForSend(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        tapChoiceUntil = 0L
+        _tapPeerOffer.value = null
+        tapAdvertisedName = null
+        tapWindowUntil = 0L
+        tapNonce = null
+        tapNonceUntil = 0L
+        if (!_isAdvertising.value && !TransferQueueRepository.serverRunning.value) {
+            if (hasActiveTransfer()) {
+                // The send is live; keep the local server's lock/service until the
+                // outgoing session is terminal, then shut it down.
+                tapSendServerTemporary = true
+            } else {
+                KinetoServerService.stopIfUnused(app)
+            }
+        }
+        KinetoServerService.resyncNotification()
+        NearbyTransferService.resyncNotification()
+    }
+
+    /** The user dismissed the tap prompt; drop its trust window and temporary server. */
+    fun cancelTapChoice(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        tapChoiceUntil = 0L
+        _tapPeerOffer.value = null
+        tapAdvertisedName = null
+        tapWindowUntil = 0L
+        tapNonce = null
+        tapNonceUntil = 0L
+        tapSendServerTemporary = false
+        if (!_isAdvertising.value &&
+            !TransferQueueRepository.serverRunning.value &&
+            !hasActiveTransfer()
+        ) {
+            KinetoServerService.stopIfUnused(app)
+        }
+        KinetoServerService.resyncNotification()
+        NearbyTransferService.resyncNotification()
+    }
+
+    /**
+     * The other phone chose Send while our choice sheet was still open. Receiving has
+     * already been started for that offer, so only close the prompt state here.
+     */
+    fun finishTapChoiceOnIncoming(context: Context) {
+        appContext = context.applicationContext
+        tapChoiceUntil = 0L
+        _tapPeerOffer.value = null
+        tapSendServerTemporary = false
+        KinetoServerService.resyncNotification()
+        NearbyTransferService.resyncNotification()
+    }
+
+    /**
+     * The user chose Receive. Turn receiving on immediately and keep the tap nonce
+     * trusted long enough for the other phone to send its first offer.
+     */
+    fun onTapReceiveChosen(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        AppPreferences.ensureLoaded(app)
+        tapChoiceUntil = 0L
+        _tapPeerOffer.value = null
+        tapAutoReceive = false
+        tapSendServerTemporary = false
+        if (tapNonce == null) tapNonce = newTapNonce()
+        val until = System.currentTimeMillis() + TAP_RECEIVE_TRUST_WINDOW_MS
+        tapWindowUntil = until
+        tapNonceUntil = until
+        if (!AppPreferences.disablePeerShareAnimations.value) {
+            PortalWarp.markNfcTap(outgoing = false)
+        }
+        LanInbox.ensureServer(app)
+        startLanVisibility(app)
+        _message.value = "Ready to receive."
+        KinetoServerService.resyncNotification()
+        NearbyTransferService.resyncNotification()
+        tapAdvertisedName?.let { name ->
+            scheduleTapTrustCleanup(app, name, TAP_RECEIVE_TRUST_WINDOW_MS + 1_000L)
+        }
+    }
+
+    /**
+     * A sender tapped and sent with our one-time nonce while receiving was off.
+     * Turn receiving on for this session, right before the server starts the receive.
+     */
+    fun autoEnableTapReceive(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        AppPreferences.ensureLoaded(app)
+        tapChoiceUntil = 0L
+        _tapPeerOffer.value = null
+        tapSendServerTemporary = false
+        if (!_isAdvertising.value) tapAutoReceive = true
+        LanInbox.ensureServer(app)
+        startLanVisibility(app, autoTap = true)
+        if (!AppPreferences.disablePeerShareAnimations.value) {
+            PortalWarp.markNfcTap(outgoing = false)
+        }
+        _message.value = "Receiving…"
+        KinetoServerService.resyncNotification()
+        NearbyTransferService.resyncNotification()
+    }
+
+    private fun scheduleTapTrustCleanup(app: Context, name: String, delayMs: Long) {
+        mainHandler.postDelayed({
+            if (tapAdvertisedName != name || System.currentTimeMillis() < tapWindowUntil) {
+                return@postDelayed
+            }
+            tapAdvertisedName = null
+            tapNonce = null
+            tapNonceUntil = 0L
+            if (System.currentTimeMillis() >= tapChoiceUntil) {
+                _tapPeerOffer.value = null
+            }
+            if (_nearbyAdvertising.value) restartAdvertising(app)
+            if (lanStartedForTap) {
+                lanStartedForTap = false
+                stopLanAdvertising()
+                stopLanDiscovery()
+            }
+            if (!_isAdvertising.value &&
+                !TransferQueueRepository.serverRunning.value &&
+                !hasActiveTransfer()
+            ) {
+                KinetoServerService.stopIfUnused(app)
+            }
+            KinetoServerService.resyncNotification()
+            NearbyTransferService.resyncNotification()
+            VisibilityTileService.requestRefresh(appContext)
+        }, delayMs)
+    }
+
     /** Remembers a peer so a repeat send reconnects without a prompt, for 30 days. */
     private fun trustPeer(name: String) {
         val context = appContext ?: return
@@ -1645,55 +2211,73 @@ object NearbyTransferManager {
      * port and no file content travels over NFC.
      */
     @Synchronized
-    fun prepareTapOffer(context: Context): String {
+    fun prepareTapOffer(
+        context: Context,
+        waitForServer: Boolean = true,
+        autoAdvertiseLan: Boolean = true,
+        serverWaitMs: Long = 2_000L
+    ): String {
         val app = context.applicationContext
         appContext = app
+        LanDiscovery.ensureInstanceId(app)
         val suffix = (1000 + (Math.random() * 9000).toInt()).toString()
         val name = "${localBaseName()} $suffix"
         tapAdvertisedName = name
-        tapWindowUntil = System.currentTimeMillis() + TAP_TRUST_WINDOW_MS
+        val now = System.currentTimeMillis()
+        tapWindowUntil = now + TAP_TRUST_WINDOW_MS
+        val nonce = newTapNonce()
+        tapNonce = nonce
+        tapNonceUntil = tapWindowUntil
+        if (!autoAdvertiseLan) {
+            // NFC tap prompt: wait for the user's role choice before turning on
+            // receiving. The server still has to listen so our beacon carries a real port.
+            tapChoiceUntil = tapWindowUntil
+            _tapPeerOffer.value = null
+            KinetoServerService.resyncNotification()
+        }
         // This runs inside an NFC callback, where Android 12+ refuses a fresh foreground
-        // service; start quietly and rely on the tile/app for a long-lived service.
-        NearbyTransferService.startIfPermitted(app)
+        // service; only start the transfer keeper once receiving is actually turned on.
+        if (autoAdvertiseLan) ensureTransferService(app)
 
-        // Arm the Wi-Fi receiver right now when a local address exists, even if
-        // visibility was off before the tap. Otherwise fall back to Nearby advertising.
+        // Arm the Wi-Fi receiver right now when a local address exists. Never advertise
+        // an ip:port until the embedded server reports its real bound port.
         val monitor = NetworkMonitor(app)
-        val host = runCatching { monitor.currentStatus() }.getOrNull()?.ipAddress
-            ?.takeIf { monitor.hasLanAddress() }
+        val status = runCatching { monitor.currentStatus() }.getOrNull()
+        val host = status?.peerIpAddress?.takeIf {
+            it.isNotBlank() && monitor.hasLanAddress()
+        }
         if (host != null) {
-            runCatching {
-                ContextCompat.startForegroundService(
-                    app,
-                    Intent(app, KinetoServerService::class.java)
-                        .setAction(KinetoServerService.ACTION_START)
-                )
+            LanInbox.ensureServer(app)
+            val listening = if (waitForServer) {
+                LanInbox.awaitServerListening(serverWaitMs)
+            } else {
+                LanInbox.serverListening
             }
-            if (!_lanAdvertising.value) lanStartedForTap = true
-            startLanVisibility(app)
-        } else {
+            if (autoAdvertiseLan) {
+                if (listening) {
+                    if (!_lanAdvertising.value) lanStartedForTap = true
+                    startLanVisibility(app)
+                } else {
+                    Log.w(TAG, "Receiver server is not listening; tap beacon omits the LAN port")
+                    restartAdvertising(app)
+                }
+            } else if (!listening) {
+                Log.w(TAG, "Receiver server is not listening; NFC beacon omits the LAN port")
+            }
+        } else if (autoAdvertiseLan) {
             restartAdvertising(app)
         }
-        _message.value = "Tap received — ready to receive a Kineto transfer."
+        _message.value = if (autoAdvertiseLan) {
+            "Tap received — ready to receive a Kineto transfer."
+        } else {
+            "Tap received — choose Send or Receive."
+        }
         VisibilityTileService.requestRefresh(app)
-        mainHandler.postDelayed({
-            if (tapAdvertisedName == name && System.currentTimeMillis() >= tapWindowUntil) {
-                tapAdvertisedName = null
-                if (_nearbyAdvertising.value) restartAdvertising(app)
-                if (lanStartedForTap) {
-                    lanStartedForTap = false
-                    stopLanAdvertising()
-                    stopLanDiscovery()
-                    appContext?.let { KinetoServerService.stopIfUnused(it) }
-                }
-                VisibilityTileService.requestRefresh(appContext)
-            }
-        }, TAP_TRUST_WINDOW_MS + 1_000L)
-        val payload = JSONObject().put("d", name)
-        if (host != null) {
+        scheduleTapTrustCleanup(app, name, TAP_TRUST_WINDOW_MS + 1_000L)
+        val payload = JSONObject().put("d", name).put("nonce", nonce)
+        if (host != null && LanInbox.serverListening) {
             payload.put("ip", host)
-            payload.put("port", LanDiscovery.LAN_PORT)
-            payload.put("pin", TransferQueueRepository.sessionPin.value)
+            payload.put("port", LanInbox.activePort)
         }
         return payload.toString()
     }
@@ -1774,13 +2358,14 @@ object NearbyTransferManager {
         context: Context,
         peer: LanPeer,
         uris: List<Uri>,
-        direction: TransferFlowDirection
+        direction: TransferFlowDirection,
+        nonce: String? = null
     ): Boolean {
         if (uris.isEmpty()) {
             _message.value = "Nothing to send."
             return false
         }
-        sendOverLan(context, peer, uris, direction)
+        sendOverLan(context, peer, uris, direction, nonce)
         return true
     }
 
@@ -1790,7 +2375,18 @@ object NearbyTransferManager {
     /** The window reports visibility so the overlay only draws above other apps. */
     fun setAppVisible(visible: Boolean) {
         appVisible = visible
-        if (visible) OverlayHudService.dismiss(appContext)
+        if (visible) {
+            OverlayHudService.dismiss(appContext)
+            val context = appContext
+            if (context != null) {
+                // A background NFC tap can be denied a foreground service; retry as soon as
+                // the window has a visible foreground entry point.
+                if (serviceRetryPending || hasActiveTransfer() || _isAdvertising.value) {
+                    serviceStartAttempts.set(0)
+                    ensureTransferService(context)
+                }
+            }
+        }
     }
 
     private fun matchesTapTarget(found: String, target: String): Boolean {
@@ -1814,9 +2410,12 @@ object NearbyTransferManager {
         direction: TransferFlowDirection,
         fileName: String,
         deviceName: String?,
-        total: Long
+        total: Long,
+        correlationId: String? = null
     ): Long {
         sessionId = System.nanoTime()
+        val resolvedCorrelation = correlationId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: UUID.randomUUID().toString()
         _session.value = TransferSession(
             id = sessionId,
             phase = phase,
@@ -1825,7 +2424,8 @@ object NearbyTransferManager {
             fileName = fileName,
             deviceName = deviceName,
             bytes = 0L,
-            total = total
+            total = total,
+            correlationId = resolvedCorrelation
         )
         if (phase == TransferSession.Phase.HANDSHAKING) {
             clearSessionTimeout()
@@ -1840,7 +2440,7 @@ object NearbyTransferManager {
         } ?: false
         appContext?.let {
             // The notification shows progress on both phones, even when the app is open.
-            NearbyTransferService.startIfPermitted(it)
+            ensureTransferService(it)
             if (!appVisible && overlayAllowed) {
                 // Keep the process alive while the HUD sits above another app.
                 OverlayHudService.showIfAllowed(it)
@@ -1919,6 +2519,35 @@ object NearbyTransferManager {
             phase = if (completed) TransferSession.Phase.COMPLETED else TransferSession.Phase.FAILED,
             bytes = if (completed) existing.total else existing.bytes
         )
+        if (existing.id == lanReceiveSession) {
+            lanReceiveSession = 0L
+            lanReceiveCorrelationId = null
+        }
+        handleTapSessionTerminal(existing.outgoing)
+    }
+
+    /** Cleans up the temporary receiving/server state a tap started for one session. */
+    private fun handleTapSessionTerminal(outgoing: Boolean) {
+        if (!outgoing) {
+            if (!tapAutoReceive) return
+            // Receiving was only woken up for this tap session. Let the terminal HUD/
+            // notification settle briefly, then turn it back off if nothing else needs it.
+            mainHandler.postDelayed({
+                if (tapAutoReceive && !hasActiveTransfer()) {
+                    tapAutoReceive = false
+                    appContext?.let { ctx -> stopVisibility(ctx) }
+                }
+            }, 3_000L)
+            return
+        }
+        if (tapSendServerTemporary) {
+            mainHandler.postDelayed({
+                if (tapSendServerTemporary && !hasActiveTransfer()) {
+                    tapSendServerTemporary = false
+                    appContext?.let { ctx -> KinetoServerService.stopIfUnused(ctx) }
+                }
+            }, 1_000L)
+        }
     }
 
     /**
@@ -1952,7 +2581,13 @@ object NearbyTransferManager {
             if (current != null && current.id == id &&
                 current.phase == TransferSession.Phase.FLOWING
             ) {
-                failSession("The transfer stopped responding. Move the phones closer and try again.")
+                if (TransferQueueRepository.isPaused()) {
+                    // A paused send makes no progress by design. Hold the timeout open
+                    // until the queue resumes, then give it a full window again.
+                    armFlowTimeout(id)
+                } else {
+                    failSession("The transfer stopped responding. Move the phones closer and try again.")
+                }
             }
         }
         flowTimeout = timeout
@@ -1989,9 +2624,12 @@ object NearbyTransferManager {
         _transfers.value = _transfers.value.map {
             if (it.state == State.ACTIVE) it.copy(state = State.FAILED) else it
         }
+        lanReceiveSession = 0L
+        lanReceiveCorrelationId = null
         val current = _session.value
         if (current != null && !current.isTerminal) {
             _session.value = current.copy(phase = TransferSession.Phase.FAILED)
+            handleTapSessionTerminal(current.outgoing)
         }
     }
 
@@ -1999,6 +2637,10 @@ object NearbyTransferManager {
         if (_session.value?.id == id) {
             clearSessionTimeout()
             _session.value = null
+            if (lanReceiveSession == id) {
+                lanReceiveSession = 0L
+                lanReceiveCorrelationId = null
+            }
             OverlayHudService.dismiss(appContext)
         }
     }
@@ -2008,7 +2650,8 @@ object NearbyTransferManager {
         val size: Long,
         val direction: TransferFlowDirection,
         val count: Int = 1,
-        val batchTotal: Long = 0L
+        val batchTotal: Long = 0L,
+        val correlationId: String? = null
     )
 
     private fun metaPayload(
@@ -2017,16 +2660,19 @@ object NearbyTransferManager {
         direction: TransferFlowDirection,
         index: Int,
         count: Int,
-        batchTotal: Long
-    ): ByteArray = JSONObject()
-        .put("n", name)
-        .put("s", size)
-        .put("d", direction.wire)
-        .put("i", index)
-        .put("c", count)
-        .put("t", batchTotal)
-        .toString()
-        .toByteArray(Charsets.UTF_8)
+        batchTotal: Long,
+        correlationId: String? = null
+    ): ByteArray {
+        val json = JSONObject()
+            .put("n", name)
+            .put("s", size)
+            .put("d", direction.wire)
+            .put("i", index)
+            .put("c", count)
+            .put("t", batchTotal)
+        if (!correlationId.isNullOrBlank()) json.put("sid", correlationId)
+        return json.toString().toByteArray(Charsets.UTF_8)
+    }
 
     private fun parseMeta(text: String): ReceivedMeta? {
         if (text.startsWith(NAME_PREFIX)) {
@@ -2043,7 +2689,10 @@ object NearbyTransferManager {
                 size = json.optLong("s", 0L),
                 direction = TransferFlowDirection.fromWire(json.optString("d")),
                 count = json.optInt("c", 1).coerceAtLeast(1),
-                batchTotal = json.optLong("t", 0L)
+                batchTotal = json.optLong("t", 0L),
+                correlationId = (json.opt("sid") as? String)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
             )
         }.getOrNull()
     }
@@ -2067,13 +2716,21 @@ object NearbyTransferManager {
         val code = statusCode(error)
         // Play services surfaces radio and permission problems as numeric codes, which
         // meant nothing to the user. Name the switch that actually fixes each one.
+        val raw = error.message.orEmpty()
+        if (raw.contains("MISSING_PERMISSION", ignoreCase = true) ||
+            raw.contains("BLUETOOTH_ADVERTISE", ignoreCase = true)
+        ) {
+            return "Allow Nearby devices permission, or use Wi-Fi"
+        }
         return when (code) {
             // STATUS_RADIO_ERROR: Bluetooth or the Location service is off.
             8007 -> "Turn on Bluetooth and Location, then try again"
             // MISSING_PERMISSION_ACCESS_COARSE_LOCATION: Location is off or denied.
             8034 -> "Allow Location for Kineto (and turn Location on) to find phones"
+            // MISSING_PERMISSION_BLUETOOTH_ADVERTISE
+            8038 -> "Allow Nearby devices permission, or use Wi-Fi"
             else -> {
-                val text = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+                val text = raw.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
                 if (code > 0) "$text (code $code)" else text
             }
         }
@@ -2128,6 +2785,7 @@ object NearbyTransferManager {
         } else {
             current + flagged
         }
+        appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
     }
 
     @Synchronized
@@ -2141,35 +2799,18 @@ object NearbyTransferManager {
                 continue
             }
             var next = block(item)
+            if (incognitoNow() && !next.incognito) next = next.copy(incognito = true)
             if (next.state == State.ACTIVE) {
                 val now = SystemClock.elapsedRealtime()
-                val sample = transferSamples[payloadId]
-                if (sample == null || now - sample.first >= 200L) {
-                    if (sample != null) {
-                        val dt = now - sample.first
-                        val delta = next.bytesTransferred - sample.second
-                        if (dt > 0L && delta > 0L) {
-                            val instant = delta * 1000L / dt
-                            val speed = if (item.speedBps <= 0L) {
-                                instant
-                            } else {
-                                (item.speedBps * 2L + instant) / 3L
-                            }
-                            val eta = if (next.totalBytes > 0L && speed > 0L) {
-                                (next.totalBytes - next.bytesTransferred).coerceAtLeast(0L) *
-                                    1000L / speed
-                            } else {
-                                0L
-                            }
-                            next = next.copy(speedBps = speed, etaSeconds = eta)
-                        }
-                    }
-                    transferSamples[payloadId] = now to next.bytesTransferred
-                } else if (item.speedBps > 0L) {
-                    next = next.copy(speedBps = item.speedBps, etaSeconds = item.etaSeconds)
-                }
+                val rate = transferRates.getOrPut(payloadId) { TransferRateWindow() }
+                val speed = rate.add(now, next.bytesTransferred)
+                val eta = TransferFormat.etaSeconds(
+                    (next.totalBytes - next.bytesTransferred).coerceAtLeast(0L),
+                    speed
+                ) ?: 0L
+                next = next.copy(speedBps = speed, etaSeconds = eta)
             } else {
-                transferSamples.remove(payloadId)
+                transferRates.remove(payloadId)
             }
             if (item.state == State.ACTIVE && next.state != State.ACTIVE) {
                 if (next.incognito) {
@@ -2182,6 +2823,7 @@ object NearbyTransferManager {
             updated.add(next)
         }
         _transfers.value = updated
+        appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
         if (becameTerminal) persistHistory()
         val done = finished
         val ctx = appContext

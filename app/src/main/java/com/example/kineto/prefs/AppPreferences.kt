@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
     /**
      * Persisted user settings, backed by SharedPreferences and exposed as StateFlows
@@ -51,6 +52,7 @@ import org.json.JSONObject
     private const val KEY_IDLE_STOP_MINUTES = "idle_stop_minutes"
     private const val KEY_CERT_ROTATED_NOTICE = "cert_rotated_notice"
     private const val KEY_TRUSTED_TOKENS = "trusted_tokens"
+    private const val KEY_INSTANCE_ID = "instance_id"
     private const val KEY_DISABLE_PEER_SHARE_ANIMATIONS = "disable_peer_share_animations"
     private const val KEY_LEGACY_DISABLE_ALL_ANIMATIONS = "disable_all_animations"
     private const val KEY_LEGACY_ANIMATIONS_ENABLED = "animations_enabled"
@@ -316,6 +318,57 @@ import org.json.JSONObject
         pruneTrustedTokens(context)
     }
 
+    /**
+     * Re-reads the persisted settings into the flows. It never writes, removes or
+     * resets a preference, so Universal Refresh keeps every user choice.
+     */
+    @Synchronized
+    fun reload(context: Context) {
+        val prefs = prefs(context)
+        _autoStartServer.value = prefs.getBoolean(KEY_AUTO_START, true)
+        val usbOnlyChosen = prefs.getBoolean(KEY_USB_ONLY_CHOSEN, false)
+        _usbOnlyServer.value = usbOnlyChosen && prefs.getBoolean(KEY_USB_ONLY, false)
+        _keepAfterDownload.value = prefs.getBoolean(KEY_KEEP_AFTER_DOWNLOAD, false)
+        _nearbyAutoAccept.value = prefs.getBoolean(KEY_NEARBY_AUTO_ACCEPT, false)
+        _flowDirection.value = TransferFlowDirection.fromWire(prefs.getString(KEY_FLOW_DIRECTION, null))
+        _overlayAnimation.value = prefs.getBoolean(KEY_OVERLAY_ANIMATION, true)
+        _displayName.value = prefs.getString(KEY_DISPLAY_NAME, "").orEmpty()
+        _trustedPeers.value = readTrusted(prefs).map { it.name }
+        _autoHideVisible.value = prefs.getBoolean(KEY_AUTO_HIDE_VISIBLE, true)
+        _skipIdenticalFiles.value = prefs.getBoolean(KEY_SKIP_IDENTICAL, true)
+        _forceDark.value = prefs.getBoolean(KEY_FORCE_DARK, true)
+        _recentPeers.value = readRecentPeers(prefs)
+        _saveTreeUri.value = prefs.getString(KEY_SAVE_TREE, null)
+        _useHttps.value = prefs.getBoolean(KEY_USE_HTTPS, true)
+        _certFingerprint.value = prefs.getString(KEY_CERT_FINGERPRINT, "").orEmpty()
+        _pcPairingMode.value = prefs.getString(KEY_PC_PAIRING_MODE, PC_MODE_TRUSTED)
+            ?.takeIf { it == PC_MODE_TRUSTED || it == PC_MODE_PIN || it == PC_MODE_GUEST }
+            ?: PC_MODE_TRUSTED
+        _guestTtlMinutes.value = prefs.getInt(
+            KEY_GUEST_TTL_MINUTES,
+            DEFAULT_GUEST_TTL_MINUTES
+        ).coerceIn(1, 120)
+        _pcClipboardSync.value = prefs.getBoolean(KEY_PC_CLIPBOARD_SYNC, false)
+        _idleStopMinutes.value = prefs.getInt(
+            KEY_IDLE_STOP_MINUTES,
+            DEFAULT_IDLE_STOP_MINUTES
+        ).coerceIn(0, 240)
+        _certRotatedNotice.value = prefs.getBoolean(KEY_CERT_ROTATED_NOTICE, false)
+        _clipboardHandoff.value = prefs.getBoolean(KEY_CLIPBOARD_HANDOFF, false)
+        _trustedDevices.value = readTrustedDevices(prefs)
+        _autoOrganizeFiles.value = prefs.getBoolean(KEY_AUTO_ORGANIZE, true)
+        _scratchpadCollapsed.value = prefs.getBoolean(KEY_SCRATCHPAD_COLLAPSED, true)
+        _recentPhonesCollapsed.value = prefs.getBoolean(KEY_RECENT_PHONES_COLLAPSED, false)
+        _trustedDevicesCollapsed.value = prefs.getBoolean(KEY_TRUSTED_DEVICES_COLLAPSED, false)
+        _incognitoMode.value = prefs.getBoolean(KEY_INCOGNITO, false)
+        val legacyAnimationsOff = prefs.getBoolean(KEY_LEGACY_DISABLE_ALL_ANIMATIONS, false) ||
+            !prefs.getBoolean(KEY_LEGACY_ANIMATIONS_ENABLED, true)
+        _disablePeerShareAnimations.value =
+            prefs.getBoolean(KEY_DISABLE_PEER_SHARE_ANIMATIONS, false) || legacyAnimationsOff
+        _scratchpad.value = if (_incognitoMode.value) ScratchpadState() else readScratchpad(prefs)
+        loaded = true
+    }
+
     fun setAutoStartServer(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_START, enabled).apply()
         _autoStartServer.value = enabled
@@ -549,6 +602,26 @@ import org.json.JSONObject
         _certFingerprint.value = fingerprint
     }
 
+    @Volatile
+    private var cachedInstanceId: String? = null
+
+    /**
+     * Persistent id for this phone. It survives app restarts so "Always trust" on the
+     * receiving phone keeps matching this sender.
+     */
+    @Synchronized
+    fun instanceId(context: Context): String {
+        cachedInstanceId?.let { return it }
+        val prefs = prefs(context)
+        val existing = prefs.getString(KEY_INSTANCE_ID, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it.length <= 64 }
+        val id = existing ?: UUID.randomUUID().toString()
+        if (existing == null) prefs.edit().putString(KEY_INSTANCE_ID, id).apply()
+        cachedInstanceId = id
+        return id
+    }
+
     /** Remembers a phone that just received files, so the next send is one tap. */
     fun rememberPeer(context: Context, peer: LanPeer) {
         if (peer.host.isBlank()) return
@@ -634,6 +707,9 @@ import org.json.JSONObject
     fun trustPeer(context: Context, name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
+        ensureLoaded(context)
+        // Incognito leaves no record of trusted devices.
+        if (_incognitoMode.value) return
         val prefs = prefs(context)
         val now = System.currentTimeMillis()
         val peers = readTrusted(prefs)
@@ -681,6 +757,9 @@ import org.json.JSONObject
     fun trustDevice(context: Context, id: String, name: String, kind: String) {
         val cleanId = id.trim().take(128)
         if (cleanId.isEmpty()) return
+        ensureLoaded(context)
+        // Incognito leaves no record of trusted devices.
+        if (_incognitoMode.value) return
         val cleanName = name.trim().take(40).ifBlank {
             if (kind == DEVICE_KIND_PC) "Browser" else "Kineto phone"
         }
@@ -697,10 +776,12 @@ import org.json.JSONObject
     }
 
     /** True when this persistent device id was trusted with "Always trust". */
-    fun isTrustedDevice(context: Context, id: String): Boolean {
+    fun isTrustedDevice(context: Context, id: String, kind: String? = null): Boolean {
         val cleanId = id.trim()
         if (cleanId.isEmpty()) return false
-        return readTrustedDevices(prefs(context)).any { it.id == cleanId }
+        return readTrustedDevices(prefs(context)).any {
+            it.id == cleanId && (kind == null || it.kind == kind)
+        }
     }
 
     /** Drops one trusted device and any remembered session token for it. */

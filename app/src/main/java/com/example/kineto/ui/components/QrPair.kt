@@ -1,6 +1,7 @@
 package com.example.kineto.ui.components
 
 import android.net.Uri
+import android.provider.Settings
 import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -8,15 +9,25 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,8 +48,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -52,36 +67,37 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.ui.theme.AppMotion
 
 /** What a Kineto pairing code carries: the same handshake fields as an NFC tap. */
 data class QrOffer(
     val name: String,
     val host: String,
     val port: Int,
-    val pin: String = "",
-    val instanceId: String = ""
+    val instanceId: String = "",
+    val nonce: String = ""
 )
 
 /**
  * Phone-to-phone pairing with a QR code.
  *
- * The code carries the same handshake fields as an NFC tap: address, port, PIN, name and
- * the app instance ID. The scanner reads the full camera frame with ML Kit, so any
- * Kineto code in view connects at once.
+ * The code carries the same handshake fields as an NFC tap: address, port, name, the
+ * app instance ID and a one-time nonce. The scanner reads the full camera frame with
+ * ML Kit, so any Kineto code in view connects at once.
  */
 object QrPair {
 
     /** What the receiving phone puts in its code. */
     fun encode(
         peer: LanPeer,
-        pin: String = "",
-        instanceId: String = LanDiscovery.instanceId
+        instanceId: String = LanDiscovery.instanceId,
+        nonce: String = ""
     ): String =
         "kineto://pair?ip=" + Uri.encode(peer.host) +
             "&port=" + peer.port +
-            "&pin=" + Uri.encode(pin) +
             "&name=" + Uri.encode(peer.name) +
-            "&id=" + Uri.encode(instanceId)
+            "&id=" + Uri.encode(instanceId) +
+            "&nonce=" + Uri.encode(nonce)
 
     /**
      * Reads a Kineto pairing code. Accepts kineto://pair links, plain
@@ -107,9 +123,9 @@ object QrPair {
                     name = name,
                     host = host,
                     port = port,
-                    pin = uri.getQueryParameter("pin").orEmpty(),
                     instanceId = (uri.getQueryParameter("id")
-                        ?: uri.getQueryParameter("instanceId")).orEmpty()
+                        ?: uri.getQueryParameter("instanceId")).orEmpty(),
+                    nonce = uri.getQueryParameter("nonce").orEmpty()
                 )
             }
 
@@ -122,8 +138,8 @@ object QrPair {
                     name = name,
                     host = host,
                     port = port,
-                    pin = uri.getQueryParameter("pin").orEmpty(),
-                    instanceId = uri.getQueryParameter("id").orEmpty()
+                    instanceId = uri.getQueryParameter("id").orEmpty(),
+                    nonce = uri.getQueryParameter("nonce").orEmpty()
                 )
             }
 
@@ -143,8 +159,8 @@ object QrPair {
             name = name,
             host = host,
             port = port,
-            pin = obj.optString("pin"),
-            instanceId = obj.optString("id").ifBlank { obj.optString("instanceId") }
+            instanceId = obj.optString("id").ifBlank { obj.optString("instanceId") },
+            nonce = obj.optString("nonce")
         )
     }.getOrNull()
 }
@@ -243,6 +259,10 @@ fun QrScannerView(
                 )
                 hasTorch = camera.cameraInfo.hasFlashUnit()
                 cameraControl = camera.cameraControl
+            } catch (e: SecurityException) {
+                mainExecutor.execute {
+                    onError("Camera permission is needed to scan a QR code.")
+                }
             } catch (e: Exception) {
                 mainExecutor.execute { onError("Could not open the camera.") }
             }
@@ -335,22 +355,138 @@ fun QrScannerView(
             line(map(r - bracket, b), map(r, b), accent)
             line(map(r, b), map(r, b - bracket), accent)
         }
-        TextButton(
-            onClick = {
-                val control = cameraControl ?: return@TextButton
-                torchOn = !torchOn
-                control.enableTorch(torchOn)
+        // Torch control: torch glyph over a vertical sliding thumb. Off = thumb low
+        // and grey; on = thumb up and highlighted. Missing flash or a camera bind
+        // failure leaves the control disabled and labelled "No flash".
+        val reduceMotion = remember(context) {
+            runCatching {
+                Settings.Global.getFloat(
+                    context.contentResolver,
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f
+                ) == 0f
+            }.getOrDefault(false)
+        }
+        TorchSlider(
+            torchOn = torchOn,
+            enabled = hasTorch && cameraControl != null,
+            reduceMotion = reduceMotion,
+            onToggle = {
+                val control = cameraControl
+                if (control != null && hasTorch) {
+                    val next = !torchOn
+                    val ok = runCatching { control.enableTorch(next) }.isSuccess
+                    if (ok) torchOn = next
+                }
             },
-            enabled = hasTorch,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 40.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color(0xCC000000))
+                .padding(bottom = 36.dp)
+        )
+    }
+}
+
+/**
+ * Torch toggle with a torch glyph and a vertical sliding thumb. Off is low and grey,
+ * on is up and white. Press feedback squashes to 0.97 and settles back; with system
+ * animations off (reduced motion) both the thumb travel and the press scale snap.
+ */
+@Composable
+private fun TorchSlider(
+    torchOn: Boolean,
+    enabled: Boolean,
+    reduceMotion: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    // Track is 30x58 dp with 5 dp padding; the 20 dp thumb travels 28 dp.
+    val travelPx = with(density) { 28.dp.toPx() }
+    val thumbOffset by animateFloatAsState(
+        targetValue = if (torchOn) 0f else travelPx,
+        animationSpec = if (reduceMotion) snap() else AppMotion.bouncy,
+        label = "torch-thumb"
+    )
+    val interaction = remember { MutableInteractionSource() }
+    val active = enabled && torchOn
+    val glyphTint = when {
+        !enabled -> Color(0xFF48484A)
+        active -> Color.White
+        else -> Color(0xFF8E8E93)
+    }
+    val trackBorder = when {
+        !enabled -> Color(0xFF1C1C1E)
+        active -> Color(0xFF8E8E93)
+        else -> Color(0xFF27272A)
+    }
+    val thumbTint = when {
+        !enabled -> Color(0xFF3A3A3C)
+        active -> Color.White
+        else -> Color(0xFF636366)
+    }
+    val pressModifier = if (reduceMotion) {
+        Modifier
+    } else {
+        Modifier.pressBounce(interaction, pressedScale = 0.97f)
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(28.dp))
+            .background(Color(0xE6000000))
+            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(28.dp))
+            .then(pressModifier)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                onClick = onToggle
+            )
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+            .semantics {
+                contentDescription = when {
+                    !enabled -> "Torch unavailable, no flash"
+                    torchOn -> "Torch on"
+                    else -> "Torch off"
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Canvas(Modifier.size(22.dp)) {
+            val bolt = Path().apply {
+                moveTo(size.width * 0.60f, 0f)
+                lineTo(size.width * 0.20f, size.height * 0.56f)
+                lineTo(size.width * 0.46f, size.height * 0.56f)
+                lineTo(size.width * 0.38f, size.height)
+                lineTo(size.width * 0.80f, size.height * 0.42f)
+                lineTo(size.width * 0.52f, size.height * 0.42f)
+                close()
+            }
+            drawPath(bolt, glyphTint)
+        }
+        Box(
+            modifier = Modifier
+                .width(30.dp)
+                .height(58.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(Color(0xFF121214))
+                .border(1.dp, trackBorder, RoundedCornerShape(15.dp))
+                .padding(5.dp),
+            contentAlignment = Alignment.TopCenter
         ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { translationY = thumbOffset }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(thumbTint)
+            )
+        }
+        if (!enabled) {
             Text(
-                text = if (torchOn) "Torch off" else "Torch on",
-                color = Color.White
+                text = "No flash",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF8E8E93)
             )
         }
     }

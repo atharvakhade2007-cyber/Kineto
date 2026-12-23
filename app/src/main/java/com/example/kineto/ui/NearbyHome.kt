@@ -21,6 +21,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -30,6 +31,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +75,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +88,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -96,7 +100,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.example.kineto.discovery.VisibilityTileService
+import com.example.kineto.model.QueueRules
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyFileStore
 import com.example.kineto.nearby.NearbyTransferManager
@@ -106,11 +113,14 @@ import com.example.kineto.network.LanInbox
 import com.example.kineto.network.LanPeer
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.nfc.NfcTapHandshakeManager
+import com.example.kineto.nfc.TapShareActivity
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.repository.FolderZip
 import com.example.kineto.transfer.PortalWarp
 import com.example.kineto.transfer.TransferFlowDirection
-import com.example.kineto.ui.components.AddFileTile
+import com.example.kineto.transfer.TransferFormat
+import com.example.kineto.widget.KinetoWidgetProvider
+import com.example.kineto.widget.KinetoWidgetState
 import com.example.kineto.ui.components.AppleRow
 import com.example.kineto.ui.components.FilePreviewDialog
 import com.example.kineto.ui.components.DeviceRadar
@@ -226,6 +236,8 @@ fun NearbyHome(
     viewModel: NearbyViewModel,
     queuedFiles: List<QueuedItem>,
     modifier: Modifier = Modifier,
+    armTapRequest: Int = 0,
+    onTapArmHandled: () -> Unit = {},
     onRemoveQueued: (String) -> Unit = {},
     onClearQueue: () -> Unit = {},
     onAddFile: (Uri, String, Long, String) -> Unit = { _, _, _, _ -> }
@@ -267,17 +279,24 @@ fun NearbyHome(
     var choosingDevice by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var nfcListening by remember { mutableStateOf(false) }
+    var tapAwaiting by remember { mutableStateOf(false) }
+    var tapTrackedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var tapBaselineTransfers by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var tapSent by remember { mutableStateOf(false) }
     var previewFile by remember { mutableStateOf<PreviewTarget?>(null) }
     // One sheet holds both pairing codes; one sheet explains the hotspot route.
     var showPairSheet by remember { mutableStateOf(false) }
     var pairTab by remember { mutableStateOf(0) }
     var showHotspot by remember { mutableStateOf(false) }
+    // Static Tap info sheet. It is never gated by Remove sharing animations.
+    var showTapSheet by remember { mutableStateOf(false) }
     // One button opens the picker. The menu picks between files and a whole folder,
     // so there is no second row of buttons.
     var pickMenu by remember { mutableStateOf(false) }
     // In-app QR scanner and the peer it connected to when no files were ready yet.
     var showScanner by remember { mutableStateOf(false) }
     var pendingQrPeer by remember { mutableStateOf<LanPeer?>(null) }
+    var pendingQrNonce by remember { mutableStateOf("") }
     var qrCode by remember { mutableStateOf<String?>(null) }
     // QR visibility latch: opening My QR turns visibility on while this flag is false.
     // Only a completed scan keeps visibility on after the sheet closes.
@@ -306,9 +325,11 @@ fun NearbyHome(
     // The Phone tab only shows phone-to-phone items. Pending/failed entries are the
     // send candidates; completed and received entries are listed as shared files below.
     val phoneFiles = queuedFiles.filter { it.source == QueuedItem.SOURCE_PHONE || it.shared }
-    val sendableFiles = phoneFiles.filter {
-        QueuedItem.isPending(it.status) || it.status == QueuedItem.STATUS_FAILED
-    }
+    val activeSendUris = transfers
+        .filter { it.state == NearbyTransferManager.State.ACTIVE }
+        .mapNotNull { it.sourceUri }
+        .toSet()
+    val sendableFiles = QueueRules.nfcSendable(phoneFiles, activeSendUris)
     val sharedPhoneFiles = phoneFiles.filter { QueuedItem.isCompleted(it.status) }
     val shareUris: List<Uri> = sendableFiles.map { it.contentUri }
     val nfcAvailable = NfcTapHandshakeManager.isAvailable(context)
@@ -339,9 +360,14 @@ fun NearbyHome(
         LanInbox.ensureServer(context.applicationContext)
         // QR never plays the NFC Portal Warp: drop any stale tap marker first.
         PortalWarp.cancelPending()
-        while (true) {
+        // One refresh at 15 s fits inside the 20 s visibility window. The loop stops
+        // at the deadline, so it can never re-arm visibility after the window expires.
+        val deadline = android.os.SystemClock.elapsedRealtime() + 20_000L
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
             val json = runCatching {
-                NearbyTransferManager.prepareTapOffer(context.applicationContext)
+                withContext(Dispatchers.IO) {
+                    NearbyTransferManager.prepareTapOffer(context.applicationContext)
+                }
             }.getOrNull()
             val obj = runCatching { JSONObject(json ?: "") }.getOrNull()
             val host = obj?.optString("ip")?.trim()?.takeIf { it.isNotBlank() }
@@ -356,13 +382,15 @@ fun NearbyHome(
                         host = host,
                         port = port
                     ),
-                    pin = obj.optString("pin"),
-                    instanceId = LanDiscovery.instanceId
+                    instanceId = LanDiscovery.instanceId,
+                    nonce = obj.optString("nonce")
                 )
             } else {
                 qrCode = null
             }
-            delay(15_000)
+            val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+            if (remaining <= 0L) break
+            delay(minOf(15_000L, remaining))
         }
     }
 
@@ -512,6 +540,26 @@ fun NearbyHome(
         // device list send an empty URI list.
     }
 
+    fun cancelNfcTap(message: String? = null) {
+        if (!nfcListening) return
+        nfcListening = false
+        (context as? Activity)?.let {
+            NfcTapHandshakeManager.stopReader(it)
+            NfcTapHandshakeManager.clearPreferredService(it)
+        }
+        KinetoWidgetState.clearTap(context)
+        KinetoWidgetProvider.requestUpdate(context, immediate = true)
+        if (message != null) viewModel.showMessage(message)
+    }
+
+    fun stopNfcTapReader() {
+        nfcListening = false
+        (context as? Activity)?.let {
+            NfcTapHandshakeManager.stopReader(it)
+            NfcTapHandshakeManager.clearPreferredService(it)
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun startNfcTap() {
         val activity = context as? Activity
@@ -521,10 +569,6 @@ fun NearbyHome(
         }
         if (!NfcTapHandshakeManager.isEnabled(context)) {
             viewModel.showMessage("Turn NFC on to share by tap.")
-            return
-        }
-        if (shareUris.isEmpty()) {
-            viewModel.showMessage("Choose files first, then tap the phones together.")
             return
         }
         if (!NetworkMonitor(context.applicationContext).hasLanAddress()) {
@@ -538,25 +582,28 @@ fun NearbyHome(
         NfcTapHandshakeManager.setPreferredService(activity)
         val started = NfcTapHandshakeManager.startReader(
             activity = activity,
+            localOfferProvider = {
+                NearbyTransferManager.prepareTapOffer(
+                    context.applicationContext,
+                    waitForServer = true,
+                    autoAdvertiseLan = false,
+                    serverWaitMs = 1_200L
+                )
+            },
             onOffer = { offer ->
                 nfcListening = false
                 NfcTapHandshakeManager.stopReader(activity)
                 NfcTapHandshakeManager.clearPreferredService(activity)
-                val host = offer.host
-                // NFC tap handshake completed: mark the next session for the Portal Warp.
-                if (!AppPreferences.disablePeerShareAnimations.value) {
-                    PortalWarp.markNfcTap(outgoing = true)
-                }
-                if (!host.isNullOrBlank() && offer.port > 0) {
-                    viewModel.sendToLan(
-                        context,
-                        LanPeer(id = host, name = offer.name, host = host, port = offer.port),
-                        shareUris,
-                        direction
-                    )
-                } else {
-                    viewModel.connectFromTap(context, offer.name, direction, shareUris)
-                }
+                KinetoWidgetState.clearTap(context)
+                KinetoWidgetProvider.requestUpdate(context, immediate = true)
+                // Both phones show the same Send / Receive choice after the tap.
+                NearbyTransferManager.setTapPeerOffer(
+                    name = offer.name,
+                    host = offer.host,
+                    port = offer.port,
+                    nonce = offer.nonce
+                )
+                TapShareActivity.showChoice(activity)
             },
             onNothing = {
                 // Not a Kineto phone. Keep the reader armed and show nothing.
@@ -575,11 +622,84 @@ fun NearbyHome(
         )
         nfcListening = started
         if (started) {
+            KinetoWidgetState.markTapArmed(context)
             viewModel.showMessage("Hold the two phones back to back.")
         } else {
             NfcTapHandshakeManager.clearPreferredService(activity)
+            KinetoWidgetState.clearTap(context)
             viewModel.showMessage("Could not start NFC reading.")
         }
+        KinetoWidgetProvider.requestUpdate(context, immediate = true)
+    }
+
+    // Widget TAP TO SHARE opens the Phone tab and arms the same reader in one touch.
+    LaunchedEffect(armTapRequest) {
+        if (armTapRequest > 0) {
+            startNfcTap()
+            onTapArmHandled()
+        }
+    }
+
+    // One touch arms the reader. While it waits, a cancellable 15-second timer resets it.
+    LaunchedEffect(nfcListening) {
+        if (!nfcListening) return@LaunchedEffect
+        delay(15_000L)
+        if (nfcListening) {
+            stopNfcTapReader()
+            KinetoWidgetState.clearTap(context)
+            KinetoWidgetProvider.requestUpdate(context, immediate = true)
+            viewModel.showMessage("Tap timed out. Tap to try again.")
+        }
+    }
+
+    // After a tap connects, show a brief Sent badge when the send finishes, then reset.
+    LaunchedEffect(queuedFiles, transfers, tapAwaiting, tapTrackedIds, tapBaselineTransfers) {
+        if (!tapAwaiting) return@LaunchedEffect
+        val trackedFiles = queuedFiles.filter { it.id in tapTrackedIds }
+        val newTransfers = transfers.filter {
+            it.direction == NearbyTransferManager.Direction.SEND &&
+                it.payloadId !in tapBaselineTransfers
+        }
+        val failed = trackedFiles.any { it.status == QueuedItem.STATUS_FAILED } ||
+            newTransfers.any { it.state == NearbyTransferManager.State.FAILED }
+        val done = (trackedFiles.isNotEmpty() && trackedFiles.all {
+            QueuedItem.isCompleted(it.status)
+        }) || newTransfers.any { it.state == NearbyTransferManager.State.DONE }
+        if (failed) {
+            tapAwaiting = false
+            KinetoWidgetState.clearTap(context)
+            KinetoWidgetProvider.requestUpdate(context, immediate = true)
+            return@LaunchedEffect
+        }
+        if (done) {
+            tapAwaiting = false
+            tapSent = true
+            KinetoWidgetState.markTapSent(context)
+            KinetoWidgetProvider.requestUpdate(context, immediate = true)
+        }
+    }
+
+    LaunchedEffect(tapSent) {
+        if (!tapSent) return@LaunchedEffect
+        delay(1500L)
+        tapSent = false
+    }
+
+    // Pausing or leaving the screen cancels the tap search and its countdown.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val nfcListeningNow = rememberUpdatedState(nfcListening)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if ((event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) &&
+                nfcListeningNow.value
+            ) {
+                stopNfcTapReader()
+                KinetoWidgetState.clearTap(context)
+                KinetoWidgetProvider.requestUpdate(context, immediate = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     DisposableEffect(Unit) {
@@ -595,14 +715,16 @@ fun NearbyHome(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         val qrPeer = pendingQrPeer
+        val qrNonce = pendingQrNonce
         pendingQrPeer = null
+        pendingQrNonce = ""
         if (uris.isNotEmpty()) {
             if (qrPeer != null) {
                 // A QR scan already connected to this phone: send at once, but never
                 // play the NFC-only Portal Warp.
                 PortalWarp.cancelPending()
                 viewModel.showMessage("Sending to ${qrPeer.name} over Wi-Fi…")
-                viewModel.sendToLan(context, qrPeer, uris, direction)
+                viewModel.sendToLan(context, qrPeer, uris, direction, qrNonce)
             } else {
                 // Queue the picked files in the shared list, so they show under Files
                 // and an NFC tap can still send them after this screen is closed.
@@ -692,11 +814,12 @@ fun NearbyHome(
         if (shareUris.isEmpty()) {
             // Same as an NFC tap with nothing queued: connect now, then pick files.
             pendingQrPeer = peer
+            pendingQrNonce = qrOffer.nonce
             viewModel.showMessage("Connected to ${peer.name}. Pick what to send.")
             pickLauncher.launch(arrayOf("*/*"))
         } else {
             viewModel.showMessage("Sending to ${peer.name} over Wi-Fi…")
-            viewModel.sendToLan(context, peer, shareUris, direction)
+            viewModel.sendToLan(context, peer, shareUris, direction, qrOffer.nonce)
         }
     }
 
@@ -837,9 +960,19 @@ fun NearbyHome(
                         showPairSheet = true
                     })
                     PairingPill(
-                        label = if (nfcListening) "Waiting" else "Tap",
-                        enabled = nfcAvailable,
-                        onClick = { startNfcTap() }
+                        label = when {
+                            tapSent -> "Sent"
+                            nfcListening -> "Waiting..."
+                            else -> "Tap"
+                        },
+                        onClick = {
+                            when {
+                                nfcListening -> cancelNfcTap("Tap cancelled.")
+                                tapSent || tapAwaiting -> Unit
+                                !nfcAvailable -> showTapSheet = true
+                                else -> startNfcTap()
+                            }
+                        }
                     )
                     PairingPill(label = "Hotspot", onClick = { showHotspot = true })
                 }
@@ -870,7 +1003,7 @@ fun NearbyHome(
                                 "No files selected"
                             } else {
                                 (if (fileCount == 1) "1 file" else "$fileCount files") +
-                                    " \u00b7 " + humanBytes(totalBytes)
+                                    " \u00b7 " + TransferFormat.bytes(totalBytes)
                             },
                             style = MaterialTheme.typography.bodySmall.withTabularNumbers(),
                             fontFamily = FontFamily.Monospace,
@@ -915,9 +1048,11 @@ fun NearbyHome(
                 }
 
                 if (sendableFiles.isEmpty()) {
+                    // One CTA for both paths: initial selection and appending use the same
+                    // picker menu, so Files and Folder-as-zip work before the queue exists.
                     PillButton(
                         text = "Choose files",
-                        onClick = { pickLauncher.launch(arrayOf("*/*")) },
+                        onClick = { pickMenu = true },
                         modifier = Modifier.fillMaxWidth()
                     )
                 } else {
@@ -939,7 +1074,6 @@ fun NearbyHome(
                                 onRemove = { onRemoveQueued(item.id) }
                             )
                         }
-                        item { AddFileTile(onClick = { pickMenu = true }) }
                     }
                     PillButton(
                         text = if (shareUris.size == 1) {
@@ -956,7 +1090,20 @@ fun NearbyHome(
 
         // ------------------------------------------------ shared files
         if (sharedPhoneFiles.isNotEmpty()) {
-            GroupSection(title = "SHARED FILES") {
+            GroupSection(
+                title = "SHARED FILES",
+                action = {
+                    RowAction(
+                        text = "Clear all",
+                        onClick = {
+                            sharedPhoneFiles.forEach { item -> onRemoveQueued(item.id) }
+                        },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Clear shared files from Kineto list"
+                        }
+                    )
+                }
+            ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     sharedPhoneFiles.takeLast(8).reversed()
                         .forEachIndexed { index, item ->
@@ -975,7 +1122,7 @@ fun NearbyHome(
                                             "Received"
                                         } else {
                                             "Sent"
-                                        }) + " \u00b7 " + humanBytes(item.sizeBytes),
+                                        }) + " \u00b7 " + TransferFormat.bytes(item.sizeBytes),
                                         style = MaterialTheme.typography.bodySmall.withTabularNumbers(),
                                         fontFamily = FontFamily.Monospace,
                                         color = grouped.onPill
@@ -991,6 +1138,19 @@ fun NearbyHome(
                                         }
                                     }
                                 )
+                                IconButton(
+                                    onClick = { onRemoveQueued(item.id) },
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .semantics {
+                                            contentDescription = "Remove ${item.fileName} from Shared files"
+                                        }
+                                ) {
+                                    ClearQueueGlyph(
+                                        color = grouped.onPill,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                 }
@@ -1156,6 +1316,54 @@ fun NearbyHome(
                     TextButton(onClick = { showScanner = false }) {
                         Text("Close", color = Color.White)
                     }
+                }
+            }
+        }
+    }
+
+    if (showTapSheet) {
+        // Static fallback for phones without NFC: same sheet style as QR Code and Hotspot,
+        // no motion. It is intentionally outside the Remove sharing animations toggle.
+        ModalBottomSheet(
+            onDismissRequest = { showTapSheet = false },
+            containerColor = Color(0xFF121214),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            modifier = Modifier.border(
+                1.dp,
+                Color(0xFF27272A),
+                RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "Tap is not available",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "This phone does not have NFC, so Tap cannot be used here. " +
+                        "Use a QR code to pair with the other phone instead.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = grouped.onPill
+                )
+                Button(
+                    onClick = {
+                        showTapSheet = false
+                        pairTab = 0
+                        showPairSheet = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Text("Open QR Code", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -1693,6 +1901,11 @@ private fun SetupToggle(
     val context = LocalContext.current
     val openable = transfer.savedUri != null && transfer.state == NearbyTransferManager.State.DONE
     val active = transfer.state == NearbyTransferManager.State.ACTIVE
+    val animatedProgress by animateFloatAsState(
+        targetValue = transfer.progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+        label = "nearby-transfer-progress"
+    )
     val canRetry = transfer.state == NearbyTransferManager.State.FAILED &&
         transfer.direction == NearbyTransferManager.Direction.SEND &&
         transfer.sourceUri != null
@@ -1733,15 +1946,19 @@ private fun SetupToggle(
                     val pct = (transfer.progress * 100f).toInt().coerceIn(0, 100)
                     buildString {
                         append(" \u00b7 $pct%")
-                        if (transfer.speedBps > 0L) append(" \u00b7 ${nearbySpeed(transfer.speedBps)}")
-                        if (transfer.etaSeconds > 0L) append(" \u00b7 ETA ${nearbyEta(transfer.etaSeconds)}")
+                        if (transfer.speedBps > 0L) append(" \u00b7 ${TransferFormat.perSecond(transfer.speedBps)}")
+                        if (transfer.etaSeconds > 0L) {
+                            append(" \u00b7 ETA ${TransferFormat.eta(transfer.etaSeconds)}")
+                        } else if (transfer.totalBytes <= 0L || transfer.bytesTransferred < transfer.totalBytes) {
+                            append(" \u00b7 ETA Calculating...")
+                        }
                     }
                 } else {
                     ""
                 }
                 Text(
-                    text = humanBytes(transfer.bytesTransferred) +
-                        if (transfer.totalBytes > 0L) " of ${humanBytes(transfer.totalBytes)}" else "" +
+                    text = TransferFormat.bytes(transfer.bytesTransferred) +
+                        (if (transfer.totalBytes > 0L) " of ${TransferFormat.bytes(transfer.totalBytes)}" else "") +
                         liveStats,
                     style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
                     color = grouped.onPill,
@@ -1775,18 +1992,28 @@ private fun SetupToggle(
         }
     }
 
-    // A live bar under the row, so progress is visible in the list and not only in the
-    // overlay. It disappears when the row is done.
-    if (active && transfer.totalBytes > 0L) {
-        LinearProgressIndicator(
-            progress = { transfer.progress },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 48.dp)
-                .height(4.dp),
-            color = stateColor,
-            trackColor = grouped.hairline
-        )
+    // A slim animated bar under the active row, so progress stays visible in the
+    // list and not only in the overlay. It disappears when the row is done.
+    if (active) {
+        val barModifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 48.dp)
+            .height(3.dp)
+            .clip(RoundedCornerShape(50))
+        if (transfer.totalBytes > 0L) {
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                modifier = barModifier,
+                color = stateColor,
+                trackColor = grouped.hairline
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = barModifier,
+                color = stateColor,
+                trackColor = grouped.hairline
+            )
+        }
     }
     }
 }
@@ -1826,14 +2053,6 @@ private fun openSavedFile(
     }
 }
 
-private fun humanBytes(bytes: Long): String = when {
-    bytes <= 0L -> "0 B"
-    bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
-    bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
-    else -> "$bytes B"
-}
-
 /**
  * Global one-tap trust prompt (no PIN). Drawn above every tab for an unknown phone offer
  * or a PC browser asking to connect. Closes itself after 60 seconds (counts as Decline).
@@ -1857,7 +2076,8 @@ internal fun TrustPromptDialog() {
             NearbyTransferManager.beginLanReceive(
                 deviceName = prompt.deviceName,
                 fileCount = prompt.fileCount,
-                totalBytes = prompt.totalBytes
+                totalBytes = prompt.totalBytes,
+                correlationId = prompt.correlationId.takeIf { it.isNotBlank() }
             )
         }
     }
@@ -1938,15 +2158,3 @@ internal fun CertRotationDialog() {
     )
 }
 
-private fun nearbySpeed(bps: Long): String {
-    if (bps <= 0L) return "0 MB/s"
-    val mb = bps / 1_000_000.0
-    return if (mb >= 10.0) "%.0f MB/s".format(mb) else "%.1f MB/s".format(mb)
-}
-
-private fun nearbyEta(seconds: Long): String {
-    val value = seconds.coerceAtLeast(0L)
-    val minutes = value / 60L
-    val secs = value % 60L
-    return if (minutes > 0L) "%d:%02d".format(minutes, secs) else "${secs}s"
-}

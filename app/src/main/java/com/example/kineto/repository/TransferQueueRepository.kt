@@ -3,10 +3,12 @@ package com.example.kineto.repository
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import com.example.kineto.discovery.ServerTileService
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.widget.KinetoWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +53,20 @@ object TransferQueueRepository {
     /** When true, an active LAN send holds between chunks and no new item starts. */
     private val _paused = MutableStateFlow(false)
     val paused: StateFlow<Boolean> = _paused.asStateFlow()
+
+    /** Shares still being read and copied from the share sheet into the queue. */
+    private val _pendingImports = MutableStateFlow(0)
+    val pendingImports: StateFlow<Int> = _pendingImports.asStateFlow()
+
+    @Synchronized
+    fun beginImport() {
+        _pendingImports.value = _pendingImports.value + 1
+    }
+
+    @Synchronized
+    fun endImport() {
+        _pendingImports.value = (_pendingImports.value - 1).coerceAtLeast(0)
+    }
 
     /** Bumped on every visible change so the PC web UI can poll cheaply with an ETag. */
     @Volatile
@@ -146,6 +162,32 @@ object TransferQueueRepository {
         }
     }
 
+    /**
+     * Incognito switch-on cleanup: remove finished/failed queue rows from memory and
+     * remove queue.json at once. Active and waiting transfers stay in memory only.
+     */
+    @Synchronized
+    fun purgePersistedAndFinished(context: Context) {
+        val removed = _queue.value.filter {
+            QueuedItem.isCompleted(it.status) || it.status == QueuedItem.STATUS_FAILED
+        }
+        if (removed.isNotEmpty()) {
+            val removedIds = removed.map { it.id }.toSet()
+            _queue.value = _queue.value.filterNot { it.id in removedIds }
+            removed.forEach { incognitoIds.remove(it.id) }
+            if (_queue.value.isEmpty()) setPausedInternal(false)
+            bump()
+            removed.map { it.contentUri }.distinct().forEach { releaseResourcesIfUnused(it) }
+        }
+        val app = context.applicationContext
+        ioExecutor.execute {
+            runCatching {
+                File(app.filesDir, QUEUE_FILE).delete()
+                File(app.filesDir, "$QUEUE_FILE.tmp").delete()
+            }
+        }
+    }
+
     /** Clears only the items that belong to one section (for example the PC list). */
     @Synchronized
     fun clearSource(source: String) {
@@ -226,6 +268,7 @@ object TransferQueueRepository {
         if (!changed) return
         _queue.value = updated
         revision++
+        appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
     }
 
     /** Marks one item failed with a short reason. Other items keep going. */
@@ -388,6 +431,7 @@ object TransferQueueRepository {
     fun regeneratePin(): String {
         val pin = generatePin()
         _sessionPin.value = pin
+        appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
         return pin
     }
 
@@ -402,12 +446,14 @@ object TransferQueueRepository {
         _serverRunning.value = running
         revision++
         ServerTileService.requestRefresh(appContext)
+        appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
     }
 
     private fun bump() {
         revision++
         val snapshot = _queue.value
         ioExecutor.execute { persist(snapshot) }
+        appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
     }
 
     /**
@@ -455,9 +501,11 @@ object TransferQueueRepository {
         val ctx = appContext ?: return
         try {
             val array = JSONArray()
-            // Incognito entries stay in memory only and never reach disk history.
-            val persisted = if (incognitoIds.isEmpty()) {
-                items
+            // Incognito keeps every queue row in memory only, so nothing from the
+            // private session can return after a restart.
+            val incognitoNow = AppPreferences.isIncognito(ctx)
+            val persisted = if (incognitoNow) {
+                emptyList()
             } else {
                 items.filterNot { it.id in incognitoIds }
             }
@@ -541,6 +589,73 @@ object TransferQueueRepository {
             Log.w(TAG, "Could not read the persisted queue", e)
             emptyList()
         }
+    }
+
+    /**
+     * Checks transfer rows against the real files after a refresh. A finished row
+     * whose saved file is missing or empty, or a waiting row whose source is gone,
+     * becomes FAILED with a reason. Active rows are left alone. Returns the changed count.
+     */
+    @Synchronized
+    fun reconcileWithFiles(context: Context): Int {
+        val app = context.applicationContext
+        var changed = 0
+        val updated = _queue.value.map { item ->
+            if (QueuedItem.isActive(item.status)) return@map item
+            val finished = QueuedItem.isCompleted(item.status)
+            val waiting = QueuedItem.isPending(item.status)
+            if (!finished && !waiting) return@map item
+            if (isFileNonEmpty(app, item.contentUri)) return@map item
+            changed++
+            item.copy(
+                status = QueuedItem.STATUS_FAILED,
+                error = if (finished) {
+                    "Saved file is missing on this phone."
+                } else {
+                    "Source file is no longer readable."
+                },
+                speedBps = 0L,
+                etaSeconds = 0L
+            )
+        }
+        if (changed > 0) {
+            _queue.value = updated
+            bump()
+        }
+        return changed
+    }
+
+    private fun isFileNonEmpty(context: Context, uri: Uri): Boolean = try {
+        when (uri.scheme?.lowercase()) {
+            "file" -> {
+                val file = uri.path?.let { File(it) }
+                file != null && file.exists() && file.length() > 0L
+            }
+            "content", "android.resource" -> {
+                var size = -1L
+                runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (index >= 0 && !cursor.isNull(index)) size = cursor.getLong(index)
+                        }
+                    }
+                }
+                val readable = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { true } ?: false
+                }.getOrDefault(false)
+                readable && size != 0L
+            }
+            else -> true
+        }
+    } catch (_: Exception) {
+        false
     }
 
     private fun validateRestored(context: Context, restored: List<QueuedItem>) {

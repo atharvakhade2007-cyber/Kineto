@@ -59,6 +59,8 @@ object PlaybackStore {
     fun save(context: Context, key: String, positionMs: Long, durationMs: Long): Position? {
         if (key.isBlank()) return null
         ensureLoaded(context)
+        // Incognito keeps no watch position on disk or in memory.
+        if (com.example.kineto.prefs.AppPreferences.isIncognito(context)) return null
         val duration = durationMs.coerceAtLeast(0L)
         val position = positionMs.coerceAtLeast(0L)
         val finished = duration > 0L && position * 100L >= duration * FINISH_PERCENT
@@ -71,6 +73,18 @@ object PlaybackStore {
         prune()
         persist(context)
         return entry
+    }
+
+    /** Drops every remembered watch position and removes the saved file. */
+    @Synchronized
+    fun clear(context: Context) {
+        ensureLoaded(context)
+        positions.clear()
+        runCatching {
+            val dir = context.applicationContext.filesDir
+            File(dir, FILE_NAME).delete()
+            File(dir, "$FILE_NAME.tmp").delete()
+        }
     }
 
     private fun prune() {

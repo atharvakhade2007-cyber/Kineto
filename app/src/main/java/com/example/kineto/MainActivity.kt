@@ -29,12 +29,16 @@ import com.example.kineto.clipboard.ClipboardHandoff
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.nearby.NearbyTransferManager
 import com.example.kineto.network.UsbLink
+import com.example.kineto.nfc.NfcTapHandshakeManager
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.privacy.PrivacyControls
 import com.example.kineto.repository.HistoryStore
 import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.transfer.DirectionalTransferOverlay
 import com.example.kineto.ui.QueuedItemsScreen
 import com.example.kineto.update.UpdateScheduler
+import com.example.kineto.widget.KinetoWidgetProvider
+import com.example.kineto.widget.KinetoWidgetState
 import com.example.kineto.ui.theme.KinetoTheme
 import com.example.kineto.ui.theme.LocalGroupedColors
 import com.example.kineto.viewmodel.QueueViewModel
@@ -66,11 +70,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
-        const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
+    companion object {
+        private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
+        private const val STATE_HANDLED_INTENT = "handled_intent_key"
+        const val ACTION_WIDGET_TAP_SHARE = "com.example.kineto.action.WIDGET_TAP_SHARE"
     }
 
     private var usbReceiverRegistered = false
+
+    /** Key of the share intent already consumed, so recreation cannot replay it. */
+    private var handledIntentKey: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Draw behind both system bars. The Scaffold passes the bar sizes to every
@@ -82,6 +91,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         AppPreferences.ensureLoaded(this)
+        // If Incognito is already on, remove leftover persisted history before any
+        // store reads its file back into memory.
+        PrivacyControls.ensureIncognitoCleanup(this)
         // Restores the persisted queue and re-grants access to the shared URIs.
         TransferQueueRepository.init(this)
         // Brings back the finished transfers, so "Recent" survives a restart.
@@ -99,11 +111,21 @@ class MainActivity : ComponentActivity() {
 
         // Do not start the server on a plain launch. refreshUsbState starts it only
         // when a PC data link or USB tethering is active; otherwise the user taps Start.
-        if (savedInstanceState == null) {
-            handleShareIntent(intent)
-            // Consume the share intent: Android re-delivers the original intent after a
-            // configuration change, which would enqueue the same files again.
+        handledIntentKey = savedInstanceState?.getString(STATE_HANDLED_INTENT)
+        val launchedByWidgetTap = intent?.action == ACTION_WIDGET_TAP_SHARE
+        if (launchedByWidgetTap) {
+            if (savedInstanceState == null) handleWidgetTapAction()
             setIntent(Intent(this, MainActivity::class.java))
+        } else {
+            // Handle each share intent once. A recreated activity keeps its saved
+            // handled key, while a new share intent with a different key still runs.
+            val key = intentKey(intent)
+            if (key != null && key != handledIntentKey) {
+                handleShareIntent(intent)
+                handledIntentKey = key
+                // Consume the share intent so recreation cannot enqueue it again.
+                setIntent(Intent(this, MainActivity::class.java))
+            }
         }
 
         setContent {
@@ -112,6 +134,7 @@ class MainActivity : ComponentActivity() {
             ApplyAppearance(dark = dark)
             // A long send must not stop because the screen turned off.
             val transfers by NearbyTransferManager.transfers.collectAsState()
+            val nearbySession by NearbyTransferManager.session.collectAsState()
             val busy = transfers.any { it.state == NearbyTransferManager.State.ACTIVE }
             LaunchedEffect(busy) {
                 if (busy) {
@@ -127,8 +150,11 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         QueuedItemsScreen(viewModel = viewModel)
-                        // Drawn above every tab so the share animation is never clipped.
-                        DirectionalTransferOverlay()
+                        // Drawn above every tab only while a transfer session exists, so
+                        // no heavy overlay layer is composed while the phone is idle.
+                        if (nearbySession != null) {
+                            DirectionalTransferOverlay()
+                        }
                     }
                 }
             }
@@ -156,7 +182,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Opening the app is the explicit unlock for the widget privacy state.
+        PrivacyControls.unlockSession(this)
         NearbyTransferManager.setAppVisible(true)
+        NfcTapHandshakeManager.setMainVisible(true)
         // Re-check the link when returning from tethering settings or another app.
         viewModel.refreshUsbState(this)
     }
@@ -174,17 +203,73 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        NfcTapHandshakeManager.setMainVisible(false)
         NearbyTransferManager.setAppVisible(false)
         super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        handleShareIntent(intent)
+        if (intent.action == ACTION_WIDGET_TAP_SHARE) {
+            handleWidgetTapAction()
+            setIntent(Intent(this, MainActivity::class.java))
+            return
+        }
+        val key = intentKey(intent)
+        if (key != null) {
+            // Every new share delivery is handled, even when it has the same content
+            // and MIME type as the previous share. The key only guards recreation in
+            // onCreate; it must never drop a fresh onNewIntent share.
+            setIntent(intent)
+            handleShareIntent(intent)
+            handledIntentKey = key
+        }
         // A singleTop activity receives later shares here; consume the intent so a
         // process/activity recreation cannot replay the same files.
         setIntent(Intent(this, MainActivity::class.java))
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        handledIntentKey?.let { outState.putString(STATE_HANDLED_INTENT, it) }
+    }
+
+    /** Content key for one share or widget launch intent. */
+    private fun intentKey(intent: Intent?): String? {
+        val action = intent?.action ?: return null
+        if (action == ACTION_WIDGET_TAP_SHARE) return action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
+            return null
+        }
+        val streamUris = extraStreamUris(intent).map { it.toString() }
+        val clipUris = ArrayList<String>()
+        val clipTexts = ArrayList<String>()
+        intent.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index)?.uri?.let { clipUris += it.toString() }
+                clip.getItemAt(index)?.text?.toString()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { clipTexts += it }
+            }
+        }
+        val extraText = runCatching {
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        }.getOrNull().orEmpty()
+        return ShareIntentKey.build(
+            action = action,
+            type = intent.type,
+            streamUris = streamUris,
+            clipUris = clipUris,
+            extraText = extraText,
+            clipText = clipTexts.joinToString("\u0001")
+        )
+    }
+
+    /** Widget TAP TO SHARE: one touch opens the app and arms the Tap screen. */
+    private fun handleWidgetTapAction() {
+        KinetoWidgetState.markTapArmed(this)
+        viewModel.requestTapArm()
+        KinetoWidgetProvider.requestUpdate(this, immediate = true)
     }
 
     private fun registerUsbReceiver() {
@@ -208,11 +293,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        // A real close clears both active queues. File pickers and NFC intents only
-        // pause or reuse this activity, so they do not reach this path.
-        if (isFinishing && !isChangingConfigurations) {
-            TransferQueueRepository.clear()
-        }
+        // Closing the screen must not wipe the queue; only the explicit Clear queue
+        // action clears it.
         if (usbReceiverRegistered) {
             runCatching { unregisterReceiver(usbReceiver) }
             usbReceiverRegistered = false
@@ -231,11 +313,14 @@ class MainActivity : ComponentActivity() {
             uris.forEach { uri ->
                 // Keep the grant right now: the activity may already be open, and some
                 // providers revoke temporary access as soon as this callback returns.
-                runCatching {
-                    contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
+                // Incognito skips the persisted grant so nothing is left behind.
+                if (!AppPreferences.isIncognito(this)) {
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
                 }
                 viewModel.enqueue(
                     this,
@@ -256,8 +341,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Reads EXTRA_STREAM first, then falls back to ClipData for gallery and file apps. */
-    private fun extractSharedUris(intent: Intent): List<Uri> {
+    private fun extraStreamUris(intent: Intent): List<Uri> {
         val found = LinkedHashSet<Uri>()
         val extra = runCatching { intent.extras?.get(Intent.EXTRA_STREAM) }.getOrNull()
         when (extra) {
@@ -276,6 +360,13 @@ class MainActivity : ComponentActivity() {
             }
             is String -> Uri.parse(extra)?.let { found += it }
         }
+        return found.toList()
+    }
+
+    /** Reads EXTRA_STREAM first, then falls back to ClipData for gallery and file apps. */
+    private fun extractSharedUris(intent: Intent): List<Uri> {
+        val found = LinkedHashSet<Uri>()
+        found += extraStreamUris(intent)
         if (found.isEmpty()) {
             val clip = intent.clipData
             if (clip != null) {
@@ -285,5 +376,44 @@ class MainActivity : ComponentActivity() {
             }
         }
         return found.toList()
+    }
+}
+
+/** Pure content-key helper for share intents. Unit tests cover this directly. */
+internal object ShareIntentKey {
+    private const val WIDGET_TAP = "com.example.kineto.action.WIDGET_TAP_SHARE"
+    private const val ACTION_SEND = "android.intent.action.SEND"
+    private const val ACTION_SEND_MULTIPLE = "android.intent.action.SEND_MULTIPLE"
+
+    fun normalizeUri(raw: String): String {
+        val value = raw.trim()
+        val colon = value.indexOf(':')
+        if (colon <= 0) return value
+        return value.substring(0, colon).lowercase() + value.substring(colon)
+    }
+
+    fun build(
+        action: String?,
+        type: String?,
+        streamUris: List<String>,
+        clipUris: List<String>,
+        extraText: String,
+        clipText: String
+    ): String? {
+        if (action == null) return null
+        if (action == WIDGET_TAP) return action
+        if (action != ACTION_SEND && action != ACTION_SEND_MULTIPLE) return null
+        val uris = LinkedHashSet<String>()
+        streamUris.forEach { if (it.isNotBlank()) uris += normalizeUri(it) }
+        clipUris.forEach { if (it.isNotBlank()) uris += normalizeUri(it) }
+        val texts = listOf(extraText, clipText).filter { it.isNotEmpty() }
+        val textHash = if (texts.isEmpty()) "" else sha256(texts.joinToString("\u0001"))
+        return "$action|${type.orEmpty()}|${uris.joinToString(",")}|$textHash"
+    }
+
+    private fun sha256(value: String): String {
+        val bytes = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 }

@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.repository.HistoryStore
+import com.example.kineto.transfer.TransferFormat
 import com.example.kineto.ui.components.ChevronLeft
 import com.example.kineto.ui.components.GroupSection
 import com.example.kineto.ui.components.GroupedSurface
@@ -254,7 +255,7 @@ internal fun HistoryScreen(onBack: () -> Unit) {
                                             Text(
                                                 text = directionLabel(entry.direction) + " \u00b7 " +
                                                     entry.transport + " \u00b7 " +
-                                                    humanSize(entry.sizeBytes) + " \u00b7 " +
+                                                    TransferFormat.bytes(entry.sizeBytes, "unknown size") + " \u00b7 " +
                                                     timeLabel(entry.at),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontFamily = FontFamily.Monospace,
@@ -390,10 +391,3 @@ private fun directionLabel(direction: String): String =
 private fun timeLabel(at: Long): String =
     SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(at))
 
-private fun humanSize(bytes: Long): String = when {
-    bytes <= 0 -> "unknown size"
-    bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
-    bytes >= 1_000L -> "%.1f KB".format(bytes / 1_000.0)
-    else -> "$bytes B"
-}

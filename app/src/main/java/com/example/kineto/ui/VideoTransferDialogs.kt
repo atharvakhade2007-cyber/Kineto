@@ -1,5 +1,6 @@
 package com.example.kineto.ui
 
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -25,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -44,6 +47,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.kineto.repository.PlaybackStore
 import com.example.kineto.service.ActiveVideoPlayback
 import com.example.kineto.service.VideoTransferCoordinator
+import com.example.kineto.transfer.TransferFormat
+import kotlinx.coroutines.delay
 
 /** Incoming PC video choice (Download / Play without downloading) and the live player. */
 @Composable
@@ -66,7 +71,7 @@ internal fun VideoTransferDialogs() {
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = videoSize(incoming.sizeBytes) + " from your PC",
+                        text = TransferFormat.bytes(incoming.sizeBytes) + " from your PC",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF8E8E93)
                     )
@@ -98,6 +103,9 @@ internal fun VideoTransferDialogs() {
 private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit) {
     val context = LocalContext.current
     var videoView by remember { mutableStateOf<VideoView?>(null) }
+    var playbackError by remember(playback.id) { mutableStateOf<String?>(null) }
+    var stalled by remember(playback.id) { mutableStateOf(false) }
+    var attempt by remember(playback.id) { mutableStateOf(0) }
     val playbackKey = PlaybackStore.keyFor(playback.name, playback.totalBytes)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     DisposableEffect(playback.id) {
@@ -119,6 +127,14 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
             }
             mainHandler.removeCallbacksAndMessages(null)
         }
+    }
+    // A video with its index at the end can wait a long time for the moov atom. Do not
+    // leave the user on a silent "Buffering ahead..." state forever: offer Retry/Close.
+    LaunchedEffect(playback.id, playback.bufferingAhead, playback.failed) {
+        stalled = false
+        if (!playback.bufferingAhead || playback.failed) return@LaunchedEffect
+        delay(8_000L)
+        if (playback.bufferingAhead) stalled = true
     }
     val percent = if (playback.totalBytes > 0L) {
         ((playback.bytes.coerceAtMost(playback.totalBytes) * 100L) / playback.totalBytes)
@@ -180,11 +196,15 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                         }
                     },
                     update = { view ->
-                        if (view.tag != playback.url) {
-                            view.tag = playback.url
+                        val sourceKey = playback.url + "#" + attempt
+                        if (view.tag != sourceKey) {
+                            view.tag = sourceKey
+                            playbackError = null
+                            runCatching { view.stopPlayback() }
                             view.setVideoURI(Uri.parse(playback.url))
                             view.setOnPreparedListener { player ->
                                 player.isLooping = false
+                                playbackError = null
                                 // Resume a partially watched video from the shared store.
                                 val saved = PlaybackStore.get(context, playbackKey)
                                 val durationMs = player.duration.toLong()
@@ -217,21 +237,51 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                             view.setOnCompletionListener {
                                 PlaybackStore.save(context, playbackKey, 0L, 0L)
                             }
-                            view.setOnErrorListener { _, _, _ -> true }
+                            view.setOnErrorListener { _, what, extra ->
+                                playbackError = videoErrorMessage(what, extra)
+                                true
+                            }
                         }
                     }
                 )
-                if (playback.bufferingAhead) {
-                    Box(
+                val statusText = when {
+                    playbackError != null -> playbackError
+                    playback.failed ->
+                        "The transfer stopped before this video finished. Retry or close."
+                    stalled ->
+                        "Still buffering. This video may need its index (moov) at the end " +
+                            "before it can play. Retry, or close and wait for the transfer."
+                    playback.bufferingAhead -> "Buffering ahead..."
+                    else -> null
+                }
+                if (statusText != null) {
+                    Column(
                         modifier = Modifier
                             .background(Color(0xCC000000))
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Buffering ahead...",
+                            text = statusText,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White
+                            color = Color.White,
+                            textAlign = TextAlign.Center
                         )
+                        if (playbackError != null || playback.failed || stalled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    playbackError = null
+                                    stalled = false
+                                    attempt += 1
+                                }) {
+                                    Text("Retry", color = Color.White)
+                                }
+                                TextButton(onClick = onClose) {
+                                    Text("Close", color = Color.White)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -244,15 +294,21 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                 val stats = buildString {
                     append("$percent%")
                     append(" \u00b7 ")
-                    append(videoSize(playback.bytes.coerceAtMost(playback.totalBytes)))
+                    append(TransferFormat.bytes(playback.bytes.coerceAtMost(playback.totalBytes)))
                     append(" / ")
-                    append(videoSize(playback.totalBytes))
+                    append(TransferFormat.bytes(playback.totalBytes, "unknown size"))
                     if (!playback.complete) {
                         append(" \u00b7 ")
-                        append(videoSpeed(playback.speedBps))
-                        if (playback.etaSeconds > 0L) {
+                        append(TransferFormat.perSecond(playback.speedBps))
+                        if (playback.bytes < playback.totalBytes) {
                             append(" \u00b7 ETA ")
-                            append(videoEta(playback.etaSeconds))
+                            append(
+                                if (playback.etaSeconds > 0L) {
+                                    TransferFormat.eta(playback.etaSeconds)
+                                } else {
+                                    "Calculating..."
+                                }
+                            )
                         }
                     } else {
                         append(" \u00b7 ")
@@ -280,23 +336,10 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
     }
 }
 
-private fun videoSize(bytes: Long): String = when {
-    bytes <= 0L -> "0 B"
-    bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
-    bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
-    else -> "$bytes B"
-}
-
-private fun videoSpeed(bps: Long): String {
-    if (bps <= 0L) return "0 MB/s"
-    val mb = bps / 1_000_000.0
-    return if (mb >= 10.0) "%.0f MB/s".format(mb) else "%.1f MB/s".format(mb)
-}
-
-private fun videoEta(seconds: Long): String {
-    val value = seconds.coerceAtLeast(0L)
-    val minutes = value / 60L
-    val secs = value % 60L
-    return if (minutes > 0L) "%d:%02d".format(minutes, secs) else "${secs}s"
+private fun videoErrorMessage(what: Int, extra: Int): String = when {
+    what == MediaPlayer.MEDIA_ERROR_SERVER_DIED ->
+        "The video player stopped. Retry or close."
+    extra == MediaPlayer.MEDIA_ERROR_MALFORMED ->
+        "This video is incomplete or malformed. Wait for the transfer, Retry, or close."
+    else -> "This video cannot play yet. It may be incomplete. Retry or close."
 }

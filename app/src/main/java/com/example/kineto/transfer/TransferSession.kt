@@ -17,7 +17,9 @@ data class TransferSession(
     val fileName: String,
     val deviceName: String?,
     val bytes: Long = 0L,
-    val total: Long = 0L
+    val total: Long = 0L,
+    /** Stable correlation ID shared by the transport, HUD and notifications. */
+    val correlationId: String? = null
 ) {
     enum class Phase { HANDSHAKING, FLOWING, COMPLETED, FAILED }
 

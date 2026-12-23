@@ -38,9 +38,13 @@ import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.network.UsbLink
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.privacy.PrivacyControls
 import com.example.kineto.repository.HistoryStore
 import com.example.kineto.repository.PlaybackStore
 import com.example.kineto.repository.TransferQueueRepository
+import com.example.kineto.transfer.ByteRange
+import com.example.kineto.transfer.TransferFormat
+import com.example.kineto.transfer.TransferRateWindow
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -50,6 +54,7 @@ import io.ktor.server.application.call
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.origin
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveText
 import io.ktor.server.request.uri
@@ -59,6 +64,7 @@ import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
+import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.get
 import io.ktor.server.routing.head
 import io.ktor.server.routing.post
@@ -75,9 +81,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -116,11 +124,10 @@ class KinetoServerService : Service() {
         private const val TAG = "KinetoServerService"
 
         const val PORT = 8080
-        private const val NOTIFICATION_ID = 1001
-        private const val CHANNEL_ID = "kineto_server"
 
         const val ACTION_START = "com.example.kineto.service.action.START"
         const val ACTION_STOP = "com.example.kineto.service.action.STOP"
+        const val ACTION_STOP_TRANSFER = "com.example.kineto.service.action.STOP_TRANSFER"
         const val ACTION_TURN_OFF_RECEIVING = "com.example.kineto.service.action.TURN_OFF_RECEIVING"
         const val EXTRA_ALLOW_PC = "com.example.kineto.service.extra.ALLOW_PC"
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
@@ -157,6 +164,47 @@ class KinetoServerService : Service() {
         private const val MAX_UPLOAD_BYTES = 16L * 1024 * 1024 * 1024
         private const val MIN_FREE_AFTER_UPLOAD_BYTES = 64L * 1024 * 1024
         private const val IDLE_CHECK_INTERVAL_MS = 30_000L
+        private const val STOP_GRACE_MS = 20_000L
+        private const val POST_OFFER_GRACE_MS = 30_000L
+
+        @Volatile
+        private var startInProgress = false
+
+        @Volatile
+        private var serviceBusy = false
+
+        @Volatile
+        private var runningInstance: KinetoServerService? = null
+
+        /** Hard stop for a single PC upload/download or phone-to-phone receive route. */
+        private const val PEER_RECEIVE_MAX_MS = 31 * 60_000L
+
+        /** Asks the running service to cancel its active upload or download. */
+        fun cancelActiveTransfer(context: Context) {
+            val app = context.applicationContext
+            if (!LanInbox.serverListening) return
+            val intent = Intent(app, KinetoServerService::class.java)
+                .setAction(ACTION_STOP_TRANSFER)
+            runCatching { app.startService(intent) }
+                .onFailure { Log.w(TAG, "Could not cancel the active transfer") }
+        }
+
+        /** True while the running server has a transfer or a keep-alive window. */
+        fun hasActiveWork(): Boolean =
+            runningInstance?.let { it.isBusyNow() || it.activeTransfer != null } ?: false
+
+        /** True while the server owns an incoming transfer (PC upload or phone send). */
+        fun isReceivingTransfer(): Boolean =
+            runningInstance?.activeTransfer?.let { !it.outgoing } == true
+
+        /** Re-posts the current notification from the single owner (Universal Refresh). */
+        fun resyncNotification() {
+            runningInstance?.forceResyncNotification()
+        }
+
+        /** Rebinds Ktor only when the LAN/USB address set changed. */
+        fun refreshNetworkBinding(): Boolean =
+            runningInstance?.rebindIfNetworkChanged() ?: false
 
         /** Turns the PC server on. Phone-to-phone receiving is not changed. */
         fun startPc(context: Context) {
@@ -193,12 +241,16 @@ class KinetoServerService : Service() {
             usbPromptShown = true
             val app = context.applicationContext
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Silent, low-importance channel so a USB event cannot beep during an
+                // NFC tap-to-share window.
                 val channel = NotificationChannel(
                     CHANNEL_USB_ID,
                     "Kineto USB tethering",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_LOW
                 ).apply {
                     description = "Asks to turn on USB tethering for the wired server"
+                    setSound(null, null)
+                    enableVibration(false)
                 }
                 val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 manager.createNotificationChannel(channel)
@@ -223,6 +275,7 @@ class KinetoServerService : Service() {
                 .setContentText("USB connected. Enable USB tethering to use the wired server.")
                 .setContentIntent(openTethering)
                 .setOnlyAlertOnce(true)
+                .setSilent(true)
                 .addAction(android.R.drawable.stat_notify_sync, "Retry wired server", retry)
                 .build()
             try {
@@ -264,8 +317,13 @@ class KinetoServerService : Service() {
         fun stopIfUnused(context: Context) {
             if (TransferQueueRepository.serverRunning.value) return
             if (NearbyTransferManager.isAdvertising.value) return
+            if (LanInbox.hasActiveOffers() || runningInstance?.isBusyNow() == true) {
+                runningInstance?.deferStopIfUnused()
+                return
+            }
             val app = context.applicationContext
             if (!LanInbox.serverListening) {
+                if (startInProgress) return
                 runCatching { app.stopService(Intent(app, KinetoServerService::class.java)) }
                 return
             }
@@ -292,8 +350,17 @@ class KinetoServerService : Service() {
         val name: String,
         val outgoing: Boolean,
         val totalBytes: Long,
-        val queueItemId: String? = null
+        val queueItemId: String? = null,
+        val peerReceive: Boolean = false,
+        val notificationKey: String = "",
+        val senderName: String = ""
     ) {
+        /** Set once when this transfer finishes, so a retry or finally block cannot finish twice. */
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        @Volatile
+        var cancelled = false
+
         @Volatile
         var bytes = 0L
 
@@ -309,11 +376,7 @@ class KinetoServerService : Service() {
         @Volatile
         var failed = false
 
-        @Volatile
-        var sampleAt = SystemClock.elapsedRealtime()
-
-        @Volatile
-        var sampleBytes = 0L
+        val rate = TransferRateWindow()
 
         @Volatile
         var lastQueuePush = 0L
@@ -346,9 +409,29 @@ class KinetoServerService : Service() {
     @Volatile
     private var activeTransfer: ActiveTransfer? = null
 
+    private val activeTransferLock = Any()
+
+    private val transferSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private val activeWorkCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    @Volatile
+    private var keepAliveUntil = 0L
+
+    @Volatile
+    private var deferredStop = false
+    private var deferredStopJob: Job? = null
+
+    @Volatile
+    private var lastLockRenewAt = 0L
+
     /** The port the HTTP server is really bound to. Falls back if 8080 is busy. */
     @Volatile
     private var httpPort: Int = PORT
+
+    /** Address signature the current server binding and TLS certificate were made for. */
+    @Volatile
+    private var boundAddressSignature: String = ""
 
     @Volatile
     private var lastProgressNotify = 0L
@@ -369,8 +452,11 @@ class KinetoServerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        runningInstance = this
+        ReceiverNotifications.ensureChannel(this, ReceiverNotifications.Slot.SERVER)
         AppPreferences.ensureLoaded(this)
+        // Wipe Incognito leftovers before the queue or history loads from disk.
+        PrivacyControls.ensureIncognitoCleanup(this)
         ServerAuth.pruneStored(this)
         TransferQueueRepository.init(this)
         indexHtml = loadAsset(ASSET_INDEX_HTML)
@@ -385,11 +471,19 @@ class KinetoServerService : Service() {
                     // startForegroundService() call from a tile or the app never crashes.
                     pcAllowedManually = false
                     TransferQueueRepository.setServerRunning(false)
-                    startForeground(NOTIFICATION_ID, buildNotification())
+                    enterForeground()
                     stopForeground(true)
                     stopSelf()
                 } else {
                     stopPcServer()
+                }
+                START_NOT_STICKY
+            }
+            ACTION_STOP_TRANSFER -> {
+                if (stopServerAction == null) {
+                    stopSelf()
+                } else {
+                    cancelActiveTransfer()
                 }
                 START_NOT_STICKY
             }
@@ -398,6 +492,9 @@ class KinetoServerService : Service() {
                 START_NOT_STICKY
             }
             ACTION_START -> {
+                deferredStop = false
+                deferredStopJob?.cancel()
+                deferredStopJob = null
                 if (intent.getBooleanExtra(EXTRA_ALLOW_PC, false)) {
                     pcAllowedManually = true
                     TransferQueueRepository.setServerRunning(true)
@@ -415,12 +512,23 @@ class KinetoServerService : Service() {
         }
     }
 
+        /** Enters the foreground with the fixed ID and records the posted key. */
+    private fun enterForeground() {
+        startForeground(ReceiverNotifications.SERVER_NOTIFICATION_ID, buildNotification())
+        ReceiverNotifications.noteForeground(ReceiverNotifications.Slot.SERVER, notificationKey())
+    }
+
     private fun startServer() {
         // Enter the foreground immediately so Android does not kill the service.
-        startForeground(NOTIFICATION_ID, buildNotification())
+        enterForeground()
 
         if (stopServerAction != null) return
 
+        startInProgress = true
+        deferredStop = false
+        serviceBusy = false
+        keepAliveUntil = 0L
+        activeWorkCount.set(0)
         failedAttempts.clear()
         TransferQueueRepository.setTlsError(null)
         lastActivityMs = SystemClock.elapsedRealtime()
@@ -436,10 +544,12 @@ class KinetoServerService : Service() {
             }
             httpServer.start(wait = false)
             httpPort = port
+            stopServerAction = { httpServer.stop(500, 1500) }
+            startInProgress = false
             LanInbox.noteServerStarted(port)
+            boundAddressSignature = networkSignature()
             // mDNS must advertise the real bound port, including after a fallback.
             LanDiscovery.refreshAdvertisement()
-            stopServerAction = { httpServer.stop(500, 1500) }
 
             // Both listeners stay up: the switch only chooses which link the PC
             // should open, so changing it needs no restart.
@@ -450,7 +560,7 @@ class KinetoServerService : Service() {
                     TransferQueueRepository.setTlsError(
                         "HTTPS did not start. Tap Start to try again, or turn off Use HTTPS in Settings."
                     )
-                    stopServer()
+                    stopServer(force = true)
                     return
                 }
             }
@@ -468,6 +578,7 @@ class KinetoServerService : Service() {
             startIdleWatch()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start server", e)
+            startInProgress = false
             LanInbox.noteServerStopped()
             TransferQueueRepository.setServerRunning(false)
             stopForeground(true)
@@ -490,6 +601,72 @@ class KinetoServerService : Service() {
             }
         }
         return PORT
+    }
+
+    /** Signature of the addresses the current server binding was prepared for. */
+    private fun networkSignature(): String {
+        val status = runCatching { NetworkMonitor(this).currentStatus() }.getOrNull()
+        val addresses = localAddresses().sorted().joinToString(",")
+        return "${status?.ipAddress.orEmpty()}|${status?.interfaceName.orEmpty()}|" +
+            "${status?.isUsbTethering}|$addresses"
+    }
+
+    /**
+     * Re-checks the LAN/USB address. When it changed and no work is active, Ktor is
+     * stopped and bound again so TLS and the notification carry the new address.
+     */
+    private fun rebindIfNetworkChanged(): Boolean {
+        if (stopServerAction == null) return false
+        val signature = networkSignature()
+        if (signature == boundAddressSignature) {
+            updateNotification()
+            return false
+        }
+        if (isBusyNow() || activeTransfer != null) {
+            updateNotification()
+            return false
+        }
+        // Re-check under the lifecycle lock so a transfer cannot start halfway through
+        // a rebind and get silently dropped.
+        val canRebind = synchronized(activeTransferLock) {
+            activeTransfer == null && !isBusyNow()
+        }
+        if (!canRebind) {
+            updateNotification()
+            return false
+        }
+        Log.d(TAG, "Network address changed; rebinding server")
+        deferredStop = false
+        deferredStopJob?.cancel()
+        deferredStopJob = null
+        startInProgress = false
+        serviceBusy = false
+        try {
+            stopServerAction?.invoke()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping server before rebind", e)
+        }
+        stopServerAction = null
+        try {
+            tlsRelay?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping the HTTPS relay before rebind", e)
+        }
+        tlsRelay = null
+        sslContext = null
+        certificateFingerprint = null
+        notificationJob?.cancel()
+        notificationJob = null
+        stopIdleWatch()
+        stopObservingNetwork()
+        stopPcLinkWatch()
+        // If a route raced in before the listener closed, fail it explicitly instead of
+        // clearing activeTransfer without a terminal notification.
+        failActiveTransfer("The network changed before the transfer finished.")
+        releaseLocks()
+        LanInbox.noteServerStopped()
+        startServer()
+        return true
     }
 
     /**
@@ -590,7 +767,7 @@ class KinetoServerService : Service() {
                 val minutes = AppPreferences.idleStopMinutesFor(this@KinetoServerService)
                 if (minutes <= 0) continue
                 if (!pcAllowedManually) continue
-                if (activeTransfer != null) continue
+                if (isBusyNow()) continue
                 if (lastActivityMs <= 0L) continue
                 val idleFor = SystemClock.elapsedRealtime() - lastActivityMs
                 if (idleFor >= minutes * 60_000L) {
@@ -660,20 +837,20 @@ class KinetoServerService : Service() {
      * playing a video after the phone screen turns off.
      */
     private fun acquireLocks() {
-        if (wakeLock == null) {
-            try {
-                val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
-                    ?.apply {
-                        setReferenceCounted(false)
-                        acquire(WAKE_LOCK_TIMEOUT_MS)
-                    }
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not take the wake lock", e)
+        try {
+            val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wakeLock = it }
+            if (lock != null) {
+                // A non-ref-counted lock extends its timeout when acquired again.
+                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not take the wake lock", e)
         }
-        if (wifiLock == null) {
-            try {
+        try {
+            val lock = wifiLock ?: run {
                 val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE)
                     as? WifiManager
                 @Suppress("DEPRECATION")
@@ -682,24 +859,19 @@ class KinetoServerService : Service() {
                 } else {
                     WifiManager.WIFI_MODE_FULL_HIGH_PERF
                 }
-                wifiLock = wifi?.createWifiLock(mode, WIFI_LOCK_TAG)?.apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not take the Wi-Fi lock", e)
+                wifi?.createWifiLock(mode, WIFI_LOCK_TAG)
+                    ?.apply { setReferenceCounted(false) }
+                    ?.also { wifiLock = it }
             }
+            if (lock != null && !lock.isHeld) lock.acquire()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not take the Wi-Fi lock", e)
         }
     }
 
-    /** Puts the wake lock back after its safety timeout, if the server still runs. */
+    /** Renews both transfer locks, including the wake-lock safety timeout. */
     private fun renewWakeLock() {
-        val lock = wakeLock ?: return
-        try {
-            if (!lock.isHeld) lock.acquire(WAKE_LOCK_TIMEOUT_MS)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not renew the wake lock", e)
-        }
+        acquireLocks()
     }
 
     /** Gives the battery back as soon as the server stops. */
@@ -718,44 +890,122 @@ class KinetoServerService : Service() {
         wifiLock = null
     }
 
+    /** Re-posts the current state on demand (Universal Refresh). */
+    private fun forceResyncNotification() {
+        ReceiverNotifications.resync(
+            this,
+            ReceiverNotifications.Slot.SERVER,
+            notificationKey()
+        ) { buildNotification() }
+    }
+
+    /** Stable content key so retries and duplicate callbacks cannot post the same state. */
+    private fun notificationKey(): String {
+        val transfer = activeTransfer
+        val transferPart = if (transfer == null) {
+            "none"
+        } else {
+            "${transfer.notificationKey}|${transfer.name}|${transfer.bytes}|" +
+                "${transfer.totalBytes}|${transfer.completed}|${transfer.failed}"
+        }
+        val pc = TransferQueueRepository.serverRunning.value
+        val pin = if (pc) TransferQueueRepository.sessionPin.value else ""
+        val https = AppPreferences.useHttps(this) && tlsRelay != null
+        val status = if (pc) runCatching { NetworkMonitor(this).currentStatus() }.getOrNull() else null
+        val url = if (pc) {
+            "${status?.ipAddress.orEmpty()}|${status?.isUsbTethering}|$https|" +
+                "${certificateFingerprint.orEmpty()}|${if (https) HTTPS_PORT else httpPort}"
+        } else {
+            ""
+        }
+        return "$transferPart|$pc|$pin|$url"
+    }
+
     private fun updateNotification() {
-        try {
-            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification())
-        } catch (e: SecurityException) {
-            Log.d(TAG, "Notification permission not granted", e)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not update notification", e)
+        ReceiverNotifications.post(
+            this,
+            ReceiverNotifications.Slot.SERVER,
+            notificationKey()
+        ) { buildNotification() }
+    }
+
+    private fun isBusyNow(): Boolean =
+        activeWorkCount.get() > 0 ||
+            SystemClock.elapsedRealtime() < keepAliveUntil ||
+            LanInbox.hasActiveOffers()
+
+    private fun keepAlive(ms: Long = STOP_GRACE_MS) {
+        val until = SystemClock.elapsedRealtime() + ms
+        if (until > keepAliveUntil) keepAliveUntil = until
+        serviceBusy = isBusyNow()
+        renewWakeLock()
+    }
+
+    private fun beginWork() {
+        activeWorkCount.incrementAndGet()
+        lastLockRenewAt = SystemClock.elapsedRealtime()
+        keepAlive()
+    }
+
+    private fun endWork() {
+        if (activeWorkCount.decrementAndGet() < 0) activeWorkCount.set(0)
+        keepAlive()
+        serviceBusy = isBusyNow()
+        if (deferredStop) ensureDeferredStopWatch()
+    }
+
+    private fun ensureDeferredStopWatch() {
+        if (!deferredStop || deferredStopJob?.isActive == true) return
+        deferredStopJob = serviceScope.launch {
+            while (isActive && deferredStop) {
+                delay(1_000L)
+                maybeRunDeferredStop()
+            }
         }
     }
 
+    private fun maybeRunDeferredStop() {
+        if (!deferredStop || isBusyNow()) return
+        deferredStop = false
+        deferredStopJob?.cancel()
+        deferredStopJob = null
+        serviceBusy = false
+        if (TransferQueueRepository.serverRunning.value ||
+            NearbyTransferManager.isAdvertising.value ||
+            pcAllowedManually
+        ) {
+            updateNotification()
+            return
+        }
+        stopServer(force = true)
+    }
+
     private fun beginTransfer(transfer: ActiveTransfer) {
-        activeTransfer = transfer
+        synchronized(activeTransferLock) { activeTransfer = transfer }
+        transfer.rate.reset()
         lastProgressNotify = 0L
+        ReceiverNotifications.beginTransfer(
+            ReceiverNotifications.Slot.SERVER,
+            transfer.notificationKey
+        )
+        beginWork()
         updateNotification()
     }
 
     private fun reportTransferProgress(transfer: ActiveTransfer, bytes: Long) {
+        if (transfer.cancelled) throw java.io.IOException("Transfer stopped")
         transfer.bytes = bytes
         val now = SystemClock.elapsedRealtime()
-        val dt = now - transfer.sampleAt
-        if (dt >= 200L) {
-            val delta = bytes - transfer.sampleBytes
-            if (dt > 0L && delta > 0L) {
-                val instant = delta * 1000L / dt
-                transfer.speedBps = if (transfer.speedBps <= 0L) {
-                    instant
-                } else {
-                    (transfer.speedBps * 2L + instant) / 3L
-                }
-            }
-            transfer.sampleAt = now
-            transfer.sampleBytes = bytes
-            transfer.etaSeconds = if (transfer.totalBytes > 0L && transfer.speedBps > 0L) {
-                ((transfer.totalBytes - bytes).coerceAtLeast(0L) * 1000L) / transfer.speedBps
-            } else {
-                0L
-            }
+        if (now - lastLockRenewAt >= 60_000L) {
+            lastLockRenewAt = now
+            renewWakeLock()
         }
+        val speed = transfer.rate.add(now, bytes)
+        transfer.speedBps = speed
+        transfer.etaSeconds = TransferFormat.etaSeconds(
+            (transfer.totalBytes - bytes).coerceAtLeast(0L),
+            speed
+        ) ?: 0L
         val complete = transfer.totalBytes > 0L && bytes >= transfer.totalBytes
         if (activeTransfer === transfer && (now - lastProgressNotify >= 200L || complete)) {
             lastProgressNotify = now
@@ -774,22 +1024,65 @@ class KinetoServerService : Service() {
     }
 
     private fun finishTransfer(transfer: ActiveTransfer, success: Boolean) {
-        transfer.completed = success
-        transfer.failed = !success
-        if (success) {
-            if (transfer.totalBytes > 0L) transfer.bytes = transfer.totalBytes
+        // A retry, a finally block or a second callback must not finish twice or post
+        // a second terminal notification for the same transfer.
+        if (!transfer.finished.compareAndSet(false, true)) return
+        val ok = success && !transfer.cancelled
+        transfer.completed = ok
+        transfer.failed = !ok
+        transfer.rate.reset()
+        if (ok && transfer.totalBytes > 0L) transfer.bytes = transfer.totalBytes
+        if (ok) {
             transfer.speedBps = 0L
             transfer.etaSeconds = 0L
         }
+        endWork()
         if (activeTransfer !== transfer) return
-        updateNotification()
+        ReceiverNotifications.postTerminalOnce(
+            this,
+            ReceiverNotifications.Slot.SERVER,
+            transfer.notificationKey,
+            "terminal:${transfer.notificationKey}:${if (ok) "ok" else "failed"}"
+        ) { buildNotification() }
         serviceScope.launch {
             delay(3_000L)
             if (activeTransfer === transfer) {
                 activeTransfer = null
                 updateNotification()
             }
+            if (deferredStop) ensureDeferredStopWatch()
         }
+    }
+
+    private fun cancelActiveTransfer() {
+        val transfer = activeTransfer ?: return
+        transfer.cancelled = true
+        if (transfer.peerReceive) {
+            NearbyTransferManager.finishLanReceive(false, "Transfer stopped.")
+        }
+        finishTransfer(transfer, false)
+        if (!TransferQueueRepository.serverRunning.value &&
+            !NearbyTransferManager.isAdvertising.value
+        ) {
+            deferredStop = true
+            ensureDeferredStopWatch()
+        }
+    }
+
+    /** Fails the live transfer and posts its terminal state before tearing down. */
+    private fun failActiveTransfer(note: String) {
+        val transfer = activeTransfer ?: return
+        transfer.cancelled = true
+        if (transfer.peerReceive) {
+            NearbyTransferManager.finishLanReceive(false, note)
+        }
+        finishTransfer(transfer, false)
+    }
+
+    /** Called by stopIfUnused when work must finish before the server can stop. */
+    fun deferStopIfUnused() {
+        deferredStop = true
+        ensureDeferredStopWatch()
     }
 
     /**
@@ -828,7 +1121,27 @@ class KinetoServerService : Service() {
         }
     }
 
-    private fun stopServer() {
+    private fun stopServer(force: Boolean = false) {
+        if (!force && isBusyNow()) {
+            deferredStop = true
+            serviceBusy = true
+            Log.d(TAG, "Server stop deferred while a transfer or offer is active")
+            ensureDeferredStopWatch()
+            return
+        }
+        // Give a live transfer an explicit terminal state before the socket disappears.
+        activeTransfer?.let { transfer ->
+            transfer.cancelled = true
+            if (transfer.peerReceive) {
+                NearbyTransferManager.finishLanReceive(false, "Transfer stopped.")
+            }
+            finishTransfer(transfer, false)
+        }
+        deferredStop = false
+        deferredStopJob?.cancel()
+        deferredStopJob = null
+        startInProgress = false
+        serviceBusy = false
         pcAllowedManually = false
         try {
             stopServerAction?.invoke()
@@ -844,6 +1157,7 @@ class KinetoServerService : Service() {
         tlsRelay = null
         sslContext = null
         certificateFingerprint = null
+        VideoTransferCoordinator.cleanup(applicationContext)
         notificationJob?.cancel()
         notificationJob = null
         stopIdleWatch()
@@ -916,6 +1230,25 @@ class KinetoServerService : Service() {
                 )
             }
 
+            // Public certificate fingerprint for the runtime trust indicator.
+            get("/api/cert") {
+                if (!pcBrowserAllowed()) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@get
+                }
+                if (certificateFingerprint.isNullOrBlank()) ensureCertificate()
+                val fingerprint = certificateFingerprint.orEmpty()
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondText(
+                    JSONObject()
+                        .put("available", fingerprint.isNotBlank())
+                        .put("fingerprint", fingerprint)
+                        .put("https", isHttpsRequest(call))
+                        .toString(),
+                    ContentType.Application.Json
+                )
+            }
+
             // Session state for the browser gate: authenticated or not, plus the
             // pairing options the phone currently allows.
             get("/api/auth/status") {
@@ -923,6 +1256,7 @@ class KinetoServerService : Service() {
                     call.respond(HttpStatusCode.NotFound)
                     return@get
                 }
+                if (requireHttpsForApi(call)) return@get
                 val session = ServerAuth.validate(this@KinetoServerService, tokenOf(call))
                 if (session != null) lastActivityMs = SystemClock.elapsedRealtime()
                 call.response.header(HttpHeaders.CacheControl, "no-store")
@@ -931,6 +1265,10 @@ class KinetoServerService : Service() {
                         .put("authenticated", session != null)
                         .put("mode", session?.mode ?: "")
                         .put("deviceName", deviceDisplayName(this@KinetoServerService))
+                        .put("transport", transportLabelFor(call))
+                        .put("incognito", AppPreferences.incognitoMode.value)
+                        .put("fingerprint", certificateFingerprint.orEmpty())
+                        .put("https", isHttpsRequest(call))
                         .put("expiresAt", session?.expiresAt ?: 0L)
                         .put(
                             "guestTtlMinutes",
@@ -961,20 +1299,50 @@ class KinetoServerService : Service() {
                 handleUnlock(call)
             }
 
-            // Scratchpad live channel. The upgrade is refused unless Origin and the
-            // session token pass first; this build answers authorized callers with 426
-            // so the page keeps its HTTPS-protected polling loop.
-            get("/ws") {
+            // Live state channel for the PC page. Server-Sent Events push a small tick
+            // whenever files, clipboard or scratchpad change. The page reconnects with
+            // exponential backoff and keeps only a slow safety poll.
+            get("/api/events") {
                 if (!pcBrowserAllowed()) {
-                    call.respond(HttpStatusCode.NotFound)
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
                     return@get
                 }
                 if (!authorize(call)) return@get
-                call.respondText(
-                    "Live socket is not available. Scratchpad sync stays on HTTPS polling.",
-                    status = HttpStatusCode.UpgradeRequired,
-                    contentType = ContentType.Text.Plain
-                )
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.response.header("X-Accel-Buffering", "no")
+                call.respondTextWriter(ContentType.Text.EventStream) {
+                    var lastFiles = -1L
+                    var lastClip = -1L
+                    var lastScratch = -1L
+                    var lastBeat = 0L
+                    try {
+                        while (TransferQueueRepository.serverRunning.value) {
+                            val files = TransferQueueRepository.revision
+                            val clip = ClipboardHandoff.state.value.version
+                            val scratch = AppPreferences.scratchpad.value.version
+                            if (files != lastFiles || clip != lastClip || scratch != lastScratch) {
+                                lastFiles = files
+                                lastClip = clip
+                                lastScratch = scratch
+                                write("event: sync\n")
+                                write(
+                                    "data: {\"files\":$files,\"clipboard\":$clip," +
+                                        "\"scratchpad\":$scratch}\n\n"
+                                )
+                                flush()
+                            }
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastBeat >= 15_000L) {
+                                write(": keep-alive\n\n")
+                                flush()
+                                lastBeat = now
+                            }
+                            delay(300L)
+                        }
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Live stream closed: ${e.message}")
+                    }
+                }
             }
 
             // List queued files as JSON. Cheap polling: the browser sends back the ETag.
@@ -1078,7 +1446,15 @@ class KinetoServerService : Service() {
                     )
                     return@post
                 }
-                val json = runCatching { JSONObject(call.receiveText()) }.getOrNull()
+                val capped = call.readBodyCapped(4096L)
+                if (capped.tooLarge) {
+                    call.respondText(
+                        "That playback update is too large.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val json = runCatching { JSONObject(capped.text ?: "") }.getOrNull()
                 if (json == null) {
                     call.respondText(
                         "Send a JSON playback position.",
@@ -1158,7 +1534,12 @@ class KinetoServerService : Service() {
                     return@post
                 }
                 if (!authorize(call)) return@post
-                val id = runCatching { JSONObject(call.receiveText()).optString("id") }
+                val capped = call.readBodyCapped(4096L)
+                if (capped.tooLarge) {
+                    call.respondText("That request is too large.", status = HttpStatusCode.PayloadTooLarge)
+                    return@post
+                }
+                val id = runCatching { JSONObject(capped.text ?: "").optString("id") }
                     .getOrNull().orEmpty()
                 if (id.isBlank()) {
                     call.respondText("Missing entry id.", status = HttpStatusCode.BadRequest)
@@ -1174,7 +1555,12 @@ class KinetoServerService : Service() {
                     return@post
                 }
                 if (!authorize(call)) return@post
-                val id = runCatching { JSONObject(call.receiveText()).optString("id") }
+                val capped = call.readBodyCapped(4096L)
+                if (capped.tooLarge) {
+                    call.respondText("That request is too large.", status = HttpStatusCode.PayloadTooLarge)
+                    return@post
+                }
+                val id = runCatching { JSONObject(capped.text ?: "").optString("id") }
                     .getOrNull().orEmpty()
                 val entry = HistoryStore.find(id)
                 if (entry == null) {
@@ -1344,7 +1730,15 @@ class KinetoServerService : Service() {
                     return@post
                 }
 
-                val body = call.receiveText()
+                val capped = call.readBodyCapped(ClipboardHandoff.MAX_CHARS.toLong())
+                if (capped.tooLarge) {
+                    call.respondText(
+                        "That text is too long.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val body = capped.text ?: ""
                 if (body.length > ClipboardHandoff.MAX_CHARS) {
                     call.respondText(
                         "That text is too long.",
@@ -1425,7 +1819,15 @@ class KinetoServerService : Service() {
                     )
                     return@post
                 }
-                val body = call.receiveText()
+                val capped = call.readBodyCapped(maxChars * 6L + 4096L)
+                if (capped.tooLarge) {
+                    call.respondText(
+                        "That scratchpad note is too long.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val body = capped.text ?: ""
                 if (body.length > maxChars * 6 + 4096) {
                     call.respondText(
                         "That scratchpad note is too long.",
@@ -1537,7 +1939,7 @@ class KinetoServerService : Service() {
                 )
 
                 val rangeHeader = call.request.headers[HttpHeaders.Range]
-                val range = parseRange(rangeHeader, totalSize)
+                val range = ByteRange.parse(rangeHeader, totalSize)
                 if (range == null && !rangeHeader.isNullOrBlank()) {
                     call.response.header(HttpHeaders.ContentRange, "bytes */$totalSize")
                     call.respondText(
@@ -1572,7 +1974,7 @@ class KinetoServerService : Service() {
                 }
 
                 // A long video can outlast the lock timeout, so renew it here.
-                renewWakeLock()
+                beginWork()
 
                 val contentType = try {
                     ContentType.parse(streamMimeType(item))
@@ -1607,6 +2009,8 @@ class KinetoServerService : Service() {
                     // The browser closed the player or jumped to a new position. The
                     // connection is gone, so this is normal and must not stop the server.
                     Log.d(TAG, "Playback of ${item.fileName} ended: ${e.message}")
+                } finally {
+                    endWork()
                 }
             }
 
@@ -1665,11 +2069,13 @@ class KinetoServerService : Service() {
 
                 val sharedItem = item.shared
                 TransferQueueRepository.markStatus(item.id, QueuedItem.STATUS_DOWNLOADING)
+                renewWakeLock()
                 val transfer = ActiveTransfer(
                     name = item.fileName,
                     outgoing = true,
                     totalBytes = item.sizeBytes,
-                    queueItemId = item.id
+                    queueItemId = item.id,
+                    notificationKey = "download:${item.id}:${transferSeq.incrementAndGet()}"
                 )
                 beginTransfer(transfer)
                 var completed = false
@@ -1693,7 +2099,11 @@ class KinetoServerService : Service() {
                     }
                     completed = true
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to stream ${item.fileName}", e)
+                    if (transfer.cancelled) {
+                        Log.d(TAG, "Download of ${item.fileName} stopped by user")
+                    } else {
+                        Log.e(TAG, "Failed to stream ${item.fileName}", e)
+                    }
                 }
                 finishTransfer(transfer, completed)
 
@@ -1721,7 +2131,12 @@ class KinetoServerService : Service() {
                     return@post
                 }
                 if (!authorize(call)) return@post
-                val body = runCatching { JSONObject(call.receiveText()) }.getOrNull()
+                val capped = call.readBodyCapped(4096L)
+                if (capped.tooLarge) {
+                    call.respondText("That request is too large.", status = HttpStatusCode.PayloadTooLarge)
+                    return@post
+                }
+                val body = runCatching { JSONObject(capped.text ?: "") }.getOrNull()
                 val rawName = body?.optString("name").orEmpty()
                 if (rawName.isBlank() || rawName.length > 255 ||
                     !LanInbox.isSafeIncomingName(rawName)
@@ -1742,6 +2157,7 @@ class KinetoServerService : Service() {
                 }
                 val mime = body?.optString("mime").orEmpty()
                     .ifBlank { guessMimeType(sanitizeFileName(rawName)) }
+                keepAlive(POST_OFFER_GRACE_MS)
                 val promptId = VideoTransferCoordinator.ask(
                     sanitizeFileName(rawName),
                     size,
@@ -1792,22 +2208,27 @@ class KinetoServerService : Service() {
                     )
                     return@post
                 }
-                val totalBytes = call.request.headers[HttpHeaders.ContentLength]
+                val declaredBytes = call.request.headers[HttpHeaders.ContentLength]
                     ?.toLongOrNull()
                     ?.takeIf { it > 0L }
                     ?: 0L
-                if (totalBytes > MAX_UPLOAD_BYTES) {
+                val expectedBytes = declaredBytes.takeIf { it > 0L }
+                    ?: call.request.headers["X-Kineto-Expected-Size"]
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0L }
+                    ?: 0L
+                if (expectedBytes > MAX_UPLOAD_BYTES) {
                     call.respondText(
                         "That file is too large.",
                         status = HttpStatusCode.PayloadTooLarge
                     )
                     return@post
                 }
-                if (totalBytes > 0L) {
+                if (expectedBytes > 0L) {
                     val freeBytes = runCatching {
                         StatFs(cacheDir.absolutePath).availableBytes
                     }.getOrDefault(Long.MAX_VALUE)
-                    if (totalBytes + MIN_FREE_AFTER_UPLOAD_BYTES > freeBytes) {
+                    if (expectedBytes + MIN_FREE_AFTER_UPLOAD_BYTES > freeBytes) {
                         call.respondText(
                             "Not enough free space on the phone.",
                             status = HttpStatusCode.InsufficientStorage
@@ -1826,7 +2247,7 @@ class KinetoServerService : Service() {
                         return@post
                     }
                 }
-                call.receiveVideoUpload(rawName, totalBytes, streamMode = true)
+                call.receiveVideoUpload(rawName, expectedBytes, streamMode = true)
             }
 
             // Save one file uploaded from the PC into Downloads/Kineto.
@@ -1847,22 +2268,27 @@ class KinetoServerService : Service() {
                     )
                     return@post
                 }
-                val totalBytes = call.request.headers[HttpHeaders.ContentLength]
+                val declaredBytes = call.request.headers[HttpHeaders.ContentLength]
                     ?.toLongOrNull()
                     ?.takeIf { it > 0L }
                     ?: 0L
-                if (totalBytes > MAX_UPLOAD_BYTES) {
+                val expectedBytes = declaredBytes.takeIf { it > 0L }
+                    ?: call.request.headers["X-Kineto-Expected-Size"]
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0L }
+                    ?: 0L
+                if (expectedBytes > MAX_UPLOAD_BYTES) {
                     call.respondText(
                         "That file is too large.",
                         status = HttpStatusCode.PayloadTooLarge
                     )
                     return@post
                 }
-                if (totalBytes > 0L) {
+                if (expectedBytes > 0L) {
                     val freeBytes = runCatching {
                         StatFs(filesDir.absolutePath).availableBytes
                     }.getOrDefault(Long.MAX_VALUE)
-                    if (totalBytes + MIN_FREE_AFTER_UPLOAD_BYTES > freeBytes) {
+                    if (expectedBytes + MIN_FREE_AFTER_UPLOAD_BYTES > freeBytes) {
                         call.respondText(
                             "Not enough free space on the phone.",
                             status = HttpStatusCode.InsufficientStorage
@@ -1874,7 +2300,7 @@ class KinetoServerService : Service() {
                 if (!promptId.isNullOrBlank()) {
                     when (VideoTransferCoordinator.stateOf(promptId)) {
                         "download" -> {
-                            call.receiveVideoUpload(rawName, totalBytes, streamMode = false)
+                            call.receiveVideoUpload(rawName, expectedBytes, streamMode = false)
                             return@post
                         }
                         "stream" -> {
@@ -1886,16 +2312,23 @@ class KinetoServerService : Service() {
                         }
                     }
                 }
+                renewWakeLock()
+                val uploadName = sanitizeFileName(rawName)
                 val transfer = ActiveTransfer(
-                    name = sanitizeFileName(rawName),
+                    name = uploadName,
                     outgoing = false,
-                    totalBytes = totalBytes
+                    totalBytes = expectedBytes,
+                    notificationKey = "upload:${transferSeq.incrementAndGet()}:$uploadName"
                 )
                 beginTransfer(transfer)
                 val saved = try {
                     val channel = call.receiveChannel()
-                    saveUpload(rawName) {
-                        ProgressInputStream(channel.toInputStream()) { bytes ->
+                    saveUpload(rawName, expectedSize = expectedBytes) {
+                        ProgressInputStream(
+                            channel.toInputStream(),
+                            expectedSize = expectedBytes,
+                            maxBytes = MAX_UPLOAD_BYTES
+                        ) { bytes ->
                             reportTransferProgress(transfer, bytes)
                         }
                     }
@@ -1941,14 +2374,12 @@ class KinetoServerService : Service() {
 
             // Step 1: the sending phone asks. The user answers here (or "Always accept").
             post("/api/peer/offer") {
-                if (!NearbyTransferManager.isAdvertising.value) {
-                    call.respondText(
-                        "Receiving is off on this phone.",
-                        status = HttpStatusCode.Conflict
-                    )
+                val capped = call.readBodyCapped(4096L)
+                if (capped.tooLarge) {
+                    call.respondText("That request is too large.", status = HttpStatusCode.PayloadTooLarge)
                     return@post
                 }
-                val body = runCatching { JSONObject(call.receiveText()) }.getOrNull()
+                val body = runCatching { JSONObject(capped.text ?: "") }.getOrNull()
                 val deviceName = body?.optString("deviceName").orEmpty()
                     .ifBlank { "Nearby phone" }
                     .take(40)
@@ -1956,21 +2387,48 @@ class KinetoServerService : Service() {
                 val total = body?.optLong("totalBytes", 0L) ?: 0L
                 // Persistent id of the sending phone; missing on older builds.
                 val senderId = body?.optString("instanceId").orEmpty().trim().take(128)
+                val nonce = body?.optString("nonce").orEmpty().trim().take(128)
+                // A tap offer is allowed to wake receiving for this one session even when
+                // the receiver had not tapped Receive yet. Without a valid tap nonce an
+                // off receiver keeps rejecting offers exactly as before.
+                val acceptedByNonce = NearbyTransferManager.consumeTapTrust(nonce)
+                if (!NearbyTransferManager.isAdvertising.value) {
+                    if (!acceptedByNonce) {
+                        call.respondText(
+                            "Receiving is off on this phone.",
+                            status = HttpStatusCode.Conflict
+                        )
+                        return@post
+                    }
+                    NearbyTransferManager.autoEnableTapReceive(this@KinetoServerService)
+                }
                 val id = UUID.randomUUID().toString()
+                val requestedSession = body?.optString("sessionId").orEmpty()
+                    .ifBlank { body?.optString("correlationId").orEmpty() }
+                    .trim()
+                    .take(128)
+                // Sender-generated session id shared by both phones and notifications.
+                val correlationId = requestedSession.ifBlank { id }
                 LanInbox.clearStale()
-                AppPreferences.ensureLoaded(this@KinetoServerService)
-                // A valid Kineto NFC tap arms a short trust window, so the receiving
-                // session is accepted without a prompt. A device trusted by id skips the
-                // prompt automatically. Older clients without an id keep the name rule.
-                val trustedDevice = senderId.isNotEmpty() &&
-                    AppPreferences.isTrustedDevice(this@KinetoServerService, senderId)
-                val legacyTrusted = AppPreferences.nearbyAutoAccept.value &&
-                    AppPreferences.isTrustedPeer(this@KinetoServerService, deviceName)
-                val accepted = NearbyTransferManager.isTapTrustOpen() ||
-                    trustedDevice || legacyTrusted
+                LanInbox.registerOffer(id, correlationId, count, total, deviceName)
+                // Auto-accept when the sender presents the one-time nonce from this
+                // phone's NFC/QR handshake, or when the user already tapped "Always trust"
+                // for this phone's persistent instanceId. Unknown phones still prompt.
+                val acceptedByTrust = !acceptedByNonce && senderId.isNotEmpty() &&
+                    AppPreferences.isTrustedDevice(
+                        this@KinetoServerService,
+                        senderId,
+                        LanInbox.KIND_PHONE
+                    )
+                val accepted = acceptedByNonce || acceptedByTrust
                 if (accepted) {
                     LanInbox.decide(id, true)
-                    NearbyTransferManager.beginLanReceive(deviceName, count, total)
+                    NearbyTransferManager.beginLanReceive(
+                        deviceName = deviceName,
+                        fileCount = count,
+                        totalBytes = total,
+                        correlationId = correlationId
+                    )
                 } else {
                     LanInbox.propose(
                         LanInbox.Offer(
@@ -1979,7 +2437,8 @@ class KinetoServerService : Service() {
                             fileCount = count,
                             totalBytes = total,
                             at = System.currentTimeMillis(),
-                            deviceId = senderId
+                            deviceId = senderId,
+                            correlationId = correlationId
                         )
                     )
                     // The prompt closes itself after 60 s; this also settles the offer
@@ -1989,8 +2448,13 @@ class KinetoServerService : Service() {
                         LanInbox.expireStale()
                     }
                 }
+                keepAlive(POST_OFFER_GRACE_MS)
                 call.respondText(
-                    JSONObject().put("id", id).toString(),
+                    JSONObject()
+                        .put("id", id)
+                        .put("sessionId", correlationId)
+                        .put("correlationId", correlationId)
+                        .toString(),
                     ContentType.Application.Json
                 )
             }
@@ -1998,7 +2462,9 @@ class KinetoServerService : Service() {
             // Step 2: the sender polls until the answer is in.
             get("/api/peer/offer/{id}") {
                 val id = call.parameters["id"].orEmpty()
-                val state = when (LanInbox.decision(id)) {
+                val decision = LanInbox.decision(id)
+                if (decision != null) LanInbox.touchOffer(id)
+                val state = when (decision) {
                     true -> "accepted"
                     false -> "rejected"
                     null -> "pending"
@@ -2019,6 +2485,16 @@ class KinetoServerService : Service() {
                     )
                     return@post
                 }
+                if (!LanInbox.canAcceptFile(id)) {
+                    call.respondText(
+                        JSONObject()
+                            .put("error", "This transfer already received all of its files.")
+                            .toString(),
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.Conflict
+                    )
+                    return@post
+                }
                 val rawPeerName = call.request.queryParameters["name"] ?: "received-file"
                 if (!LanInbox.isSafeIncomingName(rawPeerName)) {
                     call.respondText(
@@ -2029,22 +2505,75 @@ class KinetoServerService : Service() {
                 }
                 val name = sanitizeFileName(rawPeerName)
                 AppPreferences.ensureLoaded(this@KinetoServerService)
-                val expected = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
-                NearbyTransferManager.markLanReceiveFlowing(name, expected)
+                // Chunked uploads carry the declared size in X-Kineto-Expected-Size so
+                // the receiver can still reject a truncated file.
+                val expected = call.request.headers[HttpHeaders.ContentLength]
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                    ?: call.request.headers["X-Kineto-Expected-Size"]
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0L }
+                    ?: 0L
+                if (expected > MAX_UPLOAD_BYTES) {
+                    call.respondText(
+                        "That file is too large.",
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                if (expected > 0L) {
+                    val freeBytes = runCatching {
+                        StatFs(filesDir.absolutePath).availableBytes
+                    }.getOrDefault(Long.MAX_VALUE)
+                    if (expected + MIN_FREE_AFTER_UPLOAD_BYTES > freeBytes) {
+                        call.respondText(
+                            "Not enough free space on the phone.",
+                            status = HttpStatusCode.InsufficientStorage
+                        )
+                        return@post
+                    }
+                }
+                LanInbox.touchOffer(id)
+                val correlationId = LanInbox.correlationId(id)
+                NearbyTransferManager.markLanReceiveFlowing(name, expected, correlationId)
+                val transfer = ActiveTransfer(
+                    name = name,
+                    outgoing = false,
+                    totalBytes = expected,
+                    peerReceive = true,
+                    notificationKey = "peer:$correlationId:${transferSeq.incrementAndGet()}:$name",
+                    senderName = LanInbox.deviceName(id)
+                )
+                beginTransfer(transfer)
                 var received = 0L
                 var lastReport = 0L
-                val saved = try {
+                var lastOfferTouch = 0L
+                val receiveDeadline = SystemClock.elapsedRealtime() + PEER_RECEIVE_MAX_MS
+                val savedResult = try {
                     val result = NearbyFileStore.save(
                         this@KinetoServerService,
                         name,
-                        ProgressInputStream(call.receiveChannel().toInputStream()) { bytes ->
+                        ProgressInputStream(
+                            call.receiveChannel().toInputStream(),
+                            expectedSize = expected,
+                            maxBytes = MAX_UPLOAD_BYTES
+                        ) { bytes ->
+                            if (transfer.cancelled) throw java.io.IOException("Transfer stopped")
+                            val now = SystemClock.elapsedRealtime()
+                            if (now > receiveDeadline) {
+                                throw java.io.IOException("The upload timed out.")
+                            }
                             received = bytes
+                            reportTransferProgress(transfer, bytes)
                             // One state copy per 100 ms is enough for the HUD; the exact
                             // final value is sent below.
-                            val now = SystemClock.elapsedRealtime()
                             if (now - lastReport >= PROGRESS_INTERVAL_MS) {
                                 lastReport = now
-                                NearbyTransferManager.reportLanReceive(bytes)
+                                NearbyTransferManager.reportLanReceive(bytes, correlationId)
+                            }
+                            if (now - lastOfferTouch >= 1_000L) {
+                                lastOfferTouch = now
+                                LanInbox.touchOffer(id)
                             }
                         },
                         AppPreferences.skipIdenticalFiles.value,
@@ -2052,12 +2581,27 @@ class KinetoServerService : Service() {
                         treeUri = AppPreferences.saveTree(this@KinetoServerService)
                     )
                     // Send the exact final value, whatever the throttle did above.
-                    NearbyTransferManager.reportLanReceive(received)
+                    NearbyTransferManager.reportLanReceive(received, correlationId)
                     result
                 } catch (e: Exception) {
-                    Log.w(TAG, "Wi-Fi upload failed", e)
+                    if (transfer.cancelled) {
+                        Log.d(TAG, "Wi-Fi receive stopped by user")
+                    } else {
+                        Log.w(TAG, "Wi-Fi upload failed: ${e.message}")
+                    }
                     null
                 }
+                LanInbox.touchOffer(id)
+                val savedOk = savedResult?.let {
+                    (it.uri != null || it.skippedAsDuplicate)
+                } == true
+                if (savedOk && !transfer.cancelled) {
+                    // Count only a file that actually finished saving (or an identical
+                    // copy whose bytes were verified on disk) toward completion.
+                    LanInbox.recordReceivedFile(id, savedResult?.sizeBytes ?: received)
+                }
+                finishTransfer(transfer, savedOk && !transfer.cancelled)
+                val saved = savedResult
                 val uri = saved?.uri
                 if (uri != null) {
                     NearbyTransferManager.showMessage("Received $name over Wi-Fi")
@@ -2095,13 +2639,81 @@ class KinetoServerService : Service() {
                 }
             }
 
-            // Step 4: close the offer and settle the animation.
+            // Step 4: verify every offered file/byte arrived, then settle the animation.
             post("/api/peer/done/{id}") {
                 val id = call.parameters["id"].orEmpty()
+                val capped = call.readBodyCapped(4096L)
+                if (capped.tooLarge) {
+                    call.respondText(
+                        JSONObject().put("ok", false).put("verified", false)
+                            .put("error", "That request is too large.").toString(),
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.PayloadTooLarge
+                    )
+                    return@post
+                }
+                val body = runCatching { JSONObject(capped.text ?: "") }.getOrNull()
                 val accepted = LanInbox.decision(id) == true
+                if (!accepted) {
+                    LanInbox.forget(id)
+                    call.respondText(
+                        JSONObject().put("ok", false).put("verified", false)
+                            .put("error", "This transfer was not accepted.").toString(),
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.Conflict
+                    )
+                    return@post
+                }
+                val expectedSession = LanInbox.correlationId(id)
+                val requestedSession = body?.optString("sessionId").orEmpty().trim()
+                if (requestedSession.isNotEmpty() && expectedSession.isNotBlank() &&
+                    requestedSession != expectedSession
+                ) {
+                    LanInbox.forget(id)
+                    call.respondText(
+                        JSONObject().put("ok", false).put("verified", false)
+                            .put("error", "The transfer session did not match.").toString(),
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.Conflict
+                    )
+                    return@post
+                }
+                LanInbox.touchOffer(id)
+                val completion = LanInbox.verifyComplete(id)
                 LanInbox.forget(id)
-                if (accepted) NearbyTransferManager.finishLanReceive(true, null)
-                call.respondText("done")
+                val correlationId = expectedSession.ifBlank { id }
+                if (completion.complete) {
+                    NearbyTransferManager.finishLanReceive(true, null, correlationId)
+                    call.respondText(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("verified", true)
+                            .put("receivedFiles", completion.receivedFiles)
+                            .put("expectedFiles", completion.expectedFiles)
+                            .put("receivedBytes", completion.receivedBytes)
+                            .put("expectedBytes", completion.expectedBytes)
+                            .toString(),
+                        ContentType.Application.Json
+                    )
+                } else {
+                    val note = "The transfer did not finish: received " +
+                        "${completion.receivedFiles} of ${completion.expectedFiles} files " +
+                        "(${completion.receivedBytes} of ${completion.expectedBytes} bytes)."
+                    NearbyTransferManager.finishLanReceive(false, note, correlationId)
+                    call.respondText(
+                        JSONObject()
+                            .put("ok", false)
+                            .put("verified", false)
+                            .put("error", note)
+                            .put("receivedFiles", completion.receivedFiles)
+                            .put("expectedFiles", completion.expectedFiles)
+                            .put("receivedBytes", completion.receivedBytes)
+                            .put("expectedBytes", completion.expectedBytes)
+                            .toString(),
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.Conflict
+                    )
+                }
             }
 
             // Keyboard triage: dismiss one item from the PC section of the queue.
@@ -2111,7 +2723,12 @@ class KinetoServerService : Service() {
                     return@post
                 }
                 if (!authorize(call)) return@post
-                val id = runCatching { JSONObject(call.receiveText()).optString("id") }
+                val capped = call.readBodyCapped(4096L)
+                if (capped.tooLarge) {
+                    call.respondText("That request is too large.", status = HttpStatusCode.PayloadTooLarge)
+                    return@post
+                }
+                val id = runCatching { JSONObject(capped.text ?: "").optString("id") }
                     .getOrNull().orEmpty()
                 val item = TransferQueueRepository.queue.value.firstOrNull {
                     it.id == id && (it.source == QueuedItem.SOURCE_PC || it.shared)
@@ -2134,6 +2751,11 @@ class KinetoServerService : Service() {
                     return@post
                 }
                 if (!authorize(call)) return@post
+                val capped = call.readBodyCapped(1024L)
+                if (capped.tooLarge) {
+                    call.respondText("That request is too large.", status = HttpStatusCode.PayloadTooLarge)
+                    return@post
+                }
                 TransferQueueRepository.clearSource(QueuedItem.SOURCE_PC)
                 call.respondText("Queue cleared")
             }
@@ -2152,7 +2774,12 @@ class KinetoServerService : Service() {
     ) {
         val safeName = sanitizeFileName(rawName)
         val mime = guessMimeType(safeName)
-        val transfer = ActiveTransfer(name = safeName, outgoing = false, totalBytes = totalBytes)
+        val transfer = ActiveTransfer(
+            name = safeName,
+            outgoing = false,
+            totalBytes = totalBytes,
+            notificationKey = "video:${transferSeq.incrementAndGet()}:$safeName"
+        )
         beginTransfer(transfer)
         val handle = VideoTransferCoordinator.beginSession(
             this@KinetoServerService,
@@ -2176,6 +2803,7 @@ class KinetoServerService : Service() {
             handle.file.outputStream().use { output ->
                 val buffer = ByteArray(BUFFER_SIZE)
                 while (true) {
+                    if (transfer.cancelled) throw java.io.IOException("Transfer stopped")
                     val read = input.read(buffer)
                     if (read < 0) break
                     output.write(buffer, 0, read)
@@ -2192,12 +2820,17 @@ class KinetoServerService : Service() {
             }
             received > 0L && (totalBytes <= 0L || received >= totalBytes)
         } catch (e: Exception) {
-            Log.e(TAG, "Video upload failed", e)
+            if (transfer.cancelled) {
+                Log.d(TAG, "Video upload stopped by user")
+            } else {
+                Log.e(TAG, "Video upload failed", e)
+            }
             false
         }
-        VideoTransferCoordinator.complete(handle.id, ok, received)
-        finishTransfer(transfer, ok)
         if (!ok) {
+            VideoTransferCoordinator.complete(handle.id, false, received)
+            VideoTransferCoordinator.discardFailedFile(handle.id)
+            finishTransfer(transfer, false)
             respondText(
                 "Could not receive the video on the phone.",
                 status = HttpStatusCode.InternalServerError
@@ -2205,6 +2838,8 @@ class KinetoServerService : Service() {
             return
         }
         if (streamMode) {
+            VideoTransferCoordinator.complete(handle.id, true, received)
+            finishTransfer(transfer, true)
             respondText(
                 JSONObject().put("streamed", safeName).toString(),
                 ContentType.Application.Json
@@ -2212,19 +2847,24 @@ class KinetoServerService : Service() {
             return
         }
         val saved = try {
-            saveUpload(rawName) { handle.file.inputStream() }
+            saveUpload(rawName, expectedSize = received) { handle.file.inputStream() }
         } catch (e: Exception) {
             Log.e(TAG, "Could not save the video", e)
             null
         }
         if (saved == null) {
             VideoTransferCoordinator.complete(handle.id, false, received)
+            VideoTransferCoordinator.discardFailedFile(handle.id)
+            finishTransfer(transfer, false)
             respondText(
                 "Could not save the file on the phone.",
                 status = HttpStatusCode.InternalServerError
             )
             return
         }
+        // Publish success only after the copy in Downloads is committed.
+        VideoTransferCoordinator.complete(handle.id, true, received)
+        finishTransfer(transfer, true)
         val uploaded = QueuedItem(
             fileName = saved.name,
             mimeType = guessMimeType(saved.name),
@@ -2318,9 +2958,8 @@ class KinetoServerService : Service() {
                 ((session.expiresAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
             else -> null
         }
-        // Trusted Device uses SameSite=Strict. Ephemeral modes use Lax. No Secure flag
-        // is added behind the plain-HTTP relay, so a local IP login is never dropped;
-        // Secure is added only when Ktor itself terminates TLS.
+        // Trusted Device uses SameSite=Strict. Ephemeral modes use Lax. Secure is set
+        // for direct TLS and for requests forwarded by TlsRelay (X-Forwarded-Proto).
         val sameSite = if (session.mode == ServerAuth.MODE_TRUSTED) "Strict" else "Lax"
         val parts = mutableListOf(
             "${ServerAuth.COOKIE_NAME}=$token",
@@ -2329,7 +2968,7 @@ class KinetoServerService : Service() {
             "SameSite=$sameSite"
         )
         if (maxAge != null) parts.add("Max-Age=$maxAge")
-        if (call.request.origin.scheme.equals("https", ignoreCase = true)) {
+        if (isHttpsRequest(call)) {
             parts.add("Secure")
         }
         val existing = call.response.headers[HttpHeaders.SetCookie]
@@ -2368,7 +3007,7 @@ class KinetoServerService : Service() {
      */
     private suspend fun redirectHttpToHttps(call: ApplicationCall): Boolean {
         if (tlsRelay == null || !AppPreferences.useHttpsFor(this)) return false
-        if (call.request.origin.scheme.equals("https", ignoreCase = true)) return false
+        if (isHttpsRequest(call)) return false
         val hostHeader = call.request.headers[HttpHeaders.Host]?.trim().orEmpty()
         if (hostHeader.isEmpty()) return false
         val host = if (hostHeader.startsWith("[")) {
@@ -2382,8 +3021,76 @@ class KinetoServerService : Service() {
         return true
     }
 
+    private fun isLoopbackHost(host: String): Boolean =
+        host == "127.0.0.1" || host == "::1" || host == "localhost"
+
+    /** True for direct TLS or a request forwarded by the local HTTPS relay. */
+    private fun isHttpsRequest(call: ApplicationCall): Boolean =
+        call.request.origin.scheme.equals("https", ignoreCase = true) ||
+            (isLoopbackHost(call.request.origin.remoteHost) &&
+                call.request.headers["X-Forwarded-Proto"]?.equals("https", ignoreCase = true) == true)
+
+    /**
+     * When HTTPS is active, plain HTTP API calls are redirected (GET/HEAD) or
+     * rejected. Phone-to-phone /api/peer routes stay on plain HTTP by design.
+     */
+    private suspend fun requireHttpsForApi(call: ApplicationCall): Boolean {
+        if (tlsRelay == null || !AppPreferences.useHttpsFor(this)) return false
+        if (isHttpsRequest(call)) return false
+        val path = call.request.uri.substringBefore('?')
+        if (!path.startsWith("/api/") || path.startsWith("/api/peer/")) return false
+        val method = call.request.httpMethod.value.uppercase()
+        if (method == "GET" || method == "HEAD") {
+            val hostHeader = call.request.headers[HttpHeaders.Host]?.trim().orEmpty()
+            if (hostHeader.isNotEmpty()) {
+                val host = if (hostHeader.startsWith("[")) {
+                    hostHeader.substringBefore("]") + "]"
+                } else {
+                    hostHeader.substringBefore(':')
+                }
+                val port = hostHeader.substringAfter(':', "").toIntOrNull()
+                if (port != HTTPS_PORT) {
+                    call.respondRedirect(
+                        "https://$host:$HTTPS_PORT${call.request.uri}",
+                        permanent = false
+                    )
+                    return true
+                }
+            }
+        }
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.respondText(
+            "Use the HTTPS link for API calls.",
+            status = HttpStatusCode.UpgradeRequired
+        )
+        return true
+    }
+
+    /** Byte-capped request body read that also works for chunked requests. */
+    private class CappedBody(val text: String?, val tooLarge: Boolean)
+
+    private suspend fun ApplicationCall.readBodyCapped(maxBytes: Long): CappedBody {
+        return try {
+            val input = receiveChannel().toInputStream()
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) return CappedBody(null, tooLarge = true)
+                out.write(buffer, 0, read)
+            }
+            CappedBody(out.toString("UTF-8"), tooLarge = false)
+        } catch (e: Exception) {
+            CappedBody(null, tooLarge = false)
+        }
+    }
+
     /** Session token check used by every protected PC route and WebSocket upgrade. */
     private suspend fun authorize(call: ApplicationCall): Boolean {
+        if (requireHttpsForApi(call)) return false
         if (!originAllowed(call)) {
             call.respondText("Cross-origin request blocked.", status = HttpStatusCode.Forbidden)
             return false
@@ -2402,8 +3109,36 @@ class KinetoServerService : Service() {
         return clean.takeIf { it.length == 4 && it.all { ch -> ch in '0'..'9' } }
     }
 
+    private fun transportLabelFor(call: ApplicationCall): String {
+        val remote = call.request.origin.remoteHost
+        if (isLoopbackHost(remote)) return "USB (ADB reverse)"
+        val host = call.request.headers[HttpHeaders.Host]
+            ?.substringBefore(':')
+            ?.trim('[', ']')
+            .orEmpty()
+        val status = runCatching { NetworkMonitor(this).currentStatus() }.getOrNull()
+        return if (status?.isUsbTethering == true &&
+            (host.isEmpty() || host == status.ipAddress)
+        ) {
+            "USB tether"
+        } else {
+            "Wi-Fi/LAN"
+        }
+    }
+
     private fun clientAddress(call: ApplicationCall): String = try {
-        call.request.origin.remoteHost
+        val remote = call.request.origin.remoteHost
+        val loopback = isLoopbackHost(remote)
+        // Only trust X-Forwarded-For when the hop is the local HTTPS relay.
+        val forwarded = if (loopback) {
+            call.request.headers["X-Forwarded-For"]
+                ?.substringBefore(',')
+                ?.trim()
+                .orEmpty()
+        } else {
+            ""
+        }
+        forwarded.ifEmpty { remote }
     } catch (e: Exception) {
         "unknown"
     }
@@ -2442,6 +3177,7 @@ class KinetoServerService : Service() {
      * 401 wrong PIN, 403 origin or phone denial, 429 rate limited.
      */
     private suspend fun handleUnlock(call: ApplicationCall) {
+        if (requireHttpsForApi(call)) return
         if (!pcBrowserAllowed()) {
             respondJson(call, HttpStatusCode.NotFound, JSONObject().put("ok", false).put("error", "server_off"))
             return
@@ -2455,7 +3191,12 @@ class KinetoServerService : Service() {
             respondJson(call, HttpStatusCode.PayloadTooLarge, JSONObject().put("ok", false).put("error", "too_large"))
             return
         }
-        val body = runCatching { JSONObject(call.receiveText()) }.getOrNull()
+        val capped = call.readBodyCapped(8 * 1024L)
+        if (capped.tooLarge) {
+            respondJson(call, HttpStatusCode.PayloadTooLarge, JSONObject().put("ok", false).put("error", "too_large"))
+            return
+        }
+        val body = runCatching { JSONObject(capped.text ?: "") }.getOrNull()
         if (body == null) {
             Log.w(TAG, "Unlock rejected: malformed request")
             respondJson(call, HttpStatusCode.BadRequest, JSONObject().put("ok", false).put("error", "malformed_request").put("message", "Send a JSON body."))
@@ -2680,12 +3421,18 @@ class KinetoServerService : Service() {
         return out.toByteArray()
     }
 
-    private fun humanSize(bytes: Long): String = when {
-        bytes <= 0L -> "0 B"
-        bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
-        bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
-        bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
-        else -> "$bytes B"
+    /** Final status derived from progress as well as the stored flag. */
+    private fun effectiveStatus(item: QueuedItem): String {
+        if (QueuedItem.isActive(item.status) && item.sizeBytes > 0L &&
+            item.bytesTransferred >= item.sizeBytes
+        ) {
+            return if (item.shared && item.pcSent) {
+                QueuedItem.STATUS_SENT
+            } else {
+                QueuedItem.STATUS_COMPLETED
+            }
+        }
+        return item.status
     }
 
     /** Minimal JSON encoder so we do not need a serialization plugin. */
@@ -2713,8 +3460,10 @@ class KinetoServerService : Service() {
                 "\"fileName\":\"${escape(item.fileName)}\"," +
                 "\"mimeType\":\"${escape(item.mimeType)}\"," +
                 "\"sizeBytes\":${item.sizeBytes}," +
-                "\"status\":\"${escape(item.status)}\"," +
+                "\"totalBytes\":${item.sizeBytes}," +
+                "\"status\":\"${escape(effectiveStatus(item))}\"," +
                 "\"bytesTransferred\":${item.bytesTransferred}," +
+                "\"bytesSent\":${item.bytesTransferred}," +
                 "\"speedBps\":${item.speedBps}," +
                 "\"etaSeconds\":${item.etaSeconds}," +
                 "\"shared\":${item.shared}," +
@@ -2750,35 +3499,6 @@ class KinetoServerService : Service() {
         }
     }
 
-    /**
-     * Reads a "bytes=start-end" header. Returns null when there is no usable range,
-     * which the caller answers with 200 or 416.
-     */
-    private fun parseRange(header: String?, totalSize: Long): Pair<Long, Long>? {
-        if (header.isNullOrBlank()) return null
-        val value = header.trim()
-        if (!value.startsWith("bytes=", ignoreCase = true)) return null
-        val spec = value.substring(6).substringBefore(',').trim()
-        val dash = spec.indexOf('-')
-        if (dash < 0) return null
-        val startText = spec.substring(0, dash).trim()
-        val endText = spec.substring(dash + 1).trim()
-
-        if (startText.isEmpty()) {
-            // "bytes=-500" means the last 500 bytes.
-            val suffix = endText.toLongOrNull() ?: return null
-            if (suffix <= 0L) return null
-            val start = (totalSize - suffix).coerceAtLeast(0L)
-            return start to (totalSize - 1L)
-        }
-
-        val start = startText.toLongOrNull() ?: return null
-        if (start < 0L || start >= totalSize) return null
-        val end = if (endText.isEmpty()) totalSize - 1L else endText.toLongOrNull() ?: return null
-        if (end < start) return null
-        return start to end.coerceAtMost(totalSize - 1L)
-    }
-
     /** skip() may move fewer bytes than asked, so loop until the position is right. */
     private fun skipFully(input: InputStream, count: Long) {
         var remaining = count
@@ -2812,7 +3532,11 @@ class KinetoServerService : Service() {
      * external download folder on older releases, where writing public Downloads needs
      * a storage permission.
      */
-    private fun saveUpload(rawName: String, open: () -> InputStream): SavedUpload? {
+    private fun saveUpload(
+        rawName: String,
+        expectedSize: Long = 0L,
+        open: () -> InputStream
+    ): SavedUpload? {
         if (!LanInbox.isSafeIncomingName(rawName)) return null
         val name = sanitizeFileName(rawName)
         val mime = guessMimeType(name)
@@ -2841,25 +3565,45 @@ class KinetoServerService : Service() {
                     attempt++
                 }
                 val target = uri ?: return null
-                val written = try {
+                val written: Long? = try {
                     contentResolver.openOutputStream(target)?.use { output ->
-                        open().use { input -> input.copyTo(output, BUFFER_SIZE) }
-                    } != null
+                        open().use { input ->
+                            copyUpload(input, output, expectedSize)
+                        }
+                    }
                 } catch (e: Exception) {
                     Log.e(TAG, "Could not write $name", e)
-                    false
+                    null
                 }
-                if (!written) {
-                    contentResolver.delete(target, null, null)
+                if (written == null || written <= 0L ||
+                    (expectedSize > 0L && written != expectedSize)
+                ) {
+                    runCatching { contentResolver.delete(target, null, null) }
                     return null
                 }
-                contentResolver.update(
-                    target,
-                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                    null,
-                    null
-                )
-                SavedUpload(displayName, target, fileSize(target, 0L))
+                // Clear IS_PENDING only after the full body is on disk. A failed commit
+                // removes the hidden row so no partial file stays behind.
+                val committed = try {
+                    contentResolver.update(
+                        target,
+                        ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                        null,
+                        null
+                    ) > 0
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not commit $displayName", e)
+                    false
+                }
+                if (!committed) {
+                    runCatching { contentResolver.delete(target, null, null) }
+                    return null
+                }
+                val persisted = fileSize(target, written)
+                if (persisted <= 0L || (expectedSize > 0L && persisted != expectedSize)) {
+                    runCatching { contentResolver.delete(target, null, null) }
+                    return null
+                }
+                SavedUpload(displayName, target, persisted)
             } else {
                 val baseDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
                 val dir = if (AppPreferences.autoOrganizeFiles(this)) {
@@ -2873,15 +3617,30 @@ class KinetoServerService : Service() {
                 // Write to a .part file first, so a dropped transfer leaves no corrupt file.
                 val part = File(dir, ".${finalFile.name}.part")
                 try {
-                    part.outputStream().use { output ->
-                        open().use { input -> input.copyTo(output, BUFFER_SIZE) }
+                    val written = part.outputStream().use { output ->
+                        open().use { input ->
+                            copyUpload(input, output, expectedSize)
+                        }
+                    }
+                    if (written <= 0L) {
+                        part.delete()
+                        return null
                     }
                     if (!part.renameTo(finalFile)) {
                         part.copyTo(finalFile, overwrite = true)
                         part.delete()
                     }
+                    val persisted = finalFile.length()
+                    if (persisted <= 0L || persisted != written ||
+                        (expectedSize > 0L && persisted != expectedSize)
+                    ) {
+                        part.delete()
+                        finalFile.delete()
+                        return null
+                    }
                 } catch (e: Exception) {
                     part.delete()
+                    finalFile.delete()
                     throw e
                 }
                 SavedUpload(finalFile.name, Uri.fromFile(finalFile), finalFile.length())
@@ -2933,27 +3692,61 @@ class KinetoServerService : Service() {
     /** Counts bytes as the upload is saved so the notification can show progress. */
     private class ProgressInputStream(
         input: InputStream,
+        private val expectedSize: Long = 0L,
+        private val maxBytes: Long = Long.MAX_VALUE,
         private val onBytes: (Long) -> Unit
     ) : FilterInputStream(input) {
         private var total = 0L
 
+        private fun track(count: Long) {
+            total += count
+            if (total > maxBytes) {
+                throw java.io.IOException("Upload exceeds the size limit")
+            }
+            if (expectedSize > 0L && total > expectedSize) {
+                throw java.io.IOException("Upload is larger than declared")
+            }
+            onBytes(total)
+        }
+
         override fun read(): Int {
             val byte = super.read()
-            if (byte >= 0) {
-                total++
-                onBytes(total)
-            }
+            if (byte >= 0) track(1L)
             return byte
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             val read = super.read(buffer, offset, length)
-            if (read > 0) {
-                total += read
-                onBytes(total)
-            }
+            if (read > 0) track(read.toLong())
             return read
         }
+    }
+
+    /**
+     * Copies an upload and fails on empty, short or oversized bodies. Returns the
+     * exact number of bytes written.
+     */
+    private fun copyUpload(input: InputStream, output: OutputStream, expectedSize: Long): Long {
+        val buffer = ByteArray(BUFFER_SIZE)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read == 0) continue
+            total += read
+            if (expectedSize > 0L && total > expectedSize) {
+                throw java.io.IOException("Upload is larger than declared")
+            }
+            output.write(buffer, 0, read)
+        }
+        output.flush()
+        if (total <= 0L) {
+            throw java.io.IOException("Empty upload")
+        }
+        if (expectedSize > 0L && total != expectedSize) {
+            throw java.io.IOException("Incomplete upload: $total of $expectedSize bytes")
+        }
+        return total
     }
 
     private fun loadAsset(name: String): String? = try {
@@ -3100,20 +3893,6 @@ class KinetoServerService : Service() {
         }
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Kineto Server",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Shows the file sharing server address and PIN"
-            }
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
-        }
-    }
-
     private fun buildNotification(): Notification {
         val openApp = PendingIntent.getActivity(
             this,
@@ -3133,16 +3912,39 @@ class KinetoServerService : Service() {
             Intent(this, KinetoServerService::class.java).setAction(ACTION_TURN_OFF_RECEIVING),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val stopTransferIntent = PendingIntent.getService(
+            this,
+            5,
+            Intent(this, KinetoServerService::class.java).setAction(ACTION_STOP_TRANSFER),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val pcOn = TransferQueueRepository.serverRunning.value
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(
+            this,
+            ReceiverNotifications.Slot.SERVER.channelId
+        )
             .setSmallIcon(com.example.kineto.R.drawable.ic_stat_kineto)
             .setColor(0xFFFFFFFF.toInt())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(openApp)
-        if (pcOn) {
+        val transfer = activeTransfer
+        val transferRunning = transfer != null && !transfer.completed && !transfer.failed
+        if (transferRunning) {
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Stop",
+                stopTransferIntent
+            )
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                if (pcOn) "Stop server" else "Turn off",
+                if (pcOn) stopIntent else turnOffReceiveIntent
+            )
+        } else if (pcOn) {
             builder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 "Stop server",
@@ -3156,19 +3958,26 @@ class KinetoServerService : Service() {
             )
         }
 
-        val transfer = activeTransfer
         if (transfer != null) {
             val percent = if (transfer.totalBytes > 0L) {
                 ((transfer.bytes * 100L) / transfer.totalBytes).toInt().coerceIn(0, 100)
             } else {
                 0
             }
+            val peerName = transfer.senderName.trim().ifBlank { "Kineto phone" }
             val title = when {
                 transfer.failed -> "Transfer failed"
                 transfer.completed ->
-                    if (transfer.outgoing) "File sent to PC" else "File received from PC"
+                    if (transfer.outgoing) {
+                        "File sent to PC"
+                    } else if (transfer.peerReceive) {
+                        "File received from $peerName"
+                    } else {
+                        "File received from PC"
+                    }
 
                 transfer.outgoing -> "Sending to PC"
+                transfer.peerReceive -> "Receiving from $peerName"
                 else -> "Receiving from PC"
             }
             val text = when {
@@ -3182,16 +3991,18 @@ class KinetoServerService : Service() {
 
                 transfer.totalBytes > 0L -> buildString {
                     append("${transfer.name} · $percent% · ")
-                    append("${humanSize(transfer.bytes)} of ${humanSize(transfer.totalBytes)}")
+                    append("${TransferFormat.bytes(transfer.bytes)} of ${TransferFormat.bytes(transfer.totalBytes)}")
                     if (transfer.speedBps > 0L) {
-                        append(" · ${humanSize(transfer.speedBps)}/s")
+                        append(" · ${TransferFormat.perSecond(transfer.speedBps)}")
                     }
                     if (transfer.etaSeconds > 0L) {
-                        append(" · ETA ${transfer.etaSeconds}s")
+                        append(" · ETA ${TransferFormat.eta(transfer.etaSeconds)}")
+                    } else if (transfer.bytes < transfer.totalBytes && !transfer.completed) {
+                        append(" · ETA Calculating...")
                     }
                 }
 
-                else -> "${transfer.name} · ${humanSize(transfer.bytes)}"
+                else -> "${transfer.name} · ${TransferFormat.bytes(transfer.bytes)}"
             }
             builder
                 .setContentTitle(title)
@@ -3205,12 +4016,14 @@ class KinetoServerService : Service() {
                 else -> builder.setProgress(100, percent, false)
             }
         } else if (!pcOn) {
+            val waitingForTapChoice = NearbyTransferManager.isTapChoicePending()
+            val idleText = if (waitingForTapChoice) "Tap to share" else "Receiving on"
             builder
                 .setContentTitle("Kineto")
-                .setContentText("Receiving on")
+                .setContentText(idleText)
                 .setStyle(
                     NotificationCompat.BigTextStyle()
-                        .bigText("Kineto\nReceiving on")
+                        .bigText("Kineto\n$idleText")
                 )
                 .setProgress(0, 0, false)
         } else {
@@ -3238,24 +4051,58 @@ class KinetoServerService : Service() {
                 .setProgress(0, 0, false)
         }
 
+        // Never show the raw PIN on the lock screen; use a redacted public copy.
+        val publicVersion = NotificationCompat.Builder(
+            this,
+            ReceiverNotifications.Slot.SERVER.channelId
+        )
+            .setSmallIcon(com.example.kineto.R.drawable.ic_stat_kineto)
+            .setColor(0xFFFFFFFF.toInt())
+            .setContentTitle("Kineto")
+            .setContentText("Open Kineto to see the connection details.")
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+        builder.setPublicVersion(publicVersion)
         return builder.build()
     }
 
     override fun onDestroy() {
+        if (runningInstance === this) runningInstance = null
         try {
             stopServerAction?.invoke()
         } catch (_: Exception) {
         }
         stopServerAction = null
+        deferredStop = false
+        deferredStopJob?.cancel()
+        deferredStopJob = null
+        startInProgress = false
+        serviceBusy = false
+        try {
+            tlsRelay?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping the HTTPS relay", e)
+        }
+        tlsRelay = null
         notificationJob?.cancel()
         notificationJob = null
         stopIdleWatch()
         stopObservingNetwork()
         stopPcLinkWatch()
+        activeTransfer?.let { transfer ->
+            transfer.cancelled = true
+            if (transfer.peerReceive) {
+                NearbyTransferManager.finishLanReceive(false, "Transfer stopped.")
+            }
+            finishTransfer(transfer, false)
+        }
         activeTransfer = null
+        activeWorkCount.set(0)
         releaseLocks()
         ServerAuth.revokeEphemeral()
         LanInbox.noteServerStopped()
+        runCatching { VideoTransferCoordinator.cleanup(applicationContext) }
         serviceScope.cancel()
         TransferQueueRepository.setServerRunning(false)
         super.onDestroy()

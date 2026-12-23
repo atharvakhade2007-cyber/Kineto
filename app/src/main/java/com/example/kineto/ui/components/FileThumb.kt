@@ -57,6 +57,11 @@ import kotlinx.coroutines.withContext
  */
 private val thumbCache = LruCache<String, Bitmap>(64)
 
+/** Drops every decoded preview from memory, used when Incognito turns on. */
+internal fun clearThumbCache() {
+    thumbCache.evictAll()
+}
+
 private fun loadThumb(context: Context, uri: Uri, mimeType: String, fileName: String, px: Int): Bitmap? {
     val key = "$uri|$px"
     // Incognito leaves no decoded thumbnails in memory: drop what is cached and do not

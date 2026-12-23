@@ -2,6 +2,7 @@ package com.example.kineto.network
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.kineto.prefs.AppPreferences
@@ -109,7 +110,8 @@ object LanInbox {
         val fileCount: Int,
         val totalBytes: Long,
         val at: Long,
-        val deviceId: String = ""
+        val deviceId: String = "",
+        val correlationId: String = ""
     )
 
     /**
@@ -124,7 +126,23 @@ object LanInbox {
         val fileCount: Int = 0,
         val totalBytes: Long = 0L,
         val at: Long,
-        val expiresAt: Long
+        val expiresAt: Long,
+        val correlationId: String = ""
+    )
+
+    data class OfferMeta(
+        val correlationId: String,
+        val fileCount: Int,
+        val totalBytes: Long,
+        val deviceName: String = ""
+    )
+
+    data class OfferCompletion(
+        val complete: Boolean,
+        val receivedFiles: Int,
+        val expectedFiles: Int,
+        val receivedBytes: Long,
+        val expectedBytes: Long
     )
 
     private const val OFFER_LIFETIME_MS = 120_000L
@@ -139,6 +157,111 @@ object LanInbox {
 
     private val answers = ConcurrentHashMap<String, Boolean>()
     private val askedAt = ConcurrentHashMap<String, Long>()
+    private val offerActivity = ConcurrentHashMap<String, Long>()
+    private val offerMeta = ConcurrentHashMap<String, OfferMeta>()
+    private val offerProgress = ConcurrentHashMap<String, OfferProgress>()
+    private class OfferProgress(var files: Int = 0, var bytes: Long = 0L)
+    private val serverStartedListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    /** Registers the expected shape and shared correlation ID of a new phone offer. */
+    fun registerOffer(
+        id: String,
+        correlationId: String,
+        fileCount: Int,
+        totalBytes: Long,
+        deviceName: String = ""
+    ) {
+        if (id.isBlank()) return
+        val now = System.currentTimeMillis()
+        offerMeta[id] = OfferMeta(
+            correlationId = correlationId.ifBlank { id },
+            fileCount = fileCount.coerceAtLeast(1),
+            totalBytes = totalBytes.coerceAtLeast(0L),
+            deviceName = deviceName.trim().take(80)
+        )
+        offerProgress.putIfAbsent(id, OfferProgress())
+        offerActivity[id] = now
+    }
+
+    fun correlationId(id: String): String = offerMeta[id]?.correlationId ?: id
+
+    /** Display name of the phone that made this offer, for phone-to-phone notifications. */
+    fun deviceName(id: String): String = offerMeta[id]?.deviceName.orEmpty()
+
+    /** True when another file is still expected for this accepted offer. */
+    fun canAcceptFile(id: String): Boolean {
+        val meta = offerMeta[id] ?: return true
+        val progress = offerProgress[id] ?: OfferProgress()
+        return progress.files < meta.fileCount
+    }
+
+    /** Counts one verified saved file/duplicate against the offer. */
+    fun recordReceivedFile(id: String, bytes: Long) {
+        val progress = offerProgress.computeIfAbsent(id) { OfferProgress() }
+        synchronized(progress) {
+            progress.files += 1
+            progress.bytes += bytes.coerceAtLeast(0L)
+        }
+        offerActivity[id] = System.currentTimeMillis()
+    }
+
+    /** Verifies that every offered file and byte actually arrived before success. */
+    fun verifyComplete(id: String): OfferCompletion {
+        val meta = offerMeta[id]
+        val progress = offerProgress[id]
+        val receivedFiles: Int
+        val receivedBytes: Long
+        if (progress != null) {
+            synchronized(progress) {
+                receivedFiles = progress.files
+                receivedBytes = progress.bytes
+            }
+        } else {
+            receivedFiles = 0
+            receivedBytes = 0L
+        }
+        val expectedFiles = meta?.fileCount ?: 0
+        val expectedBytes = meta?.totalBytes ?: 0L
+        val complete = receivedFiles > 0 &&
+            (expectedFiles <= 0 || receivedFiles >= expectedFiles) &&
+            (expectedBytes <= 0L || receivedBytes >= expectedBytes)
+        return OfferCompletion(
+            complete = complete,
+            receivedFiles = receivedFiles,
+            expectedFiles = expectedFiles,
+            receivedBytes = receivedBytes,
+            expectedBytes = expectedBytes
+        )
+    }
+
+    /** Lets discovery advertise only after the real listening port is known. */
+    fun addServerStartedListener(listener: () -> Unit) {
+        if (listener !in serverStartedListeners) serverStartedListeners.add(listener)
+    }
+
+    fun removeServerStartedListener(listener: () -> Unit) {
+        serverStartedListeners.remove(listener)
+    }
+
+    /** Refreshes the post-offer and retry window for [id]. */
+    fun touchOffer(id: String) {
+        if (id.isBlank()) return
+        if (answers.containsKey(id) || offerActivity.containsKey(id) || offerMeta.containsKey(id)) {
+            offerActivity[id] = System.currentTimeMillis()
+        }
+    }
+
+    /** True while a prompt is open or an accepted offer is still in its retry window. */
+    fun hasActiveOffers(): Boolean {
+        val now = System.currentTimeMillis()
+        val promptOpen = synchronized(promptLock) {
+            pendingPrompts.values.any { it.expiresAt > now }
+        }
+        if (promptOpen) return true
+        return answers.entries.any { (id, accepted) ->
+            accepted && now - (offerActivity[id] ?: 0L) < OFFER_LIFETIME_MS
+        }
+    }
 
     /** Called by [KinetoServerService] once its socket is bound on [LISTEN_HOST]. */
     fun noteServerStarted(port: Int = DEFAULT_PORT) {
@@ -146,20 +269,45 @@ object LanInbox {
         _activePort.value = port
         serverListening = true
         Log.d(TAG, "Receiver server listening on $LISTEN_HOST:$port")
+        serverStartedListeners.forEach { listener ->
+            runCatching { listener() }
+        }
     }
 
     /** Called when the server stops, so callers know the socket is gone. */
     fun noteServerStopped() {
         serverListening = false
+        activePort = DEFAULT_PORT
+        _activePort.value = DEFAULT_PORT
         synchronized(promptLock) {
-            val iterator = pendingPrompts.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                askedAt.putIfAbsent(entry.key, entry.value.at)
-                answers[entry.key] = false
+            pendingPrompts.values.forEach { prompt ->
+                askedAt.putIfAbsent(prompt.id, prompt.at)
+                answers[prompt.id] = false
             }
-            _trustPrompt.value = pendingPrompts.values.firstOrNull()
+            pendingPrompts.clear()
+            _trustPrompt.value = null
         }
+        // Accepted offers and their metadata cannot receive files after the server stops.
+        for (id in answers.keys.toList()) {
+            if (answers[id] == true) forget(id)
+        }
+        offerMeta.clear()
+        offerProgress.clear()
+        offerActivity.clear()
+    }
+
+    /** Waits briefly for the receiver socket to publish its real port. */
+    fun awaitServerListening(timeoutMs: Long): Boolean {
+        if (serverListening) return true
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (!serverListening && SystemClock.elapsedRealtime() < deadline) {
+            try {
+                Thread.sleep(25L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        return serverListening
     }
 
     /**
@@ -178,8 +326,16 @@ object LanInbox {
     }
 
     fun propose(offer: Offer) {
-        askedAt[offer.id] = offer.at
         val now = System.currentTimeMillis()
+        askedAt[offer.id] = offer.at
+        offerActivity[offer.id] = now
+        registerOffer(
+            offer.id,
+            offer.correlationId,
+            offer.fileCount,
+            offer.totalBytes,
+            offer.deviceName
+        )
         val prompt = TrustPrompt(
             id = offer.id,
             deviceId = offer.deviceId,
@@ -188,7 +344,8 @@ object LanInbox {
             fileCount = offer.fileCount,
             totalBytes = offer.totalBytes,
             at = now,
-            expiresAt = now + TRUST_WINDOW_MS
+            expiresAt = now + TRUST_WINDOW_MS,
+            correlationId = offer.correlationId.ifBlank { offer.id }
         )
         synchronized(promptLock) {
             pendingPrompts[prompt.id] = prompt
@@ -200,8 +357,10 @@ object LanInbox {
     fun decide(id: String, accepted: Boolean) {
         // An offer that was auto-accepted never went through propose(), so it still
         // needs a timestamp or decision() would treat it as unknown.
-        askedAt.putIfAbsent(id, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        askedAt.putIfAbsent(id, now)
         answers[id] = accepted
+        offerActivity[id] = now
         synchronized(promptLock) {
             pendingPrompts.remove(id)
             _trustPrompt.value = pendingPrompts.values.firstOrNull()
@@ -244,19 +403,23 @@ object LanInbox {
         return AppPreferences.isTrustedDevice(context, id)
     }
 
-    /** Drops prompts whose 60-second window ran out. */
+    /**
+     * Drops stale offers. Accepted offers also expire when the sender stops polling or
+     * streaming bytes, so a dead sender cannot keep the server busy forever.
+     */
     fun expireStale() {
         synchronized(promptLock) { syncPromptLocked() }
         val now = System.currentTimeMillis()
         for (id in askedAt.keys.toList()) {
-            val asked = askedAt[id] ?: continue
-            if (now - asked > OFFER_LIFETIME_MS) forget(id)
+            val last = maxOf(askedAt[id] ?: 0L, offerActivity[id] ?: 0L)
+            if (now - last > OFFER_LIFETIME_MS) forget(id)
         }
     }
 
     fun decision(id: String): Boolean? {
         val asked = askedAt[id] ?: return null
-        if (System.currentTimeMillis() - asked > OFFER_LIFETIME_MS) {
+        val last = maxOf(asked, offerActivity[id] ?: 0L)
+        if (System.currentTimeMillis() - last > OFFER_LIFETIME_MS) {
             forget(id)
             return false
         }
@@ -266,6 +429,9 @@ object LanInbox {
     fun forget(id: String) {
         answers.remove(id)
         askedAt.remove(id)
+        offerActivity.remove(id)
+        offerMeta.remove(id)
+        offerProgress.remove(id)
         synchronized(promptLock) {
             pendingPrompts.remove(id)
             _trustPrompt.value = pendingPrompts.values.firstOrNull()
@@ -275,6 +441,27 @@ object LanInbox {
     /** Drops offers nobody answered, so a stuck dialog cannot block the next send. */
     fun clearStale() {
         expireStale()
+    }
+
+    /** Cancels every pending or accepted offer (used by Universal Refresh). */
+    fun cancelAllActive() {
+        synchronized(promptLock) {
+            pendingPrompts.values.forEach { prompt ->
+                askedAt.putIfAbsent(prompt.id, prompt.at)
+                answers[prompt.id] = false
+            }
+            pendingPrompts.clear()
+            _trustPrompt.value = null
+        }
+        for (id in answers.keys.toList()) {
+            if (answers[id] == true) {
+                answers[id] = false
+                offerActivity.remove(id)
+                offerMeta.remove(id)
+                offerProgress.remove(id)
+            }
+        }
+        offerActivity.clear()
     }
 
     // ------------------------------------------------------------------ prompts

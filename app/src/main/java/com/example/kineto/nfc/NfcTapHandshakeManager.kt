@@ -28,6 +28,21 @@ object NfcTapHandshakeManager {
 
     private val executor = Executors.newSingleThreadExecutor()
 
+    /** True while this app's foreground reader mode owns NFC taps. */
+    @Volatile
+    var readerActive: Boolean = false
+        private set
+
+    /** True while MainActivity is started, so tag dispatch cannot auto-send over it. */
+    @Volatile
+    private var mainVisible: Boolean = false
+
+    fun setMainVisible(visible: Boolean) {
+        mainVisible = visible
+    }
+
+    fun isMainVisible(): Boolean = mainVisible
+
     fun isAvailable(context: Context): Boolean = NfcAdapter.getDefaultAdapter(context) != null
 
     fun isEnabled(context: Context): Boolean =
@@ -40,6 +55,7 @@ object NfcTapHandshakeManager {
      */
     fun startReader(
         activity: Activity,
+        localOfferProvider: () -> String? = { null },
         onOffer: (TapOffer) -> Unit,
         onNothing: () -> Unit,
         onFailed: (String) -> Unit
@@ -49,7 +65,8 @@ object NfcTapHandshakeManager {
 
         val callback = NfcAdapter.ReaderCallback { tag: Tag ->
             executor.execute {
-                when (val result = TapBeaconReader.read(tag)) {
+                val localOffer = runCatching { localOfferProvider() }.getOrNull()
+                when (val result = TapBeaconReader.read(tag, localOffer)) {
                     is TapReadResult.Ok -> activity.runOnUiThread { onOffer(result.offer) }
                     is TapReadResult.Failed -> activity.runOnUiThread { onFailed(result.message) }
                     TapReadResult.NotKineto -> activity.runOnUiThread { onNothing() }
@@ -57,12 +74,17 @@ object NfcTapHandshakeManager {
             }
         }
 
-        // No platform tap sound: the NFC handshake uses only the silent Portal Warp
-        // haptics. Hold the tag a little longer so the HCE-to-reader role switch settles.
+        // No platform tap sound while Kineto is in front: the NFC handshake uses only
+        // the silent Portal Warp haptics. Reader mode also takes priority over the
+        // manifest TECH_DISCOVERED dispatch (TapShareActivity), so that activity cannot
+        // steal the tap while this reader is active. Hold the tag a little longer so
+        // the HCE-to-reader role switch settles.
+        // NOTE: when Kineto is not in front, Android's tag-dispatch sound for
+        // TECH_DISCOVERED is system-controlled and cannot be muted by the app.
         val extras = Bundle().apply {
             putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 500)
         }
-        return runCatching {
+        val started = runCatching {
             adapter.enableReaderMode(
                 activity,
                 callback,
@@ -72,9 +94,12 @@ object NfcTapHandshakeManager {
                 extras
             )
         }.onFailure { Log.w(TAG, "Could not start reader mode", it) }.isSuccess
+        if (started) readerActive = true
+        return started
     }
 
     fun stopReader(activity: Activity) {
+        readerActive = false
         runCatching { NfcAdapter.getDefaultAdapter(activity)?.disableReaderMode(activity) }
     }
 

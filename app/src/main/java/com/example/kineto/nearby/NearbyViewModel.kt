@@ -42,7 +42,7 @@ class NearbyViewModel : ViewModel() {
     fun setVisible(context: Context, visible: Boolean) {
         if (visible) {
             NearbyTransferManager.setVisible(context, true)
-            NearbyTransferService.start(context)
+            NearbyTransferService.startIfPermitted(context)
             // The phone's own server listens on 0.0.0.0 while receiving is on.
             LanInbox.ensureServer(context)
             NearbyTransferManager.startLanAdvertising(context)
@@ -54,7 +54,7 @@ class NearbyViewModel : ViewModel() {
 
     /** Wi-Fi-first visibility: receive over the local network, with no Bluetooth check. */
     fun setVisibleOnLan(context: Context) {
-        NearbyTransferService.start(context)
+        NearbyTransferService.startIfPermitted(context)
         // The phone's own server listens on 0.0.0.0 while receiving is on.
         LanInbox.ensureServer(context)
         NearbyTransferManager.startLanVisibility(context)
@@ -83,10 +83,11 @@ class NearbyViewModel : ViewModel() {
         context: Context,
         peer: LanPeer,
         uris: List<Uri>,
-        direction: TransferFlowDirection = TransferFlowDirection.Default
+        direction: TransferFlowDirection = TransferFlowDirection.Default,
+        nonce: String? = null
     ) {
-        NearbyTransferService.start(context)
-        NearbyTransferManager.sendOverLan(context, peer, uris, direction)
+        NearbyTransferService.startIfPermitted(context)
+        NearbyTransferManager.sendOverLan(context, peer, uris, direction, nonce)
     }
 
     fun sendTo(
@@ -95,7 +96,7 @@ class NearbyViewModel : ViewModel() {
         uris: List<Uri>,
         direction: TransferFlowDirection = TransferFlowDirection.Default
     ) {
-        NearbyTransferService.start(context)
+        NearbyTransferService.startIfPermitted(context)
         NearbyTransferManager.connectAndSend(context, device, uris, direction)
     }
 
@@ -106,7 +107,7 @@ class NearbyViewModel : ViewModel() {
         direction: TransferFlowDirection,
         uris: List<Uri> = emptyList()
     ) {
-        NearbyTransferService.start(context)
+        NearbyTransferService.startIfPermitted(context)
         NearbyTransferManager.connectFromTap(context, advertisedName, direction, uris)
     }
 

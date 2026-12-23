@@ -189,6 +189,23 @@ object ClipboardHandoff {
         _state.value = ClipboardState(version = _state.value.version + 1)
     }
 
+    /** Clears both the shared in-memory text and the phone clipboard itself. */
+    fun clearForIncognito(context: Context) {
+        clear()
+        val app = context.applicationContext
+        Handler(Looper.getMainLooper()).post {
+            val manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return@post
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    manager.clearPrimaryClip()
+                } else {
+                    manager.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        }
+    }
+
     /** Classifies shared text so both the phone and the PC page can offer smart actions. */
     fun kindOf(text: String): ClipboardKind = when {
         text.isBlank() -> ClipboardKind.NONE

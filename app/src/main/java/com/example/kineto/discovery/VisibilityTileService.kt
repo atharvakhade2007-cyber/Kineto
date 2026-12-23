@@ -61,7 +61,7 @@ class VisibilityTileService : TileService() {
                 openApp()
                 return
             }
-            NearbyTransferService.start(context)
+            NearbyTransferService.startIfPermitted(context)
             // The receiver server binds 0.0.0.0 and listens on the active port.
             LanInbox.ensureServer(context)
             NearbyTransferManager.startLanVisibility(context)
@@ -74,7 +74,7 @@ class VisibilityTileService : TileService() {
             openApp()
             return
         }
-        NearbyTransferService.start(context)
+        NearbyTransferService.startIfPermitted(context)
         NearbyTransferManager.setVisible(context, true)
         syncTile()
     }

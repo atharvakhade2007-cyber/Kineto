@@ -1,5 +1,6 @@
 package com.example.kineto.transfer
 
+import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -78,28 +79,20 @@ fun TransferHud(
         label = "set-down"
     )
 
-    // Live speed: sample the byte counter twice a second and smooth the number.
+    // Live speed: sample the byte counter twice a second through the shared clamped window.
     val latest = rememberUpdatedState(session)
-    var speed by remember(session.id) { mutableStateOf(0f) }
+    val rateWindow = remember(session.id) { TransferRateWindow() }
+    var speedBps by remember(session.id) { mutableStateOf(0L) }
     LaunchedEffect(session.id) {
-        var lastBytes = latest.value.bytes
-        var lastNanos = 0L
         while (true) {
             delay(500)
-            val now = System.nanoTime()
             val current = latest.value
-            if (current.phase != TransferSession.Phase.FLOWING) {
-                speed = 0f
-            } else if (lastNanos != 0L) {
-                val seconds = (now - lastNanos) / 1_000_000_000.0
-                val delta = current.bytes - lastBytes
-                if (seconds > 0.15 && delta > 0L) {
-                    val instant = delta / seconds / 1_000_000.0
-                    speed = if (speed <= 0f) instant.toFloat() else speed * 0.6f + instant.toFloat() * 0.4f
-                }
+            speedBps = if (current.phase == TransferSession.Phase.FLOWING) {
+                rateWindow.add(SystemClock.elapsedRealtime(), current.bytes)
+            } else {
+                rateWindow.reset()
+                0L
             }
-            lastBytes = current.bytes
-            lastNanos = now
         }
     }
 
@@ -179,8 +172,8 @@ fun TransferHud(
                 StatusLine(session = session, accent = accent)
                 if (session.total > 0L) {
                     Text(
-                        text = "${humanSize(session.bytes)} of ${humanSize(session.total)}" +
-                            speedSuffix(speed, session),
+                        text = "${TransferFormat.bytes(session.bytes)} of ${TransferFormat.bytes(session.total)}" +
+                            speedSuffix(speedBps, session),
                         style = TransferStatsLargeTextStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
@@ -231,22 +224,13 @@ private fun StatusLine(session: TransferSession, accent: Color) {
  * The live speed and the time left, kept on the byte line so a long phone name never
  * clips them. The estimate uses the smoothed speed the card already shows.
  */
-private fun speedSuffix(speed: Float, session: TransferSession): String {
-    if (speed <= 0.05f || session.phase != TransferSession.Phase.FLOWING) return ""
-    val rate = if (speed >= 10f) "%.0f MB/s".format(speed) else "%.1f MB/s".format(speed)
-    return " · " + rate + timeLeft(speed, session)
-}
-
-private fun timeLeft(speedMb: Float, session: TransferSession): String {
-    val remaining = session.total - session.bytes
+private fun speedSuffix(speedBps: Long, session: TransferSession): String {
+    if (session.phase != TransferSession.Phase.FLOWING) return ""
+    val remaining = (session.total - session.bytes).coerceAtLeast(0L)
     if (session.total <= 0L || remaining <= 0L) return ""
-    val seconds = (remaining / (speedMb * 1_000_000f)).toLong()
-    return when {
-        seconds <= 0L -> ""
-        seconds < 60L -> " · $seconds s left"
-        seconds < 3600L -> " · ${seconds / 60L} min left"
-        else -> ""
-    }
+    if (speedBps <= 0L) return " · ETA Calculating..."
+    val seconds = TransferFormat.etaSeconds(remaining, speedBps) ?: return ""
+    return " · ${TransferFormat.perSecond(speedBps)} · ETA ${TransferFormat.eta(seconds)}"
 }
 
 @Composable
@@ -296,9 +280,3 @@ private fun statusText(session: TransferSession): String {
     }
 }
 
-private fun humanSize(bytes: Long): String = when {
-    bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
-    bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
-    else -> "$bytes bytes"
-}

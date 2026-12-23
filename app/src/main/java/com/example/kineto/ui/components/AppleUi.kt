@@ -1,6 +1,9 @@
 package com.example.kineto.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,21 +17,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.kineto.ui.theme.AppMotion
@@ -68,7 +74,14 @@ fun Modifier.pressBounce(
     }
 }
 
-/** Monochrome iOS-style switch: white track when on, charcoal track when off. */
+/**
+ * Monochrome iOS-style switch: white track when on, charcoal track when off.
+ *
+ * Only GPU-composited properties move: the thumb uses a graphicsLayer translation
+ * driven by animateDpAsState, and the track/thumb/border colours use animateColorAsState.
+ * Size, padding and layout weights stay fixed, so the parent row never re-measures during
+ * the transition. Rapid taps inside the 220 ms settle window are ignored.
+ */
 @Composable
 fun MonoSwitch(
     checked: Boolean,
@@ -77,24 +90,64 @@ fun MonoSwitch(
     enabled: Boolean = true
 ) {
     val grouped = LocalGroupedColors.current
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        enabled = enabled,
-        modifier = modifier,
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.Black,
-            checkedTrackColor = Color.White,
-            checkedBorderColor = Color.Transparent,
-            uncheckedThumbColor = grouped.onPill,
-            uncheckedTrackColor = grouped.cardSoft,
-            uncheckedBorderColor = Color.Transparent,
-            disabledCheckedThumbColor = Color.Black,
-            disabledCheckedTrackColor = Color(0xFF8E8E93),
-            disabledUncheckedThumbColor = Color(0xFF636366),
-            disabledUncheckedTrackColor = grouped.cardSoft
-        )
+    val active = enabled && onCheckedChange != null
+    val currentCallback by rememberUpdatedState(onCheckedChange)
+    var lastToggleAt by remember { mutableStateOf(0L) }
+
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) Color.White else grouped.cardSoft,
+        animationSpec = tween(durationMillis = 180),
+        label = "mono-switch-track"
     )
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) Color.Transparent else Color(0xFF48484A),
+        animationSpec = tween(durationMillis = 180),
+        label = "mono-switch-border"
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> Color(0xFF636366)
+            checked -> Color.Black
+            else -> grouped.onPill
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "mono-switch-thumb"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "mono-switch-offset"
+    )
+    val interaction = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .size(width = 46.dp, height = 28.dp)
+            .clip(CircleShape)
+            .background(if (enabled) trackColor else Color(0xFF2C2C2E))
+            .border(1.dp, borderColor, CircleShape)
+            .toggleable(
+                value = checked,
+                enabled = active,
+                role = Role.Switch,
+                interactionSource = interaction,
+                indication = null,
+                onValueChange = { next ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastToggleAt < 220L) return@toggleable
+                    lastToggleAt = now
+                    currentCallback?.invoke(next)
+                }
+            )
+            .padding(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer { translationX = thumbOffset.toPx() }
+                .background(thumbColor, CircleShape)
+        )
+    }
 }
 
 /** Inverted white pill: the one primary action on a screen. */
@@ -219,16 +272,34 @@ fun StatusDot(active: Boolean, modifier: Modifier = Modifier, size: Dp = 8.dp) {
 fun GroupSection(
     title: String? = null,
     modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     androidx.compose.foundation.layout.Column(modifier = modifier.fillMaxWidth()) {
         if (title != null) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall,
-                color = LocalGroupedColors.current.onPill,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
-            )
+            if (action == null) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LocalGroupedColors.current.onPill,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalGroupedColors.current.onPill,
+                        modifier = Modifier.weight(1f)
+                    )
+                    action()
+                }
+            }
         }
         GroupedSurface(modifier = Modifier.fillMaxWidth()) {
             androidx.compose.foundation.layout.Column(
