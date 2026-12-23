@@ -6,12 +6,12 @@
 
 **Zero-install Phone-to-PC live media streaming, streamlined Phone-to-Phone sharing, and two-way clipboard sync over USB, Wi-Fi, or NFC.**
 
-[![Platform](https://img.shields.io/badge/Android-11%2B%20(API%2030%2B)-0A1128?style=flat-square&logo=android&logoColor=38BDF8)](https://developer.android.com)
+[![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%2B)-0A1128?style=flat-square&logo=android&logoColor=38BDF8)](https://developer.android.com)
 [![Language](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-172854?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Streaming](https://img.shields.io/badge/HTTP%2F1.1-206%20Range%20Streaming-2563EB?style=flat-square)](https://developer.mozilla.org/en-US/docs/Web/HTTP/Range_requests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-111C3D?style=flat-square)](LICENSE)
 
-[Download Latest APK](https://github.com/atharvakhade2007-cyber/kineto/releases/latest) · [Phone-to-PC Highlights](#phone-to-pc-highlights) · [Phone-to-Phone Sharing](#phone-to-phone-sharing) · [Screenshots](#screenshots) · [Quick Start](#quick-start)
+[Download Latest APK](https://github.com/atharvakhade2007-cyber/Kineto/releases/latest) · [What's New](#whats-new-v130) · [Phone-to-PC Highlights](#phone-to-pc-highlights) · [Phone-to-Phone Sharing](#phone-to-phone-sharing) · [Screenshots](#screenshots) · [Quick Start](#quick-start)
 
 </div>
 
@@ -25,27 +25,39 @@ Instead of waiting for multi-gigabyte videos or folders to finish copying before
 
 ---
 
+## What's New (v1.3.0)
+
+- **Branded NFC Tap-to-Share Sheet:** Centered the Kineto logo mark (`ic_stat_kineto`) and app name on the idle **Tap to share** dialog while keeping peer name, **Send**, **Receive**, and **Cancel** actions.
+- **NFC & LAN Transfer Hardening:** Improved cold-start NFC role choice on both devices, auto-enabling receiving when off, and displaying the sender's device name on incoming transfers.
+- **Progress & Cleanup UI:** Added live transfer progress bars, per-row delete controls, and `Clear finished` / `Clear all` actions.
+- **Universal Refresh & Quick Controls:** Added one-tap `UniversalRefresh`, receiver notifications, Quick Settings visibility tile, home screen widget, and updated PC browser UI (`assets/index.html`).
+- **Proper Release Signing:** Configured `app-release.apk` with a dedicated release keystore, R8 minification, and resource shrinking (`versionCode = 2`).
+
+---
+
 ## Phone-to-PC Highlights
 
-* **Zero-Wait Live Media Streaming (HTTP 206):** Play `.mp4`, `.webm`, `.mov`, `.m4v`, `.mp3`, `.m4a`, `.wav`, `.ogg`, and `.aac` files directly inside your PC browser without saving them to your PC's hard drive or waiting for full downloads.
-* **Instant Timeline Seeking:** Full `Accept-Ranges: bytes` and `Range` header support lets you scrub smoothly to any timestamp in large 1080p/4K videos in milliseconds.
-* **Zero PC Client or Driver Setup:** Works out of the box on Windows, macOS, and Linux in any modern browser (`Chrome`, `Edge`, `Firefox`, `Safari`)—nothing to install on the computer.
-* **Wired USB Tethering & Local Wi-Fi Modes:**
-  * **USB Tethering (Fastest):** Connect over a standard USB cable for maximum wired throughput, zero router congestion, and simultaneous phone charging.
-  * **Wi-Fi / Mobile Hotspot:** Connect wirelessly over your local router or personal hotspot when a cable isn't handy.
-* **Uninterrupted Screen-Off Playback:** Runs inside an Android Foreground Service backed by `PowerManager.PARTIAL_WAKE_LOCK` and `WifiManager.WifiLock` so video streams and transfers never stall when the phone display turns off.
-* **Two-Way Clipboard & Text Handoff:** Exchange links, OTPs, and text snippets seamlessly between your phone and PC right from the **PC browser** tab and web dashboard—paste on PC to copy directly to your phone's system clipboard, or send text from your phone to auto-update your PC browser in real time.
-* **100% Private & Offline:** All traffic stays strictly on your USB link or local network—zero telemetry, zero accounts, and zero external servers.
+- **Zero-Wait Live Media Streaming (HTTP 206):** Play `.mp4`, `.webm`, `.mov`, `.m4v`, `.mp3`, `.m4a`, `.wav`, `.ogg`, and `.aac` files directly inside your PC browser without saving them to your PC's hard drive or waiting for full downloads.
+- **Instant Timeline Seeking:** Full `Accept-Ranges: bytes` and `Range` header support lets you scrub smoothly to any timestamp in large 1080p/4K videos in milliseconds.
+- **Zero PC Client or Driver Setup:** Works out of the box on Windows, macOS, and Linux in any modern browser (`Chrome`, `Edge`, `Firefox`, `Safari`)—nothing to install on the computer.
+- **Wired USB Tethering & Local Wi-Fi Modes:**
+  - **USB Tethering (Fastest):** Connect over a standard USB cable (`UsbLink` + `NetworkMonitor`) for maximum wired throughput, zero router congestion, and simultaneous phone charging.
+  - **Wi-Fi / Mobile Hotspot:** Connect wirelessly over your local router or personal hotspot when a cable isn't handy.
+- **Uninterrupted Screen-Off Playback:** Runs inside an Android Foreground Service (`KinetoServerService`) backed by `PowerManager.PARTIAL_WAKE_LOCK` and `WifiManager.WifiLock` so video streams and transfers never stall when the phone display turns off.
+- **Two-Way Clipboard & Text Handoff:** Exchange links, OTPs, and text snippets seamlessly between your phone and PC right from the **PC browser** tab and web dashboard (`ClipboardHandoff`)—paste on PC to copy directly to your phone's system clipboard, or send text from your phone to auto-update your PC browser in real time.
+- **100% Private & Offline:** All traffic stays strictly on your USB link or local network—zero telemetry, zero accounts, and zero external servers, with optional TLS relay support (`TlsRelay`).
 
 ---
 
 ## Phone-to-Phone Sharing
 
-* **Clean Action-First Interface:** Queue files first, toggle device visibility with a single switch, and connect via compact **QR Code**, **NFC Tap**, or **Hotspot** shortcuts.
-* **NFC Tap-to-Pair & Unified QR Sheet:** Touch two phones back-to-back via NFC or open the unified QR sheet (`My QR` / `Scan QR`) to pair instantly without typing IP addresses.
-* **No App Required on the Receiving Phone:** The receiving phone can either use the Kineto Android app or simply open the local link in its mobile browser to stream videos, copy shared text, or download files.
-* **Direct Local Hotspot / Wi-Fi Transfers:** Send full-resolution photos, videos, APKs, and documents at full local network speed with zero compression and no mobile data usage.
-* **Session PIN Protection:** Every sharing session is protected by a local PIN so only the intended device can access your queued files.
+- **Clean Action-First Interface:** Queue files first (including straight from any app via Android `ACTION_SEND`), toggle device visibility with a single switch, and connect via compact **QR Code**, **NFC Tap**, or **Hotspot** shortcuts.
+- **Branded NFC Tap-to-Share:** Touch two phones back-to-back to open the **Tap to share** dialog featuring the centered Kineto logo mark (`ic_stat_kineto`) and app name alongside the peer name, **Send**, **Receive**, and **Cancel** controls on both devices.
+- **Auto-Enable Receiving & Sender Identity:** Automatically turns receiving on for incoming NFC transfers if the toggle was off, and displays the sender's device name clearly on arrival.
+- **Unified QR Sheet & Direct LAN Transfers:** Pair without typing IP addresses using `My QR` / `Scan QR` (`QrPair`), with reliable peer discovery and delivery via `LanDiscovery`, `LanSender`, and `LanInbox`.
+- **No App Required on the Receiving Phone:** The receiving phone can use the Kineto Android app or open the local link in its mobile browser to stream videos, copy shared text, or download files.
+- **Queue, Cleanup & Quick Controls:** Live progress bars, transfer history (`HistoryStore`), per-row delete, `Clear finished` / `Clear all` controls, **Portal Warp** transfer animations (toggleable in Settings), one-tap `UniversalRefresh`, receiver notifications, a Quick Settings visibility tile (`VisibilityTileService`), and a home screen widget.
+- **Session PIN Protection:** Every sharing session is protected by local auth/PIN (`ServerAuth`) so only the intended device can access your queued files.
 
 ---
 
@@ -55,15 +67,24 @@ Instead of waiting for multi-gigabyte videos or folders to finish copying before
 
 | Android App — PC Browser & Clipboard | Android App — Streamlined Phone Tab |
 | :---: | :---: |
-| <img src="docs/screenshots/app-home.png" alt="Kineto PC Browser Tab & Two-Way Clipboard" width="260" /> | <img src="docs/screenshots/app-queue.png" alt="Kineto Phone-to-Phone Sharing Tab" width="260" /> |
-| *Local server controls, shared files & two-way clipboard* | *Clean file queue, visibility toggle & QR/NFC/Hotspot pills* |
+| <img src="docs/screenshots/App-home.jpg" alt="Kineto PC Browser Tab & Two-Way Clipboard" width="230" /> | <img src="docs/screenshots/App-nearby.jpg" alt="Kineto Nearby Phone Discovery Tab" width="230" /> |
+| *Local server controls, shared files & two-way clipboard* | *Clean file queue, visibility toggle & QR/NFC/Hotspot pills* | *Nearby device discovery, visibility & direct handoff* |
 
 <br/>
 
 | PC Browser — Dashboard & Two-Way Clipboard |
 | :---: |
-| <img src="docs/screenshots/pc-dashboard.png" alt="Kineto PC Web Dashboard" width="560" /> |
+| <img src="docs/screenshots/pc-home.png" alt="Kineto PC Web Dashboard" width="560" /> |
 | *Zero-install web UI with file list, inline stream/download controls & live two-way clipboard* |
+
+
+<br/>
+
+| Android App — Branded NFC Tap to Share |
+| :---: |
+| <img src="docs/screenshots/nfc-tap-sheet.jpg" alt="Kineto Branded NFC Tap to Share Sheet" width="260" /> |
+| *Idle Tap to share dialog with Kineto mark, Send, Receive & Cancel* |
+
 
 </div>
 
@@ -86,7 +107,9 @@ Instead of waiting for multi-gigabyte videos or folders to finish copying before
 ## Quick Start
 
 ### 1. Install on Android
-Download the latest signed APK from [**Releases**](https://github.com/atharvakhade2007-cyber/kineto/releases/latest) and install it on any device running **Android 11 (API 30) or higher**.
+Download the latest signed `app-release.apk` from [**Releases**](https://github.com/atharvakhade2007-cyber/Kineto/releases/latest) and install it on any device running **Android 7.0 (API 24) or higher**.
+
+> **Upgrade note:** Android blocks in-place upgrades between differently signed builds. If you currently have a debug-signed build installed, uninstall it first before installing `app-release.apk`.
 
 ### 2. Phone-to-PC Setup
 
@@ -104,27 +127,27 @@ Download the latest signed APK from [**Releases**](https://github.com/atharvakha
 ### 3. Phone-to-Phone Setup
 1. Switch to the **Phone** tab in Kineto and choose the files or folder you want to send.
 2. Toggle visibility **On**, or tap **QR Code**, **NFC Tap**, or **Hotspot** to pair directly with the other phone.
-3. Confirm with the **Session PIN** to transfer files at full local network speed.
+3. On an NFC tap, choose **Send** or **Receive** right inside the **Tap to share** dialog and confirm with the **Session PIN** to transfer at full local network speed.
 
 ---
 
 ## Architecture & How It Works
 
 ```text
-┌───────────────────────────┐                         ┌─────────────────────────────┐
-│      Android Device       │                         │     PC / Mobile Browser     │
-│                           │   HTTP/1.1 (LAN / USB)  │      (assets/index.html)    │
-│  ┌─────────────────────┐  │ ◄─────────────────────► │                             │
-│  │ Foreground Service  │  │   GET /api/files        │  • File Queue & Downloads   │
-│  │ + Partial WakeLock  │  │   GET/POST /api/clipboard│  • Two-Way Clipboard Sync   │
-│  │ + High-Perf WifiLock│  │   GET /api/stream       │  • HTML5 <video> / <audio>  │
-│  └──────────┬──────────┘  │   (206 Partial Content) │    Inline Range Player      │
-│             │             │                         └─────────────────────────────┘
-│  ┌──────────▼──────────┐  │
-│  │   ContentResolver   │  │
-│  │  InputStream.skip() │  │
-│  │  64 KB Chunk Loop   │  │
-│  └─────────────────────┘  │
+┌───────────────────────────┐                            ┌─────────────────────────────┐
+│      Android Device       │                            │     PC / Mobile Browser     │
+│                           │   HTTP/1.1 (LAN / USB)     │     (assets/index.html)     │
+│  ┌──────────────────────┐ │ ◄────────────────────────► │                             │
+│  │ Foreground Service   │ │   GET /api/files           │  • File Queue & Downloads   │
+│  │ + Partial WakeLock   │ │   GET/POST /api/clipboard  │  • Two-Way Clipboard Sync   │
+│  │ + High-Perf WifiLock │ │   GET /api/stream          │  • HTML5 <video> / <audio>  │
+│  └──────────┬───────────┘ │   (206 Partial Content)    │    Inline Range Player      │
+│             │             │                            └─────────────────────────────┘
+│  ┌──────────▼───────────┐ │
+│  │   ContentResolver    │ │
+│  │  InputStream.skip()  │ │
+│  │   64 KB Chunk Loop   │ │
+│  └──────────────────────┘ │
 └───────────────────────────┘
 ```
 
@@ -135,44 +158,123 @@ Download the latest signed APK from [**Releases**](https://github.com/atharvakha
 
 ---
 
+## Project Structure
+
+```text
+Kineto/
+├── kineto-logo.svg                 # XML vector logo rendered on GitHub
+├── LICENSE                         # Apache 2.0 license
+├── docs/
+│   └── screenshots/                # README screenshots
+└── app/src/main/
+    ├── assets/
+    │   └── index.html              # Local PC browser upload/download UI
+    ├── java/com/example/kineto/
+    │   ├── clipboard/              # Two-way clipboard handoff
+    │   ├── discovery/              # Quick Settings tile & visibility
+    │   ├── nearby/                 # Transfer manager, service & store
+    │   ├── network/                # LAN discovery, sender, inbox, USB link
+    │   ├── nfc/                    # NFC handshake, HCE service, TapShareActivity
+    │   ├── prefs/                  # AppPreferences
+    │   ├── privacy/                # Privacy helpers
+    │   ├── repository/             # Queue, history & playback stores
+    │   ├── service/                # Ktor server, auth, TLS, notifications, refresh
+    │   ├── transfer/               # Transfer session, HUD & Portal Warp overlay
+    │   ├── ui/                     # Compose screens & reusable components
+    │   └── widget/                 # Home screen widget
+    └── res/
+        └── drawable/
+            └── ic_stat_kineto.xml  # Android vector drawable mark
+```
+
+---
+
 ## Tech Stack
 
-* **Language:** Kotlin
-* **UI Framework:** Jetpack Compose (Material 3 + Adaptive Monochrome Launcher Icon)
-* **Backend & Streaming:** Embedded local HTTP/1.1 server with PIN authentication, `ContentResolver` streaming, and `Range` (`206 Partial Content`) support
-* **Discovery & Pairing:** Android NFC (`Ndef` / HCE), QR code handoff, and local LAN discovery
-* **Web Client:** Self-contained vanilla HTML5, CSS3, and JavaScript (`assets/index.html`)
-* **Minimum SDK:** Android 11 (API 30)
+- **Language:** Kotlin
+- **UI Framework:** Jetpack Compose (Material 3 + Adaptive Monochrome Launcher Icon)
+- **Backend & Streaming:** Embedded local Ktor HTTP/1.1 server with PIN authentication, `ContentResolver` streaming, and `Range` (`206 Partial Content`) support
+- **Discovery & Pairing:** Android NFC (`Ndef` / HCE via `NfcTapHostApduService` & `TapBeaconReader`), QR code handoff (`QrPair`), Bluetooth/Wi-Fi nearby discovery, and local LAN discovery
+- **Web Client:** Self-contained vanilla HTML5, CSS3, and JavaScript (`assets/index.html`)
+- **Build & Shrinking:** Gradle (Kotlin DSL), R8 minification and resource shrinking
+- **Minimum SDK:** Android 7.0 (API 24)
 
 ---
 
 ## Building From Source
 
+### Debug Build
 ```bash
 # Clone the repository
-git clone [https://github.com/atharvakhade2007-cyber/kineto.git](https://github.com/atharvakhade2007-cyber/kineto.git)
-cd kineto
+git clone [https://github.com/atharvakhade2007-cyber/Kineto.git](https://github.com/atharvakhade2007-cyber/Kineto.git)
+cd Kineto
 
-# Build debug APK
+# Build debug APK (Linux/macOS)
 ./gradlew :app:assembleDebug
 
-# Build release APK
-./gradlew :app:assembleRelease
+# Build debug APK (Windows PowerShell)
+.\gradlew.bat :app:assembleDebug --console=plain
 ```
+
+### Signed Release Build
+Keep your `.jks` keystore and `keystore.properties` **outside Git** (both are ignored via `.gitignore`). Create `keystore.properties` in the project root:
+
+```properties
+storeFile=C:/path/to/kineto-release.jks
+keyAlias=kineto
+storePassword=YOUR_STORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+```
+
+> **Windows PowerShell tip:** Write `keystore.properties` as **UTF-8 without BOM**. PowerShell 5.1's `Set-Content -Encoding UTF8` prepends a BOM that causes Java `Properties.load()` to miss the `storeFile` key.
+>
+> ```powershell
+> $content = "storeFile=C:/path/to/kineto-release.jks`nkeyAlias=kineto`nstorePassword=YOUR_PASSWORD`nkeyPassword=YOUR_PASSWORD`n"
+> [System.IO.File]::WriteAllText(
+>     "$PWD\keystore.properties",
+>     $content,
+>     [System.Text.UTF8Encoding]::new($false)
+> )
+> ```
+
+Build the release APK (optionally overriding the version name with `-PkinetoVersionName`):
+
+```powershell
+.\gradlew.bat :app:assembleRelease --console=plain
+# Optional version override:
+# .\gradlew.bat :app:assembleRelease -PkinetoVersionName=1.3.0 --console=plain
+```
+
+Output: `app/build/outputs/apk/release/app-release.apk`
 
 ---
 
 ## Permissions & Privacy
 
-Kineto collects **zero analytics, telemetry, or external network data**. Every byte stays strictly on your local USB or Wi-Fi connection.
+Kineto collects **zero analytics, telemetry, or external network data**. Every byte stays strictly on your local USB, Wi-Fi, or nearby peer connection.
 
 | Permission | Purpose |
 | :--- | :--- |
 | `INTERNET` & `ACCESS_NETWORK_STATE` | Binds the local HTTP server to your USB tethering or Wi-Fi network interface. |
+| `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` & `CHANGE_WIFI_MULTICAST_STATE` | Local Wi-Fi interface detection, hotspot/link handling, and LAN multicast peer discovery. |
+| `NEARBY_WIFI_DEVICES` | Discovering and connecting to nearby Android peers over Wi-Fi on Android 13+. |
+| `BLUETOOTH` & `BLUETOOTH_ADMIN` *(API ≤ 30)* | Legacy nearby peer discovery and pairing on Android 11 and older. |
+| `BLUETOOTH_ADVERTISE` & `BLUETOOTH_CONNECT` *(API 31+)* | Advertising and connecting to nearby Kineto devices on Android 12+. |
+| `ACCESS_COARSE_LOCATION` *(API ≤ 32)* | Required by older Android versions for nearby Wi-Fi and Bluetooth peer discovery. |
 | `FOREGROUND_SERVICE` & `FOREGROUND_SERVICE_DATA_SYNC` | Keeps active transfers and media streams running reliably in the background. |
 | `WAKE_LOCK` | Holds a `PARTIAL_WAKE_LOCK` and `WifiLock` so streaming continues uninterrupted with the screen off. |
-| `POST_NOTIFICATIONS` | Shows the persistent active-server notification with a one-tap **Stop** control. |
+| `POST_NOTIFICATIONS` | Shows the persistent active-server notification with a one-tap **Stop** control and transfer alerts. |
 | `NFC` | Supports instant NFC tap-to-pair handoff between Android devices. |
+| `CAMERA` | Scans peer QR codes via the in-app QR pairing sheet (`QrPair`). |
+| `SYSTEM_ALERT_WINDOW` | Displays the floating transfer HUD / **Portal Warp** overlay during active handoffs. |
+
+---
+
+## Troubleshooting
+
+- **Devices not discovering each other:** Confirm both devices are on the same Wi-Fi network, Hotspot, or USB tethering link, and grant requested nearby/location permissions.
+- **Background transfers paused:** Disable battery optimisation for Kineto in Android Settings if incoming transfers stall while the screen is off.
+- **App won't install over old version:** Uninstall the existing build first if it was signed with a different key (e.g., debug vs release).
 
 ---
 
