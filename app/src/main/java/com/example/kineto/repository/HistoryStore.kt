@@ -66,7 +66,9 @@ object HistoryStore {
         direction: String,
         transport: String
     ) {
+        if (item.previewSessionId != null) return
         val uri = item.contentUri.toString()
+        if (isPreviewCacheUri(context, uri)) return
         add(
             context,
             Entry(
@@ -88,6 +90,8 @@ object HistoryStore {
     fun add(context: Context, entry: Entry) {
         val ctx = context.applicationContext
         if (AppPreferences.isIncognito(ctx)) return
+        // Preview-only stream cache files are never downloadable history entries.
+        if (isPreviewCacheUri(ctx, entry.uri)) return
         init(ctx)
         val now = System.currentTimeMillis()
         val next = (listOf(entry) + _entries.value.filterNot { it.id == entry.id })
@@ -121,9 +125,21 @@ object HistoryStore {
         KinetoWidgetProvider.requestUpdate(ctx, immediate = true)
     }
 
+    /** True for a file URI that points inside the app cache (preview-only stream data). */
+    fun isPreviewCacheUri(context: Context, rawUri: String): Boolean {
+        if (rawUri.isBlank()) return false
+        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return false
+        if (uri.scheme != "file") return false
+        val path = uri.path ?: return false
+        val cacheRoot = runCatching { context.applicationContext.cacheDir.canonicalPath }
+            .getOrNull() ?: return false
+        return path.startsWith(cacheRoot + File.separator) || path == cacheRoot
+    }
+
     /** True when the file recorded in [entry] still exists and can be opened. */
     fun isAvailable(context: Context, entry: Entry): Boolean {
         val raw = entry.uri.takeIf { it.isNotBlank() } ?: return false
+        if (isPreviewCacheUri(context, raw)) return false
         val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return false
         return try {
             if (uri.scheme == "file") {
@@ -173,6 +189,8 @@ object HistoryStore {
                 val obj = array.optJSONObject(index) ?: return@mapNotNull null
                 val at = obj.optLong("at", 0L)
                 if (now - at >= RETENTION_MS) return@mapNotNull null
+                val uri = obj.optString("uri", "")
+                if (isPreviewCacheUri(context, uri)) return@mapNotNull null
                 val status = obj.optString("status", QueuedItem.STATUS_COMPLETED)
                 val direction = obj.optString("direction").takeIf {
                     it == DIR_SENT || it == DIR_RECEIVED
@@ -188,7 +206,7 @@ object HistoryStore {
                     },
                     at = at,
                     status = status,
-                    uri = obj.optString("uri", ""),
+                    uri = uri,
                     path = obj.optString("path", "")
                 )
             }

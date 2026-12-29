@@ -17,13 +17,15 @@ import io.ktor.server.response.respondOutputStream
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import com.example.kineto.transfer.ByteRange
+import com.example.kineto.transfer.PromptTtl
 import com.example.kineto.transfer.TransferFormat
 import com.example.kineto.transfer.TransferRateWindow
-import io.ktor.utils.io.write
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.ServerSocket
@@ -96,6 +98,10 @@ object VideoTransferCoordinator {
         var lastPublishAt: Long = 0L
         var lastTouchedAt: Long = startedAt
         var bytesAtComplete: Long = -1L
+
+        /** Set when the user closes the player, so progress ticks cannot re-open it. */
+        @Volatile
+        var dismissed: Boolean = false
     }
 
     private val _prompt = MutableStateFlow<VideoPrompt?>(null)
@@ -107,6 +113,7 @@ object VideoTransferCoordinator {
     private val promptLock = Any()
     private val promptQueue = ArrayDeque<VideoPrompt>()
     private val promptIds = ConcurrentHashMap.newKeySet<String>()
+    private val promptAt = ConcurrentHashMap<String, Long>()
     private val decisions = ConcurrentHashMap<String, String>()
     private val decisionAt = ConcurrentHashMap<String, Long>()
 
@@ -134,19 +141,42 @@ object VideoTransferCoordinator {
             sizeBytes = sizeBytes.coerceAtLeast(0L),
             mimeType = mimeType
         )
+        val now = System.currentTimeMillis()
         synchronized(promptLock) {
             promptQueue.addLast(item)
             promptIds.add(id)
+            promptAt[id] = now
             _prompt.value = promptQueue.firstOrNull()
         }
         return id
     }
 
-    /** Returns "pending", "download", "stream", "decline", or null for an unknown id. */
+    /**
+     * Returns "pending", "download", "stream", "decline", or null for an unknown or
+     * expired id. Pending prompts expire after [PromptTtl.PENDING_TTL_MS] and settled
+     * decisions after [PromptTtl.DECISION_TTL_MS], so the PC cannot act on a stale offer.
+     */
     fun stateOf(id: String): String? {
+        val now = System.currentTimeMillis()
         val decision = decisions[id]
-        if (decision != null) return decision
-        return if (id in promptIds) "pending" else null
+        if (decision != null) {
+            val at = decisionAt[id] ?: now
+            if (PromptTtl.isExpired(decision, at, now)) {
+                decisions.remove(id)
+                decisionAt.remove(id)
+                promptIds.remove(id)
+                promptAt.remove(id)
+                return null
+            }
+            return decision
+        }
+        if (id !in promptIds) return null
+        val at = promptAt[id] ?: now
+        if (PromptTtl.isExpired("pending", at, now)) {
+            expirePrompt(id)
+            return null
+        }
+        return "pending"
     }
 
     fun decide(id: String, choice: String) {
@@ -163,17 +193,27 @@ object VideoTransferCoordinator {
         }
     }
 
+    private fun expirePrompt(id: String) {
+        promptIds.remove(id)
+        promptAt.remove(id)
+        decisions.remove(id)
+        decisionAt.remove(id)
+        synchronized(promptLock) {
+            promptQueue.removeAll { it.id == id }
+            _prompt.value = promptQueue.firstOrNull()
+        }
+    }
+
     private fun prunePrompts() {
         val now = System.currentTimeMillis()
-        promptIds.filter { id ->
-            val at = decisionAt[id]
-            if (at != null && now - at > 5 * 60_000L) {
-                decisions.remove(id)
-                decisionAt.remove(id)
-                promptIds.remove(id)
-                true
+        promptIds.toList().forEach { id ->
+            val decision = decisions[id]
+            if (decision != null) {
+                val at = decisionAt[id] ?: now
+                if (PromptTtl.isExpired(decision, at, now)) expirePrompt(id)
             } else {
-                false
+                val at = promptAt[id] ?: now
+                if (PromptTtl.isExpired("pending", at, now)) expirePrompt(id)
             }
         }
     }
@@ -194,6 +234,8 @@ object VideoTransferCoordinator {
             val id = UUID.randomUUID().toString()
             val dir = File(context.applicationContext.cacheDir, "video_streams").apply { mkdirs() }
             val file = File(dir, "$id.part")
+            // Create the temp file before the player can request it from the proxy.
+            if (!file.exists()) file.createNewFile()
             val url = "http://127.0.0.1:$serverPort/stream/$id"
             val session = Session(id, name, mimeType, totalBytes, file, mode, url)
             sessions[id] = session
@@ -245,24 +287,48 @@ object VideoTransferCoordinator {
         publish(session)
     }
 
+    /**
+     * Closes only the player view. An active upload keeps writing its .part file, so a
+     * Close, Retry or player error can never abort or fail the transfer. A completed
+     * stream-only session stays available for Preview again until its TTL expires.
+     */
     fun dismissPlayback(id: String?) {
         val target = id ?: _playback.value?.id
-        val session = target?.let { sessions.remove(it) }
-        if (session != null) {
-            synchronized(session.lock) {
-                runCatching { session.file.delete() }
+        val session = target?.let { sessions[it] }
+        // Clear the preview state first, and mark the session closed, so later progress
+        // ticks or recomposition can never throw the user back onto the player.
+        if (session != null) session.dismissed = true
+        synchronized(sessionLock) {
+            if (target == null || _playback.value?.id == target) {
+                _playback.value = null
             }
         }
-        if (target != null && _playback.value?.id == target) {
-            synchronized(sessionLock) {
-                val next = sessions.values
-                    .filter { it.complete }
-                    .maxByOrNull { it.lastTouchedAt }
-                _playback.value = next?.let { snapshot(it) }
+        if (session != null) {
+            session.lastTouchedAt = System.currentTimeMillis()
+            val remove = synchronized(session.lock) {
+                (session.complete && session.mode == "download") || session.failed
+            }
+            if (remove) {
+                sessions.remove(target, session)
+                runCatching { session.file.delete() }
             }
         }
         pruneSessions(System.currentTimeMillis(), appContextForCache)
     }
+
+    /** Re-opens Preview for a session whose player was closed earlier. */
+    fun showPlayback(id: String): Boolean {
+        val session = sessions[id] ?: return false
+        session.dismissed = false
+        session.lastTouchedAt = System.currentTimeMillis()
+        synchronized(sessionLock) {
+            _playback.value = snapshot(session)
+        }
+        return true
+    }
+
+    /** Local .part file for a live session, used by the external-player fallback. */
+    fun sessionFile(id: String): File? = sessions[id]?.file
 
     /** Deletes expired sessions and any `.part` file that no live session owns. */
     @Synchronized
@@ -275,13 +341,10 @@ object VideoTransferCoordinator {
             sessions.remove(id)
             runCatching { session.file.delete() }
         }
-        if (expired.any { it.key == _playback.value?.id }) {
-            synchronized(sessionLock) {
-                _playback.value = sessions.values
-                    .filter { it.complete }
-                    .maxByOrNull { it.lastTouchedAt }
-                    ?.let { snapshot(it) }
-            }
+        val openId = _playback.value?.id
+        if (openId != null && sessions[openId] == null) {
+            // The open session expired: close the player. Never auto-open another one.
+            synchronized(sessionLock) { _playback.value = null }
         }
         val app = context?.applicationContext ?: appContextForCache ?: return
         val dir = File(app.cacheDir, "video_streams")
@@ -293,11 +356,13 @@ object VideoTransferCoordinator {
         }
     }
 
-    /** Deletes the temp file of a failed or aborted upload. */
+    /** Deletes the temp file of a failed or aborted upload after the transfer fails. */
     fun discardFailedFile(id: String) {
-        val session = sessions[id] ?: return
-        if (session.complete) return
+        val session = sessions.remove(id) ?: return
         runCatching { session.file.delete() }
+        if (_playback.value?.id == id) {
+            synchronized(sessionLock) { _playback.value = null }
+        }
     }
 
     /** Reconciles live video sessions with their temp files. Returns the changed count. */
@@ -324,11 +389,9 @@ object VideoTransferCoordinator {
             }
         }
         if (changed > 0) {
-            synchronized(sessionLock) {
-                _playback.value = sessions.values
-                    .filter { it.complete }
-                    .maxByOrNull { it.lastTouchedAt }
-                    ?.let { snapshot(it) }
+            val openId = _playback.value?.id
+            if (openId != null && sessions[openId] == null) {
+                synchronized(sessionLock) { _playback.value = null }
             }
         }
         pruneSessions(now, context)
@@ -361,9 +424,12 @@ object VideoTransferCoordinator {
     }
 
     private fun publish(session: Session) {
+        // Refresh only a player that is already open for this session. A closed or
+        // dismissed preview stays closed: progress must never re-open it on its own.
+        if (session.dismissed) return
         val value = snapshot(session)
-        if (_playback.value?.id == session.id || _playback.value == null) {
-            _playback.value = value
+        synchronized(sessionLock) {
+            if (_playback.value?.id == session.id) _playback.value = value
         }
     }
 
@@ -397,6 +463,16 @@ object VideoTransferCoordinator {
             return
         }
         session.lastTouchedAt = System.currentTimeMillis()
+        // A failed upload cannot feed more bytes. Answer cleanly instead of sending a
+        // short 206 body that looks like a corrupt file, so the player can retry.
+        val failed = synchronized(session.lock) { session.failed }
+        if (failed) {
+            call.respondText(
+                "The stream stopped. Retry the preview from the PC.",
+                status = HttpStatusCode.ServiceUnavailable
+            )
+            return
+        }
         val rangeHeader = call.request.header(HttpHeaders.Range)
         val range = ByteRange.parse(rangeHeader, total)
         if (range == null && !rangeHeader.isNullOrBlank()) {
@@ -408,6 +484,19 @@ object VideoTransferCoordinator {
             return
         }
         val start = range?.first ?: 0L
+        // A seek past the bytes of a finished-but-short stream is not satisfiable.
+        val stateNow = synchronized(session.lock) {
+            Triple(session.written, session.complete, session.file.length())
+        }
+        if (stateNow.second && start >= stateNow.first && start >= stateNow.third) {
+            val available = minOf(stateNow.first, stateNow.third).coerceAtLeast(0L)
+            call.response.header(HttpHeaders.ContentRange, "bytes */$available")
+            call.respondText(
+                "That byte range is not in this file.",
+                status = HttpStatusCode.RequestedRangeNotSatisfiable
+            )
+            return
+        }
         val end = range?.second ?: (total - 1L)
         val length = end - start + 1L
 
@@ -432,40 +521,49 @@ object VideoTransferCoordinator {
                 status = status,
                 contentLength = length
             ) {
-                RandomAccessFile(session.file, "r").use { raf ->
-                    var position = start
-                    val buffer = ByteArray(64 * 1024)
-                    while (position <= end) {
-                        val state = synchronized(session.lock) {
-                            Triple(session.written, session.complete, session.failed)
-                        }
-                        val written = state.first
-                        val complete = state.second
-                        val failed = state.third
-                        if (failed) break
-                        val availableEnd = minOf(written, end + 1L)
-                        if (position < availableEnd) {
-                            val want = minOf(buffer.size.toLong(), availableEnd - position).toInt()
-                            raf.seek(position)
-                            val read = raf.read(buffer, 0, want)
-                            if (read <= 0) break
-                            write(buffer, 0, read)
-                            position += read
-                            if (session.bufferingAhead) {
-                                synchronized(session.lock) { session.bufferingAhead = false }
-                                publish(session)
+                val output = this
+                withContext(Dispatchers.IO) {
+                    RandomAccessFile(session.file, "r").use { raf ->
+                        var position = start
+                        val buffer = ByteArray(64 * 1024)
+                        var lastTouchAt = System.currentTimeMillis()
+                        while (position <= end) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTouchAt >= 5_000L) {
+                                lastTouchAt = now
+                                session.lastTouchedAt = now
                             }
-                        } else if (complete) {
-                            break
-                        } else {
-                            if (!session.bufferingAhead) {
-                                synchronized(session.lock) { session.bufferingAhead = true }
-                                publish(session)
+                            val state = synchronized(session.lock) {
+                                Triple(session.written, session.complete, session.failed)
                             }
-                            delay(80L)
+                            val written = state.first
+                            val complete = state.second
+                            val failed = state.third
+                            if (failed) break
+                            val availableEnd = minOf(written, end + 1L)
+                            if (position < availableEnd) {
+                                val want = minOf(buffer.size.toLong(), availableEnd - position).toInt()
+                                raf.seek(position)
+                                val read = raf.read(buffer, 0, want)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                position += read
+                                if (session.bufferingAhead) {
+                                    synchronized(session.lock) { session.bufferingAhead = false }
+                                    publish(session)
+                                }
+                            } else if (complete) {
+                                break
+                            } else {
+                                if (!session.bufferingAhead) {
+                                    synchronized(session.lock) { session.bufferingAhead = true }
+                                    publish(session)
+                                }
+                                delay(80L)
+                            }
                         }
+                        output.flush()
                     }
-                    flush()
                 }
             }
         } catch (e: Exception) {

@@ -8,6 +8,8 @@ import android.util.Log
 import com.example.kineto.discovery.ServerTileService
 import com.example.kineto.model.QueuedItem
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.service.ServerAuth
+import com.example.kineto.transfer.UnifiedTransfers
 import com.example.kineto.widget.KinetoWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +18,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.TimeUnit
 
 /**
  * Singleton repository that owns the single source of truth for the shared file queue,
@@ -90,6 +94,12 @@ object TransferQueueRepository {
         Thread(runnable, "kineto-queue-io").apply { isDaemon = true }
     }
 
+    /** Removes a completed row two seconds after it shows Done. */
+    private val autoClearExecutor: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "kineto-auto-clear").apply { isDaemon = true }
+        }
+
     /** Loads the persisted queue. Safe to call more than once. */
     fun init(context: Context) {
         if (appContext != null) return
@@ -121,9 +131,7 @@ object TransferQueueRepository {
     fun enqueue(item: QueuedItem): Boolean {
         val duplicate = _queue.value.any {
             it.contentUri == item.contentUri &&
-                (QueuedItem.isPending(it.status) ||
-                    it.status == QueuedItem.STATUS_DOWNLOADING ||
-                    it.status == QueuedItem.STATUS_SENDING)
+                (QueuedItem.isPending(it.status) || QueuedItem.isActive(it.status))
         }
         if (duplicate) return false
 
@@ -134,8 +142,46 @@ object TransferQueueRepository {
             ioExecutor.execute { persistPermission(item.contentUri) }
         }
         _queue.value = _queue.value + item
+        UnifiedTransfers.syncQueue(item)
         bump()
         return true
+    }
+
+    /** Adds or replaces one row, used for terminal internal updates. */
+    @Synchronized
+    fun upsert(item: QueuedItem) {
+        val current = _queue.value
+        _queue.value = if (current.any { it.id == item.id }) {
+            current.map { if (it.id == item.id) item else it }
+        } else {
+            current + item
+        }
+        UnifiedTransfers.syncQueue(item)
+        bump()
+    }
+
+    /**
+     * Claims a row for an incoming upload without blindly overwriting an active or
+     * completed transfer. Returns false when the id is still active, so a concurrent
+     * retry cannot reset progress another request owns.
+     */
+    @Synchronized
+    fun beginIncoming(item: QueuedItem): Boolean {
+        val current = _queue.value
+        val existing = current.firstOrNull { it.id == item.id }
+        if (existing != null && QueuedItem.isActive(existing.status)) return false
+        _queue.value = current.filterNot { it.id == item.id } + item
+        UnifiedTransfers.syncQueue(item)
+        bump()
+        return true
+    }
+
+    /** Drops a row that failed before it ever became a real transfer. */
+    @Synchronized
+    fun removeFailed(id: String) {
+        val item = _queue.value.firstOrNull { it.id == id } ?: return
+        if (item.status != QueuedItem.STATUS_FAILED) return
+        remove(id)
     }
 
     /** Removes a single item by ID (e.g. after it has been sent). */
@@ -144,6 +190,7 @@ object TransferQueueRepository {
         val removed = _queue.value.firstOrNull { it.id == id } ?: return
         _queue.value = _queue.value.filterNot { it.id == id }
         incognitoIds.remove(id)
+        UnifiedTransfers.removeQueue(id)
         bump()
         releaseResourcesIfUnused(removed.contentUri)
     }
@@ -155,6 +202,7 @@ object TransferQueueRepository {
         val removed = _queue.value
         _queue.value = emptyList()
         incognitoIds.clear()
+        removed.forEach { UnifiedTransfers.removeQueue(it.id) }
         setPausedInternal(false)
         bump()
         removed.map { it.contentUri }.distinct().forEach { uri ->
@@ -174,7 +222,10 @@ object TransferQueueRepository {
         if (removed.isNotEmpty()) {
             val removedIds = removed.map { it.id }.toSet()
             _queue.value = _queue.value.filterNot { it.id in removedIds }
-            removed.forEach { incognitoIds.remove(it.id) }
+            removed.forEach {
+                incognitoIds.remove(it.id)
+                UnifiedTransfers.removeQueue(it.id)
+            }
             if (_queue.value.isEmpty()) setPausedInternal(false)
             bump()
             removed.map { it.contentUri }.distinct().forEach { releaseResourcesIfUnused(it) }
@@ -194,7 +245,10 @@ object TransferQueueRepository {
         val removed = _queue.value.filter { it.source == source || it.shared }
         if (removed.isEmpty()) return
         _queue.value = _queue.value.filterNot { it.source == source || it.shared }
-        removed.forEach { incognitoIds.remove(it.id) }
+        removed.forEach {
+            incognitoIds.remove(it.id)
+            UnifiedTransfers.removeQueue(it.id)
+        }
         if (_queue.value.isEmpty()) setPausedInternal(false)
         bump()
         removed.map { it.contentUri }.distinct().forEach { uri ->
@@ -226,21 +280,23 @@ object TransferQueueRepository {
         }
         if (!changed) return
         _queue.value = updated
+        val changedItem = updated.firstOrNull { it.id == id }
+        if (changedItem != null) UnifiedTransfers.syncQueue(changedItem)
         if (status == QueuedItem.STATUS_COMPLETED ||
             status == QueuedItem.STATUS_SENT ||
             status == QueuedItem.STATUS_RECEIVED
         ) {
             val ctx = appContext
-            val item = updated.firstOrNull { it.id == id }
-            if (ctx != null && item != null) recordHistory(ctx, item, status)
+            if (ctx != null && changedItem != null) recordHistory(ctx, changedItem, status)
+            scheduleAutoClear(id)
         }
         bump()
     }
 
     /** Writes one finished item into the 48-hour history with its direction and link. */
     private fun recordHistory(context: Context, item: QueuedItem, status: String) {
-        val direction = when (status) {
-            QueuedItem.STATUS_RECEIVED -> HistoryStore.DIR_RECEIVED
+        val direction = when {
+            item.incoming || status == QueuedItem.STATUS_RECEIVED -> HistoryStore.DIR_RECEIVED
             else -> HistoryStore.DIR_SENT
         }
         val transport = if (item.source == QueuedItem.SOURCE_PC || item.pcSent) "Browser" else "Wi-Fi"
@@ -267,6 +323,7 @@ object TransferQueueRepository {
         }
         if (!changed) return
         _queue.value = updated
+        updated.firstOrNull { it.id == id }?.let { UnifiedTransfers.syncQueue(it) }
         revision++
         appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
     }
@@ -287,6 +344,7 @@ object TransferQueueRepository {
             }
         }
         _queue.value = updated
+        updated.firstOrNull { it.id == id }?.let { UnifiedTransfers.syncQueue(it) }
         bump()
     }
 
@@ -310,9 +368,99 @@ object TransferQueueRepository {
         _queue.value = updated
         val ctx = appContext
         val item = updated.firstOrNull { it.id == id }
+        if (item != null) UnifiedTransfers.syncQueue(item)
         if (ctx != null && item != null) {
             recordHistory(ctx, item, QueuedItem.STATUS_COMPLETED)
         }
+        scheduleAutoClear(id)
+        bump()
+    }
+
+    /**
+     * Finishes a PC -> phone upload that may have resumed several times. The row keeps
+     * the final saved URI, then moves to History after the two-second Done state.
+     */
+    @Synchronized
+    fun completeIncoming(
+        id: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        contentUri: Uri,
+        previewSessionId: String? = null
+    ) {
+        val current = _queue.value.firstOrNull { it.id == id } ?: return
+        val done = current.copy(
+            fileName = fileName,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            contentUri = contentUri,
+            status = QueuedItem.STATUS_COMPLETED,
+            bytesTransferred = sizeBytes,
+            error = null,
+            speedBps = 0L,
+            etaSeconds = 0L,
+            incoming = true,
+            partialPath = null,
+            previewSessionId = previewSessionId
+        )
+        upsert(done)
+        val ctx = appContext
+        if (ctx != null) recordHistory(ctx, done, QueuedItem.STATUS_COMPLETED)
+        scheduleAutoClear(id)
+    }
+
+    /** Finishes a Wi-Fi phone-to-phone receive that may have resumed several times. */
+    @Synchronized
+    fun completePeerReceived(
+        id: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        contentUri: Uri
+    ) {
+        val current = _queue.value.firstOrNull { it.id == id }
+        val done = (current ?: QueuedItem(
+            id = id,
+            fileName = fileName,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            contentUri = Uri.EMPTY,
+            source = QueuedItem.SOURCE_PHONE
+        )).copy(
+            fileName = fileName,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            contentUri = contentUri,
+            status = QueuedItem.STATUS_RECEIVED,
+            bytesTransferred = sizeBytes,
+            error = null,
+            speedBps = 0L,
+            etaSeconds = 0L,
+            incoming = false,
+            partialPath = null,
+            previewSessionId = null,
+            source = QueuedItem.SOURCE_PHONE
+        )
+        upsert(done)
+        val ctx = appContext
+        if (ctx != null) recordHistory(ctx, done, QueuedItem.STATUS_RECEIVED)
+        scheduleAutoClear(id)
+    }
+
+    private fun scheduleAutoClear(id: String) {
+        autoClearExecutor.schedule({
+            removeCompleted(id)
+        }, 2L, TimeUnit.SECONDS)
+    }
+
+    @Synchronized
+    private fun removeCompleted(id: String) {
+        val item = _queue.value.firstOrNull { it.id == id } ?: return
+        if (!QueuedItem.isCompleted(item.status)) return
+        _queue.value = _queue.value.filterNot { it.id == id }
+        incognitoIds.remove(id)
+        UnifiedTransfers.removeQueue(id)
         bump()
     }
 
@@ -341,6 +489,7 @@ object TransferQueueRepository {
         }
         val changed = updatedItem ?: return
         _queue.value = updated
+        UnifiedTransfers.syncQueue(changed)
         val ctx = appContext
         if (ctx != null) recordHistory(ctx, changed, QueuedItem.STATUS_SENT)
         bump()
@@ -369,7 +518,8 @@ object TransferQueueRepository {
         val reset = item.copy(
             status = QueuedItem.STATUS_QUEUED,
             error = null,
-            bytesTransferred = 0L,
+            // Keep the last acknowledged offset and partial file for a safe resume.
+            bytesTransferred = item.bytesTransferred.coerceAtLeast(0L),
             speedBps = 0L,
             etaSeconds = 0L,
             phoneSent = if (item.shared) false else item.phoneSent
@@ -378,6 +528,7 @@ object TransferQueueRepository {
         val insertAt = without.indexOfFirst { QueuedItem.isActive(it.status) }
         val index = if (insertAt < 0) 0 else insertAt + 1
         _queue.value = without.toMutableList().apply { add(index, reset) }
+        UnifiedTransfers.syncQueue(reset)
         bump()
     }
 
@@ -392,12 +543,15 @@ object TransferQueueRepository {
             bytesTransferred = 0L,
             speedBps = 0L,
             etaSeconds = 0L,
-            phoneSent = if (item.shared) false else item.phoneSent
+            phoneSent = if (item.shared) false else item.phoneSent,
+            partialPath = null,
+            previewSessionId = null
         )
         val without = list.filterNot { it.id == id }
         val insertAt = without.indexOfFirst { QueuedItem.isActive(it.status) }
         val index = if (insertAt < 0) 0 else insertAt + 1
         _queue.value = without.toMutableList().apply { add(index, reset) }
+        UnifiedTransfers.syncQueue(reset)
         bump()
     }
 
@@ -431,7 +585,11 @@ object TransferQueueRepository {
     fun regeneratePin(): String {
         val pin = generatePin()
         _sessionPin.value = pin
-        appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
+        appContext?.let {
+            // Rotating the PIN invalidates every browser session issued under the old PIN.
+            ServerAuth.revokeAll(it)
+            KinetoWidgetProvider.requestUpdate(it)
+        }
         return pin
     }
 
@@ -526,6 +684,9 @@ object TransferQueueRepository {
                         .put("shared", item.shared)
                         .put("pcSent", item.pcSent)
                         .put("phoneSent", item.phoneSent)
+                        .put("incoming", item.incoming)
+                        .put("partialPath", item.partialPath ?: JSONObject.NULL)
+                        .put("previewSessionId", item.previewSessionId ?: JSONObject.NULL)
                 )
             }
 
@@ -581,7 +742,14 @@ object TransferQueueRepository {
                     etaSeconds = obj.optLong("etaSeconds", 0L),
                     shared = obj.optBoolean("shared", false),
                     pcSent = obj.optBoolean("pcSent", false),
-                    phoneSent = obj.optBoolean("phoneSent", false)
+                    phoneSent = obj.optBoolean("phoneSent", false),
+                    incoming = obj.optBoolean("incoming", false),
+                    partialPath = obj.optString("partialPath").takeIf {
+                        it.isNotBlank() && it != "null"
+                    },
+                    previewSessionId = obj.optString("previewSessionId").takeIf {
+                        it.isNotBlank() && it != "null"
+                    }
                 )
             }
             items

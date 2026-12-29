@@ -1,5 +1,7 @@
 package com.example.kineto.ui
 
+import android.content.Intent
+import android.content.Context
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
@@ -46,8 +48,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.kineto.repository.PlaybackStore
 import com.example.kineto.service.ActiveVideoPlayback
+import com.example.kineto.service.DuplicateResolutionCoordinator
 import com.example.kineto.service.VideoTransferCoordinator
+import com.example.kineto.transfer.DuplicateChoice
 import com.example.kineto.transfer.TransferFormat
+import androidx.activity.compose.BackHandler
+import com.example.kineto.ui.components.externalMimeFor
+import com.example.kineto.ui.components.isNativeVideo
+import com.example.kineto.ui.components.shareableUri
 import kotlinx.coroutines.delay
 
 /** Incoming PC video choice (Download / Play without downloading) and the live player. */
@@ -84,7 +92,46 @@ internal fun VideoTransferDialogs() {
             },
             dismissButton = {
                 TextButton(onClick = { VideoTransferCoordinator.decide(incoming.id, "stream") }) {
-                    Text("Play without downloading")
+                    Text("Preview")
+                }
+            }
+        )
+    }
+
+    val duplicateState by DuplicateResolutionCoordinator.prompt.collectAsState()
+    val duplicate = duplicateState
+    if (duplicate != null) {
+        AlertDialog(
+            onDismissRequest = { DuplicateResolutionCoordinator.dismiss(duplicate.id) },
+            title = { Text("File already exists") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = duplicate.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Choose what to do with the incoming copy from your PC. " +
+                            "If you do not answer, it is saved with a new name.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF8E8E93)
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        DuplicateResolutionCoordinator.decide(duplicate.id, DuplicateChoice.SKIP)
+                    }) { Text("Skip") }
+                    TextButton(onClick = {
+                        DuplicateResolutionCoordinator.decide(duplicate.id, DuplicateChoice.AUTO_RENAME)
+                    }) { Text("Auto-rename") }
+                    TextButton(onClick = {
+                        DuplicateResolutionCoordinator.decide(duplicate.id, DuplicateChoice.OVERWRITE)
+                    }) { Text("Overwrite") }
                 }
             }
         )
@@ -106,7 +153,10 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
     var playbackError by remember(playback.id) { mutableStateOf<String?>(null) }
     var stalled by remember(playback.id) { mutableStateOf(false) }
     var attempt by remember(playback.id) { mutableStateOf(0) }
+    var autoRetries by remember(playback.id) { mutableStateOf(0) }
+    var resumeMs by remember(playback.id) { mutableStateOf(0L) }
     val playbackKey = PlaybackStore.keyFor(playback.name, playback.totalBytes)
+    val nativeVideo = isNativeVideo(playback.name, playback.mimeType)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     DisposableEffect(playback.id) {
         onDispose {
@@ -128,13 +178,37 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
             mainHandler.removeCallbacksAndMessages(null)
         }
     }
-    // A video with its index at the end can wait a long time for the moov atom. Do not
-    // leave the user on a silent "Buffering ahead..." state forever: offer Retry/Close.
-    LaunchedEffect(playback.id, playback.bufferingAhead, playback.failed) {
+    // A seek far ahead (or a file with its index at the end) can wait a long time for
+    // bytes. Keep the buffering state visible, retry the stream in the background a
+    // few times without closing the player, and always offer Retry / external player.
+    LaunchedEffect(playback.id, playback.bufferingAhead, playback.failed, attempt) {
         stalled = false
         if (!playback.bufferingAhead || playback.failed) return@LaunchedEffect
-        delay(8_000L)
-        if (playback.bufferingAhead) stalled = true
+        delay(6_000L)
+        if (!playback.bufferingAhead || playback.failed) return@LaunchedEffect
+        stalled = true
+        if (nativeVideo && autoRetries < MAX_AUTO_RETRIES) {
+            delay(2_000L)
+            if (playback.bufferingAhead && !playback.failed) {
+                autoRetries += 1
+                resumeMs = videoView?.currentPosition?.toLong()?.coerceAtLeast(0L) ?: resumeMs
+                attempt += 1
+            }
+        }
+    }
+    // A player error is retried in the background too; the player stays open and the
+    // explicit Retry button resets the retry budget.
+    LaunchedEffect(playback.id, playbackError, autoRetries) {
+        if (playbackError == null || !nativeVideo) return@LaunchedEffect
+        if (autoRetries >= MAX_AUTO_RETRIES) return@LaunchedEffect
+        delay(2_500L)
+        if (playbackError != null) {
+            autoRetries += 1
+            resumeMs = videoView?.currentPosition?.toLong()?.coerceAtLeast(0L) ?: resumeMs
+            playbackError = null
+            stalled = false
+            attempt += 1
+        }
     }
     val percent = if (playback.totalBytes > 0L) {
         ((playback.bytes.coerceAtMost(playback.totalBytes) * 100L) / playback.totalBytes)
@@ -148,7 +222,9 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
         )
-    ) {
+            ) {
+        // Clear the active preview session before the dialog window pops.
+        BackHandler(enabled = true) { onClose() }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -201,29 +277,40 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                             view.tag = sourceKey
                             playbackError = null
                             runCatching { view.stopPlayback() }
-                            view.setVideoURI(Uri.parse(playback.url))
+                            // Unsupported containers go straight to the external-player
+                            // fallback instead of sitting on a frozen VideoView.
+                            if (nativeVideo) view.setVideoURI(Uri.parse(playback.url))
                             view.setOnPreparedListener { player ->
                                 player.isLooping = false
                                 playbackError = null
-                                // Resume a partially watched video from the shared store.
+                                // Resume a partially watched video from the shared store,
+                                // or from the exact position before an automatic retry.
                                 val saved = PlaybackStore.get(context, playbackKey)
                                 val durationMs = player.duration.toLong()
-                                if (saved != null && durationMs > 0L &&
-                                    saved.positionMs >= 5_000L &&
-                                    saved.positionMs < (durationMs * 95L) / 100L
-                                ) {
-                                    player.seekTo(saved.positionMs.toInt())
+                                val targetPos = when {
+                                    resumeMs > 0L -> resumeMs
+                                    saved != null -> saved.positionMs
+                                    else -> 0L
                                 }
+                                if (targetPos >= 5_000L &&
+                                    (durationMs <= 0L || targetPos < (durationMs * 95L) / 100L)
+                                ) {
+                                    player.seekTo(targetPos.toInt())
+                                }
+                                resumeMs = 0L
                                 view.start()
                                 val tick = object : Runnable {
                                     override fun run() {
                                         runCatching {
+                                            val position = view.currentPosition.toLong().coerceAtLeast(0L)
+                                            resumeMs = position
+                                            if (view.isPlaying) autoRetries = 0
                                             val total = view.duration.toLong()
                                             if (total > 0L) {
                                                 PlaybackStore.save(
                                                     context,
                                                     playbackKey,
-                                                    view.currentPosition.toLong().coerceAtLeast(0L),
+                                                    position,
                                                     total
                                                 )
                                             }
@@ -244,14 +331,22 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                         }
                     }
                 )
+                val unsupportedFormat = !nativeVideo
+                val showExternal = playbackError != null || stalled || unsupportedFormat ||
+                    playback.failed || playback.bufferingAhead
                 val statusText = when {
-                    playbackError != null -> playbackError
+                    unsupportedFormat ->
+                        "This video format cannot play in Kineto. Open it in another app."
+                    playbackError != null -> playbackError + " Open it in another app."
                     playback.failed ->
-                        "The transfer stopped before this video finished. Retry or close."
+                        "The stream stopped before this video finished. Use Retry on the PC to " +
+                            "stream it again, or open what arrived so far in another app."
                     stalled ->
-                        "Still buffering. This video may need its index (moov) at the end " +
-                            "before it can play. Retry, or close and wait for the transfer."
-                    playback.bufferingAhead -> "Buffering ahead..."
+                        "Still buffering. Retrying the stream in the background. Closing this " +
+                            "preview does not stop the transfer."
+                    playback.bufferingAhead ->
+                        if (autoRetries > 0) "Buffering ahead... (retry $autoRetries)"
+                        else "Buffering ahead..."
                     else -> null
                 }
                 if (statusText != null) {
@@ -268,18 +363,30 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                             color = Color.White,
                             textAlign = TextAlign.Center
                         )
-                        if (playbackError != null || playback.failed || stalled) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Retry and the external player stay reachable during any
+                        // buffering stall, error or failed stream.
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!unsupportedFormat) {
                                 TextButton(onClick = {
+                                    autoRetries = 0
+                                    resumeMs = videoView?.currentPosition?.toLong()
+                                        ?.coerceAtLeast(0L) ?: resumeMs
                                     playbackError = null
                                     stalled = false
                                     attempt += 1
                                 }) {
                                     Text("Retry", color = Color.White)
                                 }
-                                TextButton(onClick = onClose) {
-                                    Text("Close", color = Color.White)
+                            }
+                            if (showExternal) {
+                                TextButton(onClick = {
+                                    openPlaybackExternally(context, playback)
+                                }) {
+                                    Text("Open in another app", color = Color.White)
                                 }
+                            }
+                            TextButton(onClick = onClose) {
+                                Text("Close", color = Color.White)
                             }
                         }
                     }
@@ -336,10 +443,28 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
     }
 }
 
+private const val MAX_AUTO_RETRIES = 3
+
 private fun videoErrorMessage(what: Int, extra: Int): String = when {
     what == MediaPlayer.MEDIA_ERROR_SERVER_DIED ->
-        "The video player stopped. Retry or close."
+        "The video player stopped. This does not stop the transfer."
     extra == MediaPlayer.MEDIA_ERROR_MALFORMED ->
-        "This video is incomplete or malformed. Wait for the transfer, Retry, or close."
-    else -> "This video cannot play yet. It may be incomplete. Retry or close."
+        "This video format or codec cannot play natively."
+    else -> "This video cannot play natively."
+}
+
+/** Hand the live preview to an installed video player, preferring a readable local URI. */
+private fun openPlaybackExternally(context: Context, playback: ActiveVideoPlayback): Boolean {
+    val type = externalMimeFor(playback.name, playback.mimeType)
+    val local = VideoTransferCoordinator.sessionFile(playback.id)
+    val uri = if (local != null && local.length() > 0L) {
+        // FileProvider gives the other app a readable content:// URI with a real MIME.
+        shareableUri(context, Uri.fromFile(local))
+    } else {
+        Uri.parse(playback.url)
+    }
+    val intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, type)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    return runCatching { context.startActivity(intent) }.isSuccess
 }

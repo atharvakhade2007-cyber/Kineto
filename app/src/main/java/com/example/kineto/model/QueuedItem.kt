@@ -30,7 +30,13 @@ data class QueuedItem(
     /** Shared item already delivered to the PC browser. */
     val pcSent: Boolean = false,
     /** Shared item already delivered to another phone. */
-    val phoneSent: Boolean = false
+    val phoneSent: Boolean = false,
+    /** True for a file coming from the PC browser into this phone. */
+    val incoming: Boolean = false,
+    /** Partial file kept on this phone so a failed upload can resume. */
+    val partialPath: String? = null,
+    /** Live loopback preview session for a PC video, when one exists. */
+    val previewSessionId: String? = null
 ) {
     companion object {
         const val STATUS_QUEUED = "QUEUED"
@@ -38,6 +44,10 @@ data class QueuedItem(
         const val STATUS_PAUSED = "PAUSED"
         const val STATUS_COMPLETED = "COMPLETED"
         const val STATUS_FAILED = "FAILED"
+        /** Upload bytes are complete and the file is being written to storage. */
+        const val STATUS_SAVING = "SAVING"
+        /** File is committed to MediaStore / final location; provider readback running. */
+        const val STATUS_COMMITTING = "COMMITTING"
         const val SOURCE_PHONE = "PHONE"
         const val SOURCE_PC = "PC"
 
@@ -51,7 +61,9 @@ data class QueuedItem(
         fun isActive(status: String): Boolean =
             status == STATUS_SENDING ||
                 status == STATUS_DOWNLOADING ||
-                status == STATUS_RECEIVING
+                status == STATUS_RECEIVING ||
+                status == STATUS_SAVING ||
+                status == STATUS_COMMITTING
 
         /** True for an item that is waiting to go out. */
         fun isPending(status: String): Boolean =

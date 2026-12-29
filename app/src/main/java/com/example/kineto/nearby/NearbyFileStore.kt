@@ -88,6 +88,10 @@ object NearbyFileStore {
         }
     }
 
+    /** Video detection shared with the PC page and the incoming-video prompt. */
+    fun isVideoLike(fileName: String, mimeType: String = ""): Boolean =
+        com.example.kineto.transfer.VideoRules.isVideoLike(fileName, mimeType)
+
     /** Relative folder under Downloads for [name]: Kineto[/Subfolder] when organizing. */
     fun receiveRelativePath(context: Context, name: String, mimeType: String): String {
         val base = Environment.DIRECTORY_DOWNLOADS + "/" + BASE_FOLDER
@@ -174,10 +178,18 @@ object NearbyFileStore {
         // Pick the first free "name (n).ext" in the target folder up front, then keep
         // the insert retry as a safety net for providers that still report a clash.
         val firstChoice = uniqueMediaStoreName(resolver, relativePath, name)
+        val usedNames = HashSet<String>()
+        var nextIndex = 1
         var uri: Uri? = null
         var attempt = 0
         while (uri == null && attempt <= MAX_NAME_RETRIES) {
-            val displayName = if (attempt == 0) firstChoice else indexedName(name, attempt)
+            // Never retry a name that already failed; pick a fresh free candidate.
+            val displayName = if (attempt == 0) firstChoice else {
+                var candidate = indexedName(name, nextIndex++)
+                while (!usedNames.add(candidate)) candidate = indexedName(name, nextIndex++)
+                candidate
+            }
+            usedNames.add(displayName)
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(displayName))

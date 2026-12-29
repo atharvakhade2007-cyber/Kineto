@@ -137,9 +137,10 @@ android {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
 
-    // Embedded Ktor server for local / USB tethering file sharing
-    implementation("io.ktor:ktor-server-core:2.3.6")
-    implementation("io.ktor:ktor-server-cio:2.3.6")
+    // Embedded Ktor server for local / USB tethering file sharing.
+    // 2.3.10+ fixes CIO uploads larger than 2 GiB (KTOR-6851).
+    implementation("io.ktor:ktor-server-core:2.3.13")
+    implementation("io.ktor:ktor-server-cio:2.3.13")
 
     // QR code generation for the pairing link
     implementation("com.google.zxing:core:3.5.2")

@@ -7,14 +7,29 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.util.LruCache
 import android.util.Size
+import android.view.ViewGroup
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -220,9 +235,46 @@ fun FileThumbSurface(
     }
 }
 
+/** Formats that Android's built-in VideoView can normally decode. */
+internal fun isNativeVideo(fileName: String, mimeType: String): Boolean {
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    val mime = mimeType.lowercase()
+    if (ext in setOf("mkv", "avi", "wmv", "flv", "ts", "mpg", "mpeg", "m2ts", "vob", "ogv")) return false
+    if (mime == "video/x-matroska" || mime == "video/x-msvideo" || mime == "video/x-ms-wmv") return false
+    return ext in setOf("mp4", "m4v", "webm", "mov", "3gp", "3g2") || mime.startsWith("video/")
+}
+
+/** Real MIME for the external player, even when the provider reports a generic type. */
+internal fun externalMimeFor(fileName: String, mimeType: String): String {
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    val mapped = when (ext) {
+        "mkv" -> "video/x-matroska"
+        "avi" -> "video/x-msvideo"
+        "wmv" -> "video/x-ms-wmv"
+        "flv" -> "video/x-flv"
+        "mov" -> "video/quicktime"
+        "webm" -> "video/webm"
+        "mp4", "m4v" -> "video/mp4"
+        "3gp" -> "video/3gpp"
+        "ts", "m2ts" -> "video/mp2t"
+        "mpg", "mpeg" -> "video/mpeg"
+        else -> ""
+    }
+    // A known extension always wins over a generic or wrong provider type, so the
+    // external player gets a readable MIME type for the file it is handed.
+    if (mapped.isNotBlank()) return mapped
+    val declared = mimeType.trim()
+    if (declared.isNotBlank() && declared != "*/*" && declared != "application/octet-stream" &&
+        !declared.endsWith("/*")
+    ) return declared
+    return declared.ifBlank { "application/octet-stream" }
+}
+
 /**
- * The full preview: the picture large, the first lines of a text file, or a short note
- * when the phone has no way to draw this type. "Open with" hands it to another app.
+ * The full preview: the picture large, the first lines of a text file, a video that the
+ * phone can decode, or a short note when the phone has no way to draw this type.
+ * Unsupported video containers go straight to an external player instead of a stuck
+ * buffering dialog. "Open with" hands the file to another app.
  */
 @Composable
 fun FilePreviewDialog(
@@ -235,6 +287,12 @@ fun FilePreviewDialog(
     val context = LocalContext.current
     val grouped = LocalGroupedColors.current
     val kind = fileKindFor(mimeType, fileName)
+    if (kind == FileKind.VIDEO) {
+        VideoPreviewDialog(uri, mimeType, fileName, onDismiss)
+        return
+    }
+    // Back clears the preview state before the dialog closes, so it cannot reopen.
+    BackHandler(enabled = true) { onDismiss() }
     val picture = rememberFileThumb(uri, mimeType, fileName, px = 900)
     val text by produceState<String?>(initialValue = null, uri, kind) {
         value = if (kind == FileKind.DOC || kind == FileKind.CODE) {
@@ -306,11 +364,148 @@ fun FilePreviewDialog(
 }
 
 /** Hands one URI to whatever app the phone has for its type. */
-fun openFileExternally(context: Context, uri: Uri, mimeType: String): Boolean {
-    val type = mimeType.takeIf { it.isNotBlank() && it != "*/*" }
-        ?: "application/octet-stream"
+fun openFileExternally(
+    context: Context,
+    uri: Uri,
+    mimeType: String,
+    fileName: String = ""
+): Boolean {
+    val type = externalMimeFor(fileName.ifBlank { uri.lastPathSegment.orEmpty() }, mimeType)
+    val safeUri = shareableUri(context, uri)
     val intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, type)
+        .setDataAndType(safeUri, type)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     return runCatching { context.startActivity(intent) }.isSuccess
+}
+
+/** Makes a file:// URI safe for another app through the app FileProvider. */
+internal fun shareableUri(context: Context, uri: Uri): Uri {
+    if (uri.scheme != "file") return uri
+    val file = uri.path?.let { File(it) } ?: return uri
+    val authority = context.packageName + ".files"
+    runCatching { FileProvider.getUriForFile(context, authority, file) }.getOrNull()?.let { return it }
+    return runCatching {
+        val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
+        val copy = File(dir, file.name)
+        if (!copy.exists() || copy.length() != file.length()) {
+            file.copyTo(copy, overwrite = true)
+        }
+        FileProvider.getUriForFile(context, authority, copy)
+    }.getOrDefault(uri)
+}
+
+@Composable
+private fun VideoPreviewDialog(
+    uri: Uri,
+    mimeType: String,
+    fileName: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val grouped = LocalGroupedColors.current
+    var playbackError by remember(uri) { mutableStateOf<String?>(null) }
+    var attempt by remember(uri) { mutableStateOf(0) }
+    var videoView by remember(uri) { mutableStateOf<VideoView?>(null) }
+    val native = isNativeVideo(fileName, mimeType)
+    // Clear the preview state first on system Back, before the dialog window pops.
+    BackHandler(enabled = true) { onDismiss() }
+
+    DisposableEffect(uri) {
+        onDispose {
+            runCatching { videoView?.stopPlayback() }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = fileName,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!native) {
+                    Text(
+                        text = "This video format cannot play in Kineto. Open it in another video app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = grouped.onPill
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(androidx.compose.ui.graphics.Color.Black)
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    val controller = MediaController(ctx)
+                                    setMediaController(controller)
+                                    controller.setAnchorView(this)
+                                    videoView = this
+                                }
+                            },
+                            update = { view ->
+                                val sourceKey = uri.toString() + "#" + attempt
+                                if (view.tag != sourceKey) {
+                                    view.tag = sourceKey
+                                    playbackError = null
+                                    runCatching { view.stopPlayback() }
+                                    view.setVideoURI(shareableUri(context, uri))
+                                    view.setOnPreparedListener { player ->
+                                        player.isLooping = false
+                                        view.start()
+                                    }
+                                    view.setOnErrorListener { _, _, _ ->
+                                        playbackError = "This video cannot play in Kineto."
+                                        true
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    if (playbackError != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = playbackError.orEmpty() + " Open it in another app.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                playbackError = null
+                                attempt += 1
+                            }) { Text("Retry") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                openFileExternally(context, uri, mimeType, fileName)
+                onDismiss()
+            }) { Text("Open with another app") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }

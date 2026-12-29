@@ -147,6 +147,32 @@ object ServerAuth {
         return session
     }
 
+    /**
+     * Revokes exactly one session token, used by the browser's Lock/Logout action.
+     * Returns true when a live token was removed.
+     */
+    fun revokeToken(context: Context, token: String): Boolean {
+        val value = token.trim()
+        if (value.length < MIN_TOKEN_LENGTH) return false
+        AppPreferences.ensureLoaded(context)
+        val tokenHash = hash(value)
+        val existing = sessions.remove(tokenHash)
+        var removedDisk = false
+        if (existing?.mode == MODE_TRUSTED ||
+            AppPreferences.trustedTokens(context).any { it.tokenHash == tokenHash }
+        ) {
+            AppPreferences.removeTrustedToken(context, tokenHash)
+            removedDisk = true
+        }
+        return existing != null || removedDisk
+    }
+
+    /** Explicit header wins over cookie, which wins over query fallback. */
+    fun pickToken(header: String?, cookie: String?, query: String?): String =
+        header?.trim()?.takeIf { it.isNotEmpty() }
+            ?: cookie?.trim()?.takeIf { it.isNotEmpty() }
+            ?: query?.trim().orEmpty()
+
     /** Pure revocation helper, covered by unit tests. */
     internal fun removeSessionsForClient(
         sessions: MutableMap<String, Session>,

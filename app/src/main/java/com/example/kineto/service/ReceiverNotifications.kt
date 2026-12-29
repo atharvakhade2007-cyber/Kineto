@@ -19,6 +19,8 @@ object ReceiverNotifications {
 
     const val SERVER_NOTIFICATION_ID = 1001
     const val SERVER_CHANNEL_ID = "kineto_server"
+    const val SERVER_ALERT_NOTIFICATION_ID = 1002
+    const val SERVER_ALERT_CHANNEL_ID = "kineto_transfer_alert"
     const val NEARBY_NOTIFICATION_ID = 1003
     const val NEARBY_CHANNEL_ID = "kineto_nearby"
 
@@ -26,7 +28,8 @@ object ReceiverNotifications {
         val id: Int,
         val channelId: String,
         val channelName: String,
-        val description: String
+        val description: String,
+        val importance: Int = NotificationManager.IMPORTANCE_LOW
     ) {
         SERVER(
             SERVER_NOTIFICATION_ID,
@@ -39,6 +42,15 @@ object ReceiverNotifications {
             NEARBY_CHANNEL_ID,
             "Nearby Phones",
             "Shown while this phone is visible or transferring nearby"
+        ),
+
+        /** Transfer progress and terminal results live outside the foreground ID. */
+        SERVER_ALERT(
+            SERVER_ALERT_NOTIFICATION_ID,
+            SERVER_ALERT_CHANNEL_ID,
+            "Transfer alerts",
+            "Shows active PC transfers and their finished or failed result",
+            NotificationManager.IMPORTANCE_DEFAULT
         )
     }
 
@@ -62,7 +74,7 @@ object ReceiverNotifications {
         val channel = NotificationChannel(
             slot.channelId,
             slot.channelName,
-            NotificationManager.IMPORTANCE_LOW
+            slot.importance
         ).apply {
             description = slot.description
             setShowBadge(false)
@@ -78,10 +90,17 @@ object ReceiverNotifications {
         ensureChannel(context, slot)
         synchronized(lock) {
             if (lastKey[slot] == key) return false
+            val manager = NotificationManagerCompat.from(context.applicationContext)
+            // Without the permission or with notifications off, skip quietly and do not
+            // record the key, so the same state posts as soon as it is enabled again.
+            val enabled = runCatching { manager.areNotificationsEnabled() }.getOrDefault(true)
+            if (!enabled) {
+                lastKey.remove(slot)
+                return false
+            }
             val notification = build()
             return try {
-                NotificationManagerCompat.from(context.applicationContext)
-                    .notify(slot.id, notification)
+                manager.notify(slot.id, notification)
                 lastKey[slot] = key
                 true
             } catch (e: SecurityException) {

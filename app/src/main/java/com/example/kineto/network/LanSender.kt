@@ -229,6 +229,11 @@ object LanSender {
             while (attempt < 2 && !ok && !control.cancelled.get()) {
                 attempt++
                 try {
+                    // The receiver keeps a partial file keyed by sender, name and size.
+                    // Ask for its byte offset so a retry, or a new Retry tap, appends.
+                    val resumeOffset = fetchResumeOffset(
+                        control, base, id, file.name, file.size
+                    )
                     ok = upload(
                         url = uploadUrl,
                         context = context,
@@ -236,7 +241,8 @@ object LanSender {
                         sentBefore = sentBefore,
                         total = total,
                         control = control,
-                        onProgress = onProgress
+                        onProgress = onProgress,
+                        offset = resumeOffset
                     )
                 } catch (e: IOException) {
                     if (control.cancelled.get()) break
@@ -521,6 +527,30 @@ object LanSender {
         return false
     }
 
+    /** Reads the receiver's partial-file length so a retry can append. */
+    private fun fetchResumeOffset(
+        control: SendControl,
+        base: String,
+        offerId: String,
+        name: String,
+        size: Long
+    ): Long {
+        if (size <= 0L) return 0L
+        val url = "$base/api/peer/offset/${URLEncoder.encode(offerId, "UTF-8")}" +
+            "?name=${URLEncoder.encode(name, "UTF-8")}&expected=$size"
+        val connection = open(control, url, "GET", OFFER_CONNECT_TIMEOUT_MS, 5_000) ?: return 0L
+        return try {
+            val code = connection.responseCode
+            if (code !in 200..299) return 0L
+            val text = connection.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(text).optLong("offset", 0L).coerceIn(0L, size)
+        } catch (_: Exception) {
+            0L
+        } finally {
+            control.release(connection)
+        }
+    }
+
     private fun upload(
         url: String,
         context: Context,
@@ -528,7 +558,8 @@ object LanSender {
         sentBefore: Long,
         total: Long,
         control: SendControl,
-        onProgress: (Long, Long) -> Unit
+        onProgress: (Long, Long) -> Unit,
+        offset: Long = 0L
     ): Boolean {
         if (control.cancelled.get()) throw IOException("cancelled")
         val connection = open(control, url, "POST")
@@ -544,6 +575,8 @@ object LanSender {
             if (file.size > 0L) {
                 connection.setRequestProperty(SIZE_HEADER, file.size.toString())
             }
+            val start = if (file.size > 0L) offset.coerceIn(0L, file.size) else 0L
+            connection.setRequestProperty("X-Kineto-Offset", start.toString())
             connection.setChunkedStreamingMode(BUFFER)
             val input = context.contentResolver.openInputStream(file.uri)
             if (input == null) {
@@ -555,6 +588,16 @@ object LanSender {
             connection.outputStream.use { output ->
                 input.use { stream ->
                     val buffer = ByteArray(BUFFER)
+                    var skipped = 0L
+                    while (skipped < start) {
+                        if (control.cancelled.get()) throw IOException("cancelled")
+                        val want = minOf(buffer.size.toLong(), start - skipped).toInt()
+                        val read = stream.read(buffer, 0, want)
+                        if (read < 0) {
+                            throw IOException("The source file changed before it could resume.")
+                        }
+                        skipped += read
+                    }
                     var here = 0L
                     var lastReport = 0L
                     while (true) {
@@ -571,14 +614,14 @@ object LanSender {
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastReport >= PROGRESS_INTERVAL_MS) {
                             lastReport = now
-                            onProgress(sentBefore + here, total)
+                            onProgress(sentBefore + start + here, total)
                         }
                     }
                     written = here
                 }
             }
-            if (file.size > 0L && written != file.size) {
-                throw IOException("Read $written of ${file.size} bytes from ${file.name}")
+            if (file.size > 0L && start + written != file.size) {
+                throw IOException("Read ${start + written} of ${file.size} bytes from ${file.name}")
             }
             if (control.cancelled.get()) throw IOException("cancelled")
             val code = connection.responseCode

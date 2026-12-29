@@ -115,6 +115,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.kineto.service.NotificationPermissionGate
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -132,7 +133,10 @@ import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.privacy.PrivacyControls
 import com.example.kineto.service.KinetoServerService
 import com.example.kineto.service.UniversalRefresh
+import com.example.kineto.service.VideoTransferCoordinator
 import com.example.kineto.transfer.TransferFormat
+import com.example.kineto.transfer.UnifiedTransfer
+import com.example.kineto.transfer.UnifiedTransfers
 import com.example.kineto.ui.components.FileKind
 import com.example.kineto.ui.components.FilePreviewDialog
 import com.example.kineto.ui.components.FileThumbSurface
@@ -187,9 +191,16 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val scratchCollapsed by AppPreferences.scratchpadCollapsed.collectAsState()
     val queuePaused by viewModel.queuePaused.collectAsState()
     val tapArmRequest by viewModel.tapArmRequest.collectAsState()
+    val activeTransfers by UnifiedTransfers.items.collectAsState()
 
     val scope = rememberCoroutineScope()
     var previewItem by remember { mutableStateOf<QueuedItem?>(null) }
+    val openPreview: (QueuedItem) -> Unit = { item ->
+        val sessionId = item.previewSessionId
+        if (sessionId == null || !VideoTransferCoordinator.showPlayback(sessionId)) {
+            previewItem = item
+        }
+    }
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var query by remember { mutableStateOf("") }
@@ -278,6 +289,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val certFingerprint by AppPreferences.certFingerprint.collectAsState()
     val httpsOn by viewModel.useHttps.collectAsState()
     val tlsError by viewModel.tlsError.collectAsState()
+    val notifBannerNeeded by NotificationPermissionGate.needsBanner.collectAsState()
     val tlsMessage = tlsError?.takeIf { it.isNotBlank() }
     // One-tap trust: open the plain page so the phone shows the approve prompt.
     // Old ?pin= links still work when someone shares one.
@@ -293,9 +305,11 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
+        NotificationPermissionGate.clear()
         // The server runs with or without the notification. The notification only
         // keeps it alive while the screen is off, so a "no" still starts sharing.
-        viewModel.startServer(context)
+        // An auto-start may already have the server running; never restart it here.
+        if (!running) viewModel.startServer(context)
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -369,6 +383,81 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                         onOpenSettings = { showSettings = true },
                         onOpenHistory = { showHistory = true }
                     )
+                    if (needsNotificationPermission && notifBannerNeeded) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Notifications are off",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = "The server started without notification " +
+                                            "permission. Allow it so Android can keep the " +
+                                            "server running with the screen off.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                TextButton(onClick = {
+                                    NotificationPermissionGate.clear()
+                                    notificationLauncher.launch(
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    )
+                                }) { Text("Allow") }
+                                TextButton(onClick = {
+                                    NotificationPermissionGate.clear()
+                                }) { Text("Later") }
+                            }
+                        }
+                    }
+                    if (activeTransfers.isNotEmpty()) {
+                        ActiveTransfersCard(
+                            items = activeTransfers,
+                            onCancel = { key ->
+                                feedback()
+                                if (key.startsWith("q:")) {
+                                    val id = key.removePrefix("q:")
+                                    val item = queue.firstOrNull { it.id == id }
+                                    if (item != null && item.source == QueuedItem.SOURCE_PHONE) {
+                                        nearbyViewModel.cancelActive()
+                                    } else {
+                                        KinetoServerService.cancelTransfer(context, id)
+                                    }
+                                } else if (key.startsWith("n:")) {
+                                    nearbyViewModel.cancelActive()
+                                }
+                            },
+                            onRetry = { key ->
+                                feedback()
+                                if (key.startsWith("q:")) {
+                                    val id = key.removePrefix("q:")
+                                    val item = queue.firstOrNull { it.id == id }
+                                    if (item != null && (item.source == QueuedItem.SOURCE_PHONE ||
+                                            item.shared)
+                                    ) {
+                                        nearbyViewModel.retryQueuedItem(context, id)
+                                    } else {
+                                        viewModel.retryItem(id)
+                                    }
+                                } else if (key.startsWith("n:")) {
+                                    val payload = key.removePrefix("n:").toLongOrNull()
+                                    nearbyViewModel.transfers.value
+                                        .firstOrNull { it.payloadId == payload }
+                                        ?.let { nearbyViewModel.retry(context, it) }
+                                }
+                            }
+                        )
+                    }
                     HorizontalPager(
                         state = pagerState,
                         modifier = Modifier
@@ -574,7 +663,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                             else -> null
                                         },
                                         onRemove = { viewModel.removeQueued(item.id) },
-                                        onPreview = { previewItem = item },
+                                        onPreview = { openPreview(item) },
                                         selecting = selecting,
                                         checked = item.id in selectedIds,
                                         onToggleSelect = {
@@ -599,10 +688,10 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                             feedback()
                                             when (item.status) {
                                                 QueuedItem.STATUS_DOWNLOADING ->
-                                                    KinetoServerService.cancelActiveTransfer(context)
+                                                    KinetoServerService.cancelTransfer(context, item.id)
                                                 QueuedItem.STATUS_RECEIVING,
                                                 QueuedItem.STATUS_SENDING -> {
-                                                    KinetoServerService.cancelActiveTransfer(context)
+                                                    KinetoServerService.cancelTransfer(context, item.id)
                                                     nearbyViewModel.cancelActive()
                                                 }
                                                 else -> Unit
@@ -1856,6 +1945,131 @@ private fun EmptyQueueCard(onPickFiles: () -> Unit) {
     }
 }
 
+/** Compact progress card shared by PC and Phone tabs. */
+@Composable
+private fun ActiveTransfersCard(
+    items: List<UnifiedTransfer>,
+    onRetry: (String) -> Unit,
+    onCancel: (String) -> Unit = {}
+) {
+    val grouped = LocalGroupedColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        GroupedSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "ACTIVE TRANSFERS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = grouped.onPill
+                )
+                items.take(3).forEachIndexed { index, row ->
+                    if (index > 0) Hairline()
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = row.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val stats = when (row.status) {
+                                    UnifiedTransfer.Status.DONE -> "Done \u00b7 ${row.direction}"
+                                    UnifiedTransfer.Status.FAILED -> row.direction + " \u00b7 " +
+                                        (row.error ?: "Failed")
+                                    UnifiedTransfer.Status.ACTIVE -> buildString {
+                                        append(row.direction)
+                                        append(" \u00b7 ${row.percent}%")
+                                        append(" \u00b7 ${TransferFormat.bytes(row.bytes)} / ")
+                                        append(TransferFormat.bytes(row.total, "unknown size"))
+                                        if (row.speedBps > 0L) {
+                                            append(" \u00b7 ${TransferFormat.perSecond(row.speedBps)}")
+                                        }
+                                        if (row.etaSeconds > 0L) {
+                                            append(" \u00b7 ETA ${TransferFormat.eta(row.etaSeconds)}")
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = stats,
+                                    style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
+                                    fontFamily = FontFamily.Monospace,
+                                    color = grouped.onPill,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (row.status == UnifiedTransfer.Status.ACTIVE) {
+                                TonalPill(
+                                    text = "Cancel",
+                                    onClick = { onCancel(row.key) },
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Cancel ${row.name}"
+                                    }
+                                )
+                            }
+                            if (row.status == UnifiedTransfer.Status.FAILED && row.canRetry) {
+                                TonalPill(
+                                    text = "Retry",
+                                    onClick = { onRetry(row.key) },
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Retry ${row.name}"
+                                    }
+                                )
+                            }
+                        }
+                        if (row.status == UnifiedTransfer.Status.ACTIVE) {
+                            val progress = if (row.total > 0L) {
+                                (row.bytes.toFloat() / row.total).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                            if (row.total > 0L) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp),
+                                    color = Color.White,
+                                    trackColor = grouped.hairline
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp),
+                                    color = Color.White,
+                                    trackColor = grouped.hairline
+                                )
+                            }
+                        }
+                    }
+                }
+                if (items.size > 3) {
+                    Text(
+                        text = "+${items.size - 3} more",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = grouped.onPill
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun QueuedItemRow(
     item: QueuedItem,
@@ -2044,6 +2258,9 @@ private fun QueuedItemRow(
                         }
                     )
                     Spacer(modifier = Modifier.weight(1f))
+                    if (kind == FileKind.VIDEO) {
+                        RowAction(text = "Preview", onClick = onPreview)
+                    }
                     RowAction(
                         text = if (item.status == QueuedItem.STATUS_PAUSED) "Resume" else "Pause",
                         onClick = if (item.status == QueuedItem.STATUS_PAUSED) onResume else onPause,
@@ -2093,6 +2310,9 @@ private fun QueuedItemRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (kind == FileKind.VIDEO) {
+                        RowAction(text = "Preview", onClick = onPreview)
+                    }
                     RowAction(
                         text = "Stop",
                         onClick = onStop,
@@ -2114,6 +2334,9 @@ private fun QueuedItemRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (kind == FileKind.VIDEO) {
+                        RowAction(text = "Preview", onClick = onPreview)
+                    }
                     TonalPill(
                         text = "Retry",
                         onClick = onRetry,
@@ -2126,6 +2349,9 @@ private fun QueuedItemRow(
                         .padding(start = 64.dp, end = 8.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (kind == FileKind.VIDEO) {
+                        RowAction(text = "Preview", onClick = onPreview)
+                    }
                     RowAction(
                         text = "Open file",
                         onClick = onOpenFile,

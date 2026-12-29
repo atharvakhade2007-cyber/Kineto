@@ -29,6 +29,7 @@ import com.example.kineto.transfer.PortalWarp
 import com.example.kineto.transfer.TransferFlowDirection
 import com.example.kineto.transfer.TransferFormat
 import com.example.kineto.transfer.TransferRateWindow
+import com.example.kineto.transfer.UnifiedTransfers
 import com.example.kineto.widget.KinetoWidgetProvider
 import com.example.kineto.transfer.TransferSession
 import com.google.android.gms.common.api.ApiException
@@ -1825,7 +1826,19 @@ object NearbyTransferManager {
     }
 
     fun clearTransfers() {
+        _transfers.value.filter { it.state != State.ACTIVE }
+            .forEach { UnifiedTransfers.removeNearby(it.payloadId) }
         _transfers.value = _transfers.value.filter { it.state == State.ACTIVE }
+        persistHistory()
+    }
+
+    /** Removes one Done row from Recent two seconds after it shows Done. */
+    @Synchronized
+    private fun removeDoneTransfer(payloadId: Long) {
+        val item = _transfers.value.firstOrNull { it.payloadId == payloadId } ?: return
+        if (item.state != State.DONE) return
+        _transfers.value = _transfers.value.filterNot { it.payloadId == payloadId }
+        UnifiedTransfers.removeNearby(payloadId)
         persistHistory()
     }
 
@@ -2785,6 +2798,7 @@ object NearbyTransferManager {
         } else {
             current + flagged
         }
+        UnifiedTransfers.syncNearby(flagged)
         appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
     }
 
@@ -2792,6 +2806,7 @@ object NearbyTransferManager {
     private fun updateTransfer(payloadId: Long, block: (Transfer) -> Transfer) {
         var becameTerminal = false
         var finished: Transfer? = null
+        var changedRow: Transfer? = null
         val updated = ArrayList<Transfer>(_transfers.value.size)
         for (item in _transfers.value) {
             if (item.payloadId != payloadId) {
@@ -2820,9 +2835,11 @@ object NearbyTransferManager {
                 becameTerminal = true
                 finished = next
             }
+            changedRow = next
             updated.add(next)
         }
         _transfers.value = updated
+        changedRow?.let { UnifiedTransfers.syncNearby(it) }
         appContext?.let { KinetoWidgetProvider.requestUpdate(it) }
         if (becameTerminal) persistHistory()
         val done = finished
@@ -2846,6 +2863,8 @@ object NearbyTransferManager {
                     path = uri?.path ?: done.fileName
                 )
             )
+            // Keep the Done row for two seconds, then remove it from Recent.
+            mainHandler.postDelayed({ removeDoneTransfer(payloadId) }, 2_000L)
         }
     }
 }
