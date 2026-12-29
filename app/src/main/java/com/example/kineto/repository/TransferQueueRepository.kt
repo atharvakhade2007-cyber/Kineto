@@ -752,7 +752,8 @@ object TransferQueueRepository {
                     }
                 )
             }
-            items
+            // Preview sessions are cache-only; drop any legacy persisted preview rows.
+            items.filter { it.previewSessionId == null }
         } catch (e: Exception) {
             Log.w(TAG, "Could not read the persisted queue", e)
             emptyList()

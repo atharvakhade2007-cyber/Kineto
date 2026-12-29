@@ -29,6 +29,22 @@ class TransferContractsTest {
     }
 
     @Test
+    fun duplicateApkReuploadResolvesToUniqueName() {
+        val existingApk = setOf("app-debug.apk")
+        assertEquals("app-debug.apk", DuplicateNaming.uniqueName("app-debug.apk", emptySet()))
+        assertEquals("app-debug (1).apk", DuplicateNaming.uniqueName("app-debug.apk", existingApk))
+        assertEquals(
+            "app-debug (2).apk",
+            DuplicateNaming.uniqueName(
+                "app-debug.apk",
+                existingApk + "app-debug (1).apk"
+            )
+        )
+        // The indexed suffix keeps the extension in place for uppercase APK names too.
+        assertEquals("APP-DEBUG (1).APK", DuplicateNaming.indexed("APP-DEBUG.APK", 1))
+    }
+
+    @Test
     fun duplicatePromptFallsBackToAutoRenameAfterTtl() {
         val registry = DuplicatePromptRegistry(ttlMs = 15_000L)
         val prompt = registry.ask("clip.mp4", now = 1_000L, id = "p1")

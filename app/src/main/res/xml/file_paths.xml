@@ -5,8 +5,6 @@
     <cache-path name="pair" path="pair/" />
     <!-- Temporary copies made to open a private outbox file in another app. -->
     <cache-path name="receipts" path="receipts/" />
-    <!-- Growing video preview streams handed to another video player. -->
-    <cache-path name="video_streams" path="video_streams/" />
     <!-- Older releases save received files in the app's external Downloads folder. -->
     <external-files-path name="received" path="." />
 </paths>

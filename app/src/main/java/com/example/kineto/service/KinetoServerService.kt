@@ -47,6 +47,7 @@ import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.transfer.ByteRange
 import com.example.kineto.transfer.DuplicateChoice
 import com.example.kineto.transfer.DuplicateNaming
+import com.example.kineto.transfer.PreviewChunkCache
 import com.example.kineto.transfer.TransferFormat
 import com.example.kineto.transfer.TransferPhase
 import com.example.kineto.transfer.TransferRanges
@@ -267,7 +268,9 @@ class KinetoServerService : Service() {
                 .ifBlank { "Android device" }
         }
 
-        private const val USB_PROMPT_NOTIFICATION_ID = 1002
+        // Distinct from SERVER_ALERT_NOTIFICATION_ID (1002), so the USB prompt can
+        // never overwrite or be overwritten by a transfer alert.
+        private const val USB_PROMPT_NOTIFICATION_ID = 1004
         private const val CHANNEL_USB_ID = "kineto_usb_tether"
 
         @Volatile
@@ -420,7 +423,8 @@ class KinetoServerService : Service() {
         val peerReceive: Boolean = false,
         val notificationKey: String = "",
         val senderName: String = "",
-        val streamId: String? = null
+        val streamId: String? = null,
+        val previewOnly: Boolean = false
     ) {
         /** Set once when this transfer finishes, so a retry or finally block cannot finish twice. */
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -1531,44 +1535,100 @@ class KinetoServerService : Service() {
                 }
                 if (!authorize(call)) return@get
                 val streamToken = tokenOf(call)
+                val sourceId = call.request.queryParameters["src"]?.trim().orEmpty().take(128)
+                val attachment = if (sourceId.isNotEmpty()) {
+                    VideoTransferCoordinator.attachSource(sourceId)
+                } else {
+                    null
+                }
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.response.header("X-Accel-Buffering", "no")
-                call.respondTextWriter(ContentType.Text.EventStream) {
-                    var lastFiles = -1L
-                    var lastClip = -1L
-                    var lastScratch = -1L
-                    var lastBeat = 0L
-                    try {
-                        while (TransferQueueRepository.serverRunning.value) {
-                            // A locked session, rotated PIN or server stop must close the
-                            // stream so the browser can surface the 401/login gate.
-                            if (ServerAuth.validate(this@KinetoServerService, streamToken) == null) {
-                                break
+                try {
+                    call.respondTextWriter(ContentType.Text.EventStream) {
+                        var lastFiles = -1L
+                        var lastClip = -1L
+                        var lastScratch = -1L
+                        var lastBeat = 0L
+                        try {
+                            while (TransferQueueRepository.serverRunning.value) {
+                                // A locked session, rotated PIN or server stop must close the
+                                // stream so the browser can surface the 401/login gate.
+                                if (ServerAuth.validate(this@KinetoServerService, streamToken) == null) {
+                                    break
+                                }
+                                if (attachment != null) {
+                                    // Chunk requests pushed to the PC tab that owns the File.
+                                    val event = withTimeoutOrNull(120L) {
+                                        attachment.events.receive()
+                                    }
+                                    if (event != null) {
+                                        val events = ArrayList<StreamSourceEvent>()
+                                        events.add(event)
+                                        while (true) {
+                                            val more = attachment.events.tryReceive().getOrNull() ?: break
+                                            events.add(more)
+                                        }
+                                        events.forEach { item ->
+                                            when (item) {
+                                                is StreamSourceEvent.Request -> {
+                                                    write("event: stream-request\n")
+                                                    write(
+                                                        "data: " + JSONObject()
+                                                            .put("sessionId", item.sessionId)
+                                                            .put("requestId", item.requestId)
+                                                            .put("start", item.start)
+                                                            .put("end", item.end)
+                                                            .put("length", item.length)
+                                                            .toString() + "\n\n"
+                                                    )
+                                                }
+                                                is StreamSourceEvent.Closed -> {
+                                                    write("event: stream-close\n")
+                                                    write(
+                                                        "data: " + JSONObject()
+                                                            .put("sessionId", item.sessionId)
+                                                            .toString() + "\n\n"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        flush()
+                                    }
+                                } else {
+                                    delay(120L)
+                                }
+                                val files = TransferQueueRepository.revision
+                                val clip = ClipboardHandoff.state.value.version
+                                val scratch = AppPreferences.scratchpad.value.version
+                                if (files != lastFiles || clip != lastClip || scratch != lastScratch) {
+                                    lastFiles = files
+                                    lastClip = clip
+                                    lastScratch = scratch
+                                    write("event: sync\n")
+                                    write(
+                                        "data: {\"files\":$files,\"clipboard\":$clip," +
+                                            "\"scratchpad\":$scratch}\n\n"
+                                    )
+                                    flush()
+                                }
+                                val now = SystemClock.elapsedRealtime()
+                                // A bound source tab gets a faster keep-alive so a closed
+                                // tab is detected promptly and the phone can show the
+                                // "source device disconnected" message with Retry.
+                                val beatInterval = if (attachment != null) 2_000L else 15_000L
+                                if (now - lastBeat >= beatInterval) {
+                                    write(": keep-alive\n\n")
+                                    flush()
+                                    lastBeat = now
+                                }
                             }
-                            val files = TransferQueueRepository.revision
-                            val clip = ClipboardHandoff.state.value.version
-                            val scratch = AppPreferences.scratchpad.value.version
-                            if (files != lastFiles || clip != lastClip || scratch != lastScratch) {
-                                lastFiles = files
-                                lastClip = clip
-                                lastScratch = scratch
-                                write("event: sync\n")
-                                write(
-                                    "data: {\"files\":$files,\"clipboard\":$clip," +
-                                        "\"scratchpad\":$scratch}\n\n"
-                                )
-                                flush()
-                            }
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastBeat >= 15_000L) {
-                                write(": keep-alive\n\n")
-                                flush()
-                                lastBeat = now
-                            }
-                            delay(300L)
+                        } catch (e: Exception) {
+                            Log.d(TAG, "Live stream closed: ${e.message}")
                         }
-                    } catch (e: Exception) {
-                        Log.d(TAG, "Live stream closed: ${e.message}")
+                    }
+                } finally {
+                    if (attachment != null) {
+                        VideoTransferCoordinator.detachSource(sourceId, attachment.token)
                     }
                 }
             }
@@ -2302,12 +2362,6 @@ class KinetoServerService : Service() {
                 val start = range?.first ?: 0L
                 val end = range?.second ?: (totalSize - 1L)
                 val chunkLength = end - start + 1L
-                if (range != null) {
-                    call.response.header(
-                        HttpHeaders.ContentRange,
-                        "bytes $start-$end/$totalSize"
-                    )
-                }
 
                 // Seek straight to the range start when the provider gives a seekable
                 // file descriptor. Skipping gigabytes of bytes for a 10-15 minute seek
@@ -2319,11 +2373,27 @@ class KinetoServerService : Service() {
                     null
                 }
                 if (stream == null) {
-                    call.respondText(
-                        "The phone cannot read this file any more. Share it again.",
-                        status = HttpStatusCode.NotFound
-                    )
+                    if (start > 0L) {
+                        // Set the unsatisfied-range header only now, so the response has
+                        // one Content-Range header and never advertises a range we cannot read.
+                        call.response.header(HttpHeaders.ContentRange, "bytes */$totalSize")
+                        call.respondText(
+                            "This file cannot seek on the phone. Share it again or download it.",
+                            status = HttpStatusCode.RequestedRangeNotSatisfiable
+                        )
+                    } else {
+                        call.respondText(
+                            "The phone cannot read this file any more. Share it again.",
+                            status = HttpStatusCode.NotFound
+                        )
+                    }
                     return@get
+                }
+                if (range != null) {
+                    call.response.header(
+                        HttpHeaders.ContentRange,
+                        "bytes $start-$end/$totalSize"
+                    )
                 }
 
                 // A long video can outlast the lock timeout, so renew it here.
@@ -2615,7 +2685,9 @@ class KinetoServerService : Service() {
                 )
             }
 
-            // Stream a video to the phone player with no file saved in Downloads.
+            // Preview is copy-free: this route only starts an in-memory stream session.
+            // The PC browser keeps the File and later answers byte-slice requests sent
+            // over its SSE channel; nothing is uploaded or written to disk.
             post("/api/upload/stream") {
                 if (!pcBrowserAllowed()) {
                     call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
@@ -2635,7 +2707,7 @@ class KinetoServerService : Service() {
                 val expectedBytes = call.request.headers["X-Kineto-Expected-Size"]
                     ?.toLongOrNull()
                     ?.takeIf { it > 0L }
-                    ?: call.request.headers[HttpHeaders.ContentLength]
+                    ?: call.request.queryParameters["size"]
                         ?.toLongOrNull()
                         ?.takeIf { it > 0L }
                     ?: 0L
@@ -2646,17 +2718,12 @@ class KinetoServerService : Service() {
                     )
                     return@post
                 }
-                if (expectedBytes > 0L) {
-                    val freeBytes = runCatching {
-                        StatFs(cacheDir.absolutePath).availableBytes
-                    }.getOrDefault(Long.MAX_VALUE)
-                    if (expectedBytes + MIN_FREE_AFTER_UPLOAD_BYTES > freeBytes) {
-                        call.respondText(
-                            "Not enough free space on the phone.",
-                            status = HttpStatusCode.InsufficientStorage
-                        )
-                        return@post
-                    }
+                if (expectedBytes <= 0L) {
+                    call.respondText(
+                        "Empty files are not supported.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
                 }
                 val promptId = call.request.queryParameters["prompt"]
                 if (!promptId.isNullOrBlank()) {
@@ -2673,7 +2740,104 @@ class KinetoServerService : Service() {
                         return@post
                     }
                 }
-                call.receiveVideoUpload(rawName, expectedBytes, streamMode = true)
+                val sourceId = (call.request.queryParameters["src"]
+                    ?: call.request.headers["X-Kineto-Stream-Source"]
+                    ?: clientIdOf(call)).trim().take(128)
+                if (sourceId.isBlank()) {
+                    call.respondText(
+                        "The preview source is missing. Reload the page and try again.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+                val safeName = sanitizeFileName(rawName)
+                val mime = call.request.queryParameters["mime"]
+                    ?.takeIf { it.isNotBlank() }
+                    ?: guessMimeType(safeName)
+                val handle = VideoTransferCoordinator.beginSession(
+                    name = safeName,
+                    mimeType = mime,
+                    totalBytes = expectedBytes,
+                    mode = "stream",
+                    sourceId = sourceId
+                )
+                if (handle == null) {
+                    call.respondText(
+                        "Could not start the video preview.",
+                        status = HttpStatusCode.InternalServerError
+                    )
+                    return@post
+                }
+                call.respondText(
+                    JSONObject()
+                        .put("id", handle.id)
+                        .put("name", safeName)
+                        .put("streamed", safeName)
+                        .put("mode", handle.mode)
+                        .toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            // One on-demand slice of the PC File, streamed back to the phone proxy.
+            post("/api/upload/stream/chunk") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                val sessionId = call.request.queryParameters["session"]?.take(128).orEmpty()
+                val requestId = call.request.queryParameters["request"]?.take(128).orEmpty()
+                val offset = call.request.queryParameters["offset"]?.toLongOrNull()
+                val length = call.request.queryParameters["length"]?.toIntOrNull()
+                if (sessionId.isBlank() || requestId.isBlank() || offset == null || offset < 0L ||
+                    length == null || length <= 0 ||
+                    length > PreviewChunkCache.DEFAULT_CHUNK_SIZE
+                ) {
+                    call.respondText("Invalid preview chunk.", status = HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val data = call.readBinaryBodyCapped(length.toLong() + 1L)
+                if (data == null || data.size != length) {
+                    call.respondText(
+                        "Invalid preview chunk size.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                    return@post
+                }
+                when (VideoTransferCoordinator.onChunk(sessionId, requestId, offset, data)) {
+                    ChunkResult.ACCEPTED -> call.respondText(
+                        JSONObject().put("ok", true).toString(),
+                        ContentType.Application.Json
+                    )
+                    ChunkResult.UNKNOWN_SESSION -> call.respondText(
+                        "This preview stream has ended.",
+                        status = HttpStatusCode.Gone
+                    )
+                    ChunkResult.STALE_REQUEST -> call.respondText(
+                        "This preview chunk is no longer requested.",
+                        status = HttpStatusCode.Conflict
+                    )
+                    ChunkResult.INVALID_CHUNK -> call.respondText(
+                        "This preview chunk does not match the request.",
+                        status = HttpStatusCode.BadRequest
+                    )
+                }
+            }
+
+            // Pagehide/beforeunload beacon: this tab's preview source is gone.
+            post("/api/upload/stream/close") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
+                if (!authorize(call)) return@post
+                val sourceId = call.request.queryParameters["src"]?.trim().orEmpty().take(128)
+                if (sourceId.isNotBlank()) VideoTransferCoordinator.closeSource(sourceId)
+                call.respondText(
+                    JSONObject().put("ok", true).toString(),
+                    ContentType.Application.Json
+                )
             }
 
             // Save one file uploaded from the PC into Downloads/Kineto.
@@ -3573,145 +3737,6 @@ class KinetoServerService : Service() {
     }
 
     /**
-     * Receives a video sequentially into a temp `.part` file, publishes progress to the
-     * local Range proxy/player, then either keeps it Streaming-only or saves it to
-     * Downloads/Kineto and queues the receipt.
-     */
-    private suspend fun ApplicationCall.receiveVideoUpload(
-        rawName: String,
-        totalBytes: Long,
-        streamMode: Boolean
-    ) {
-        val safeName = sanitizeFileName(rawName)
-        val mime = guessMimeType(safeName)
-        // A new preview attempt replaces an older failed preview of the same file,
-        // so the queue does not collect stale failed rows.
-        TransferQueueRepository.queue.value
-            .filter {
-                it.incoming && it.status == QueuedItem.STATUS_FAILED &&
-                    it.previewSessionId != null && it.fileName == safeName &&
-                    (totalBytes <= 0L || it.sizeBytes == totalBytes)
-            }
-            .forEach { failed ->
-                failed.previewSessionId?.let { VideoTransferCoordinator.discardFailedFile(it) }
-                TransferQueueRepository.remove(failed.id)
-            }
-        // Preview is the only path that starts a player session. Download uses the
-        // separate resumable save path and never opens the in-app player.
-        val handle = VideoTransferCoordinator.beginSession(
-            this@KinetoServerService,
-            safeName,
-            mime,
-            totalBytes,
-            "stream"
-        )
-        if (handle == null) {
-            respondText(
-                "Could not start the video preview.",
-                status = HttpStatusCode.InternalServerError
-            )
-            return
-        }
-        val itemId = "video-${handle.id}"
-        val claimed = TransferQueueRepository.beginIncoming(
-            QueuedItem(
-                id = itemId,
-                fileName = safeName,
-                mimeType = mime,
-                sizeBytes = totalBytes,
-                contentUri = Uri.fromFile(handle.file),
-                status = QueuedItem.STATUS_RECEIVING,
-                source = QueuedItem.SOURCE_PC,
-                incoming = true,
-                partialPath = handle.file.absolutePath,
-                previewSessionId = handle.id
-            )
-        )
-        if (!claimed) {
-            VideoTransferCoordinator.discardFailedFile(handle.id)
-            respondText(
-                "That preview is already active.",
-                status = HttpStatusCode.Conflict
-            )
-            return
-        }
-        val transfer = ActiveTransfer(
-            name = safeName,
-            outgoing = false,
-            totalBytes = totalBytes,
-            queueItemId = itemId,
-            notificationKey = "video-${handle.id}:${transferSeq.incrementAndGet()}"
-        )
-        beginTransfer(transfer)
-        var received = 0L
-        val ok = try {
-            val channel = receiveChannel()
-            val savedBytes = withContext(Dispatchers.IO) {
-                var lastPush = 0L
-                handle.file.outputStream().use { output ->
-                    copyChannelUpload(channel, output, totalBytes, transfer) { count ->
-                        received = count
-                        reportTransferProgress(transfer, count)
-                        val now = SystemClock.elapsedRealtime()
-                        val complete = totalBytes > 0L && count >= totalBytes
-                        if (now - lastPush >= 180L || complete) {
-                            lastPush = now
-                            VideoTransferCoordinator.onBytes(handle.id, count)
-                        }
-                    }
-                }
-            }
-            received = savedBytes
-            savedBytes > 0L && (totalBytes <= 0L || savedBytes >= totalBytes)
-        } catch (e: Exception) {
-            if (transfer.cancelled) {
-                Log.d(TAG, "Video preview upload stopped by user")
-            } else {
-                Log.e(TAG, "Video preview upload failed", e)
-            }
-            false
-        }
-        if (!ok) {
-            if (transfer.cancelled) {
-                // A cancelled preview cleans its temp cache file; the transfer itself
-                // failed, other streams are untouched.
-                VideoTransferCoordinator.discardFailedFile(handle.id)
-            } else {
-                VideoTransferCoordinator.complete(handle.id, false, received)
-            }
-            TransferQueueRepository.markProgress(itemId, received, 0L, 0L)
-            TransferQueueRepository.markFailed(
-                itemId,
-                if (transfer.cancelled) {
-                    "Preview cancelled."
-                } else {
-                    "Preview stopped at ${TransferFormat.bytes(received)}. Tap Retry on the PC to preview again."
-                }
-            )
-            finishTransfer(transfer, false)
-            respondText(
-                "Could not receive the video on the phone.",
-                status = HttpStatusCode.InternalServerError
-            )
-            return
-        }
-        VideoTransferCoordinator.complete(handle.id, true, received)
-        TransferQueueRepository.completeIncoming(
-            itemId,
-            safeName,
-            mime,
-            received,
-            Uri.fromFile(handle.file),
-            previewSessionId = handle.id
-        )
-        finishTransfer(transfer, true)
-        respondText(
-            JSONObject().put("streamed", safeName).toString(),
-            ContentType.Application.Json
-        )
-    }
-
-    /**
      * The server listens on 0.0.0.0. Phone-to-phone endpoints stay open while
      * receiving is on. The PC page is open only while the PC server is on.
      */
@@ -3922,6 +3947,26 @@ class KinetoServerService : Service() {
             CappedBody(out.toString("UTF-8"), tooLarge = false)
         } catch (e: Exception) {
             CappedBody(null, tooLarge = false)
+        }
+    }
+
+    /** Byte-capped binary request body for preview chunk slices. */
+    private suspend fun ApplicationCall.readBinaryBodyCapped(maxBytes: Long): ByteArray? {
+        return try {
+            val input = receiveChannel().toInputStream()
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -4334,47 +4379,62 @@ class KinetoServerService : Service() {
         return fallback.coerceAtLeast(0L)
     }
 
-    /** skip() may move fewer bytes than asked, so loop until the position is right. */
-    private fun skipFully(input: InputStream, count: Long) {
-        var remaining = count
-        while (remaining > 0L) {
-            val skipped = input.skip(remaining)
-            if (skipped > 0L) {
-                remaining -= skipped
-                continue
-            }
-            if (input.read() < 0) return
-            remaining--
-        }
-    }
-
     /**
-     * Opens [uri] at byte [start]. A seekable file descriptor is positioned directly so
-     * a far range request does not read every earlier byte; other providers fall back to
-     * openInputStream plus skipFully.
+     * Opens [uri] at byte [start]. A seekable file descriptor is positioned directly
+     * (including any provider base offset) so a far range request never reads earlier
+     * bytes. If the provider cannot seek, only [start] == 0 may fall back to a stream
+     * from the beginning; nonzero ranges fail cleanly instead of reading from byte 0.
      */
     private fun openRangeStream(uri: Uri, start: Long): InputStream? {
-        val direct = runCatching {
-            val afd = contentResolver.openAssetFileDescriptor(uri, "r") ?: return@runCatching null
-            val fileStream = FileInputStream(afd.fileDescriptor)
-            try {
-                if (start > 0L) fileStream.channel.position(start)
-            } catch (e: Exception) {
-                runCatching { fileStream.close() }
-                runCatching { afd.close() }
-                return@runCatching null
-            }
-            object : FilterInputStream(fileStream) {
-                override fun close() {
-                    runCatching { super.close() }
+        if (start < 0L) return null
+        val direct = try {
+            val afd = contentResolver.openAssetFileDescriptor(uri, "r")
+            if (afd == null) {
+                Log.w(TAG, "No file descriptor for $uri at offset $start")
+                null
+            } else {
+                val position = ByteRange.seekOffset(afd.startOffset, start)
+                if (position == null) {
                     runCatching { afd.close() }
+                    Log.w(TAG, "Invalid seek offset ${afd.startOffset}+$start for $uri")
+                    null
+                } else {
+                    val fileStream = try {
+                        FileInputStream(afd.fileDescriptor).also { input ->
+                            if (position > 0L) input.channel.position(position)
+                        }
+                    } catch (e: Exception) {
+                        runCatching { afd.close() }
+                        Log.w(TAG, "Could not seek $uri to byte $position", e)
+                        null
+                    }
+                    if (fileStream == null) {
+                        null
+                    } else {
+                        object : FilterInputStream(fileStream) {
+                            override fun close() {
+                                runCatching { super.close() }
+                                runCatching { afd.close() }
+                            }
+                        }
+                    }
                 }
             }
-        }.getOrNull()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not open $uri at offset $start", e)
+            null
+        }
         if (direct != null) return direct
-        val fallback = contentResolver.openInputStream(uri) ?: return null
-        if (start > 0L) skipFully(fallback, start)
-        return fallback
+        if (start > 0L) {
+            Log.w(TAG, "Provider cannot seek $uri to byte $start; refusing to read from byte 0")
+            return null
+        }
+        return try {
+            contentResolver.openInputStream(uri)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not open $uri at byte 0", e)
+            null
+        }
     }
 
     /** A real media type, so the browser knows how to play the file. */
@@ -5207,10 +5267,13 @@ class KinetoServerService : Service() {
         val peerName = transfer.senderName.trim().ifBlank { "Kineto phone" }
         val title = when {
             transfer.skipped -> "File skipped"
-            transfer.failed && transfer.cancelled -> "Transfer cancelled"
-            transfer.failed -> "Transfer failed"
+            transfer.failed && transfer.cancelled ->
+                if (transfer.previewOnly) "Preview cancelled" else "Transfer cancelled"
+            transfer.failed -> if (transfer.previewOnly) "Preview failed" else "Transfer failed"
             transfer.completed ->
-                if (transfer.outgoing) {
+                if (transfer.previewOnly) {
+                    "Preview finished"
+                } else if (transfer.outgoing) {
                     "File sent to PC"
                 } else if (transfer.peerReceive) {
                     "File received from $peerName"
@@ -5220,6 +5283,7 @@ class KinetoServerService : Service() {
 
             transfer.phase == TransferPhase.SAVING -> "Saving on phone"
             transfer.phase == TransferPhase.COMMITTING -> "Finishing on phone"
+            transfer.previewOnly -> "Streaming preview to phone"
             transfer.outgoing -> "Sending to PC"
             transfer.peerReceive -> "Receiving from $peerName"
             else -> "Receiving from PC"
@@ -5231,7 +5295,9 @@ class KinetoServerService : Service() {
                 if (reason != null) "${transfer.name} · $reason" else "${transfer.name} · tap to open Kineto"
             }
             transfer.completed ->
-                if (transfer.outgoing) {
+                if (transfer.previewOnly) {
+                    "${transfer.name} · streamed to phone (not saved)"
+                } else if (transfer.outgoing) {
                     "${transfer.name} · saved on your PC"
                 } else {
                     "${transfer.name} · saved to Downloads/Kineto"

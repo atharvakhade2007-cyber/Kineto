@@ -55,7 +55,6 @@ import com.example.kineto.transfer.TransferFormat
 import androidx.activity.compose.BackHandler
 import com.example.kineto.ui.components.externalMimeFor
 import com.example.kineto.ui.components.isNativeVideo
-import com.example.kineto.ui.components.shareableUri
 import kotlinx.coroutines.delay
 
 /** Incoming PC video choice (Download / Play without downloading) and the live player. */
@@ -181,15 +180,15 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
     // A seek far ahead (or a file with its index at the end) can wait a long time for
     // bytes. Keep the buffering state visible, retry the stream in the background a
     // few times without closing the player, and always offer Retry / external player.
-    LaunchedEffect(playback.id, playback.bufferingAhead, playback.failed, attempt) {
+    LaunchedEffect(playback.id, playback.bufferingAhead, playback.failed, playback.disconnected, attempt) {
         stalled = false
-        if (!playback.bufferingAhead || playback.failed) return@LaunchedEffect
+        if (!playback.bufferingAhead || playback.failed || playback.disconnected) return@LaunchedEffect
         delay(6_000L)
-        if (!playback.bufferingAhead || playback.failed) return@LaunchedEffect
+        if (!playback.bufferingAhead || playback.failed || playback.disconnected) return@LaunchedEffect
         stalled = true
         if (nativeVideo && autoRetries < MAX_AUTO_RETRIES) {
             delay(2_000L)
-            if (playback.bufferingAhead && !playback.failed) {
+            if (playback.bufferingAhead && !playback.failed && !playback.disconnected) {
                 autoRetries += 1
                 resumeMs = videoView?.currentPosition?.toLong()?.coerceAtLeast(0L) ?: resumeMs
                 attempt += 1
@@ -197,12 +196,15 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
         }
     }
     // A player error is retried in the background too; the player stays open and the
-    // explicit Retry button resets the retry budget.
-    LaunchedEffect(playback.id, playbackError, autoRetries) {
-        if (playbackError == null || !nativeVideo) return@LaunchedEffect
+    // explicit Retry button resets the retry budget. A disconnected source is never
+    // auto-retried: the user sees the clear message and can press Retry explicitly.
+    LaunchedEffect(playback.id, playbackError, autoRetries, playback.disconnected, playback.failed) {
+        if (playbackError == null || !nativeVideo || playback.disconnected || playback.failed) {
+            return@LaunchedEffect
+        }
         if (autoRetries >= MAX_AUTO_RETRIES) return@LaunchedEffect
         delay(2_500L)
-        if (playbackError != null) {
+        if (playbackError != null && !playback.disconnected && !playback.failed) {
             autoRetries += 1
             resumeMs = videoView?.currentPosition?.toLong()?.coerceAtLeast(0L) ?: resumeMs
             playbackError = null
@@ -333,17 +335,20 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                 )
                 val unsupportedFormat = !nativeVideo
                 val showExternal = playbackError != null || stalled || unsupportedFormat ||
-                    playback.failed || playback.bufferingAhead
+                    playback.failed || playback.bufferingAhead || playback.disconnected
                 val statusText = when {
                     unsupportedFormat ->
                         "This video format cannot play in Kineto. Open it in another app."
+                    playback.disconnected ->
+                        "Preview stopped: source device disconnected. Reconnect the PC and " +
+                            "press Retry, or close this preview."
                     playbackError != null -> playbackError + " Open it in another app."
                     playback.failed ->
-                        "The stream stopped before this video finished. Use Retry on the PC to " +
-                            "stream it again, or open what arrived so far in another app."
+                        "The stream stopped before this video finished. Press Retry to stream " +
+                            "it again, or open it in another app."
                     stalled ->
                         "Still buffering. Retrying the stream in the background. Closing this " +
-                            "preview does not stop the transfer."
+                            "preview does not stop downloads."
                     playback.bufferingAhead ->
                         if (autoRetries > 0) "Buffering ahead... (retry $autoRetries)"
                         else "Buffering ahead..."
@@ -368,12 +373,15 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!unsupportedFormat) {
                                 TextButton(onClick = {
-                                    autoRetries = 0
-                                    resumeMs = videoView?.currentPosition?.toLong()
-                                        ?.coerceAtLeast(0L) ?: resumeMs
-                                    playbackError = null
-                                    stalled = false
-                                    attempt += 1
+                                    val resumed = VideoTransferCoordinator.retryPlayback(playback.id)
+                                    if (resumed || !playback.disconnected) {
+                                        autoRetries = 0
+                                        resumeMs = videoView?.currentPosition?.toLong()
+                                            ?.coerceAtLeast(0L) ?: resumeMs
+                                        playbackError = null
+                                        stalled = false
+                                        attempt += 1
+                                    }
                                 }) {
                                     Text("Retry", color = Color.White)
                                 }
@@ -453,18 +461,15 @@ private fun videoErrorMessage(what: Int, extra: Int): String = when {
     else -> "This video cannot play natively."
 }
 
-/** Hand the live preview to an installed video player, preferring a readable local URI. */
+/**
+ * Hand the live preview to an installed video player using only the loopback Range
+ * proxy URL. No local temp/cache file is ever created or shared.
+ */
 private fun openPlaybackExternally(context: Context, playback: ActiveVideoPlayback): Boolean {
     val type = externalMimeFor(playback.name, playback.mimeType)
-    val local = VideoTransferCoordinator.sessionFile(playback.id)
-    val uri = if (local != null && local.length() > 0L) {
-        // FileProvider gives the other app a readable content:// URI with a real MIME.
-        shareableUri(context, Uri.fromFile(local))
-    } else {
-        Uri.parse(playback.url)
-    }
+    val uri = Uri.parse(playback.url)
     val intent = Intent(Intent.ACTION_VIEW)
         .setDataAndType(uri, type)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     return runCatching { context.startActivity(intent) }.isSuccess
 }

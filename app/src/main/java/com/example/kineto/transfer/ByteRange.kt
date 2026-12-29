@@ -39,4 +39,15 @@ object ByteRange {
         if (end < start) return null
         return start to end.coerceAtMost(totalSize - 1L)
     }
+
+    /**
+     * Absolute file-descriptor position for a range starting at [start] when the
+     * provider's descriptor starts at [baseOffset]. Returns null for a negative offset
+     * or an overflow, so callers fail cleanly instead of reading from byte 0.
+     */
+    fun seekOffset(baseOffset: Long, start: Long): Long? {
+        if (baseOffset < 0L || start < 0L) return null
+        if (start > Long.MAX_VALUE - baseOffset) return null
+        return baseOffset + start
+    }
 }

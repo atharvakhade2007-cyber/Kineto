@@ -272,6 +272,10 @@
     }
     .upload-action:hover { background: var(--border); color: var(--text); }
     .upload-action:active { transform: scale(.88); }
+    .upload-action.upload-preview {
+        width: auto; padding: 0 9px; border: 1px solid var(--border);
+        font-size: 11px; color: var(--text);
+    }
     .upload-cancel { font-size: 17px; line-height: 1; }
     .upload-trash svg { width: 15px; height: 15px; display: block; }
     .upload-progress {
@@ -1230,6 +1234,12 @@
         uploadRows: new Set(),
         uploadTimers: new Set(),
         uploadEpoch: 0,
+        streamSourceId: newStreamSourceId(),
+        streamSessions: new Map(),
+        streamUploadQueue: [],
+        streamEarlyRequests: [],
+        streamStarting: 0,
+        streamActiveUploads: 0,
         filesSeq: 0,
         filesController: null,
         sessionEpoch: 0,
@@ -1349,6 +1359,13 @@
             item.classList.add("out");
             setTimeout(() => item.remove(), 260);
         }, 3600);
+    }
+
+    function newStreamSourceId() {
+        const random = (window.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+        return "tab-" + random;
     }
 
     function loadClientId() {
@@ -1757,6 +1774,18 @@
         if (data.deviceName) applyDeviceName(data.deviceName);
     }
 
+    function applyClipboardAuth(data) {
+        if (!data || typeof data !== "object") return;
+        const allowed = data.authenticated !== false &&
+            data.clipboardSync !== false && data.clipboardSession !== false;
+        const wasAllowed = state.clipboardSync;
+        state.clipboardSync = allowed;
+        clipboardCard.hidden = !allowed;
+        // Re-enabling is discovered from /api/auth/status, never by polling /api/clipboard
+        // while sync is off. Fetch once after the phone allows it again.
+        if (allowed && !wasAllowed) fetchClipboard(true);
+    }
+
     async function refreshAuthInfo() {
         try {
             const response = await fetch("/api/auth/status", {
@@ -1766,6 +1795,7 @@
             const data = await response.json();
             state.authInfo = Object.assign({}, state.authInfo, data || {});
             applyConnectionInfo(data);
+            applyClipboardAuth(data);
         } catch (error) { /* SSE reconnect and slow polling keep trying */ }
     }
 
@@ -1855,6 +1885,8 @@
         state.uploadEpoch++;
         state.uploading = false;
         uploadQueue.length = 0;
+        state.streamUploadQueue.length = 0;
+        closeAllStreamSources();
         clearUploadTimers();
         const rows = Array.from(state.uploadRows);
         state.uploadRows.clear();
@@ -1978,6 +2010,7 @@
 
     function enterApp() {
         state.session = true;
+        state.streamSourceId = newStreamSourceId();
         pinView.hidden = true;
         appView.hidden = false;
         if (history.replaceState) history.replaceState(null, "", location.pathname);
@@ -2197,6 +2230,7 @@
                 fetchFiles(false);
                 fetchClipboard(false);
                 fetchScratchpad(false);
+                refreshAuthInfo();
                 if (state.historyOpen) fetchHistory();
             }
         }, 15000);
@@ -2248,7 +2282,7 @@
         if (!state.session || state.eventSource || !("EventSource" in window)) return;
         const epoch = state.sessionEpoch;
         try {
-            const source = new EventSource("/api/events");
+            const source = new EventSource("/api/events?src=" + encodeURIComponent(state.streamSourceId));
             state.eventSource = source;
             const current = () => epoch === state.sessionEpoch && state.session && state.eventSource === source;
             source.onopen = () => {
@@ -2258,13 +2292,27 @@
                 fetchFiles(false);
                 fetchClipboard(false);
                 fetchScratchpad(false);
+                refreshAuthInfo();
             };
             source.addEventListener("sync", () => {
                 if (!current() || document.hidden || !hasAccess()) return;
                 fetchFiles(false);
                 fetchClipboard(false);
                 fetchScratchpad(false);
+                if (!state.clipboardSync) refreshAuthInfo();
                 if (state.historyOpen) fetchHistory();
+            });
+            source.addEventListener("stream-request", (event) => {
+                if (!current() || !hasAccess()) return;
+                let data = null;
+                try { data = JSON.parse(event.data); } catch (error) { data = null; }
+                if (data) handleStreamRequest(data);
+            });
+            source.addEventListener("stream-close", (event) => {
+                if (!current()) return;
+                let data = null;
+                try { data = JSON.parse(event.data); } catch (error) { data = null; }
+                if (data && data.sessionId) handleStreamClosed(String(data.sessionId));
             });
             source.onerror = () => {
                 if (state.eventSource !== source) return;
@@ -3378,12 +3426,18 @@
     }
 
     async function fetchClipboard(force) {
-        if (!hasAccess()) return;
+        if (!hasAccess() || !state.clipboardSync) return;
         try {
             const response = await fetch("/api/clipboard", {
                 headers: clientHeaders(), credentials: "same-origin", cache: "no-store"
             });
+            if (response.status === 401) {
+                requirePin("Your session ended. Enter the PIN from the app.");
+                return;
+            }
             if (response.status === 403) {
+                // Keep the phone/server 403 contract, but stop polling /api/clipboard
+                // until /api/auth/status reports that sync is allowed again.
                 state.clipboardSync = false;
                 clipboardCard.hidden = true;
                 return;
@@ -3446,6 +3500,10 @@
     }
 
     async function sendClipboard() {
+        if (!state.clipboardSync) {
+            toast("Clipboard sync is off on the phone. Turn it on in Settings.", "error");
+            return;
+        }
         let value = clipboardInput.value.trim();
         if (!state.clipboardDirty) {
             const fromClipboard = (await readPcClipboard()).trim();
@@ -3467,7 +3525,12 @@
                 body: JSON.stringify({ text: value })
             });
             if (response.status === 401) { requirePin("Your session ended. Enter the PIN from the app."); return; }
-            if (response.status === 403) { toast("Clipboard sync is off on the phone. Turn it on in Settings.", "error"); return; }
+            if (response.status === 403) {
+                state.clipboardSync = false;
+                clipboardCard.hidden = true;
+                toast("Clipboard sync is off on the phone. Turn it on in Settings.", "error");
+                return;
+            }
             if (response.status === 413) { toast("That text is too long for the phone.", "error"); return; }
             if (!response.ok) throw new Error("HTTP " + response.status);
             applyClipboard(await response.json());
@@ -3552,11 +3615,21 @@
     }
 
     async function clearClipboard() {
+        if (!state.clipboardSync) {
+            toast("Clipboard sync is off on the phone. Turn it on in Settings.", "error");
+            return;
+        }
         try {
             const response = await fetch("/api/clipboard/clear", {
                 method: "POST", headers: clientHeaders(), credentials: "same-origin"
             });
             if (response.status === 401) { requirePin("Your session ended. Enter the PIN from the app."); return; }
+            if (response.status === 403) {
+                state.clipboardSync = false;
+                clipboardCard.hidden = true;
+                toast("Clipboard sync is off on the phone. Turn it on in Settings.", "error");
+                return;
+            }
             if (!response.ok) throw new Error("HTTP " + response.status);
         } catch (error) {
             toast("Could not clear the clipboard: " + error.message, "error");
@@ -4368,6 +4441,13 @@
         actionBtn.textContent = "\u00d7";
         actionBtn.title = "Cancel upload";
         actionBtn.setAttribute("aria-label", "Cancel upload of " + file.name);
+        const previewBtn = document.createElement("button");
+        previewBtn.type = "button";
+        previewBtn.className = "upload-action upload-preview press";
+        previewBtn.textContent = "Preview";
+        previewBtn.title = "Preview on the phone";
+        previewBtn.setAttribute("aria-label", "Preview " + file.name + " on the phone");
+        previewBtn.hidden = true;
 
         const progress = document.createElement("div");
         progress.className = "upload-progress";
@@ -4379,7 +4459,7 @@
         const fill = document.createElement("div");
         progress.appendChild(fill);
 
-        head.append(name, stateText, actionBtn);
+        head.append(name, stateText, previewBtn, actionBtn);
         row.append(head, progress);
         uploadList.appendChild(row);
 
@@ -4388,6 +4468,8 @@
         let failed = false;
         let cancelHandler = null;
         let retryHandler = null;
+        let previewHandler = null;
+        let streamSessionId = null;
         const abortHandlers = new Set();
         const runAbortHandlers = () => {
             Array.from(abortHandlers).forEach((handler) => {
@@ -4399,6 +4481,8 @@
             if (finished || cancelled) return false;
             cancelled = true;
             actionBtn.disabled = true;
+            previewBtn.disabled = true;
+            previewBtn.hidden = true;
             stateText.textContent = label || "Cancelling...";
             runAbortHandlers();
             const handler = cancelHandler;
@@ -4427,6 +4511,56 @@
             abort() { stopRow("Cancelled"); },
             setRetry(handler) { retryHandler = handler; },
             retry() { if (failed && !cancelled) actionBtn.click(); },
+            setPreview(handler) { previewHandler = handler; },
+            setPreviewBusy(busy) {
+                if (cancelled || !previewHandler) return;
+                previewBtn.hidden = false;
+                previewBtn.disabled = !!busy;
+                previewBtn.textContent = busy ? "Starting..." : "Preview";
+            },
+            setStreamStatus(text) {
+                if (cancelled) return;
+                stateText.textContent = text;
+                stateText.className = "state";
+            },
+            streamActive(sessionId) {
+                streamSessionId = sessionId;
+                if (cancelled) return;
+                stateText.textContent = "Previewing on the phone";
+                stateText.className = "state ok";
+                if (previewHandler) {
+                    previewBtn.hidden = false;
+                    previewBtn.disabled = true;
+                    previewBtn.textContent = "Previewing";
+                }
+            },
+            streamClosed(sessionId) {
+                if (streamSessionId !== sessionId) return;
+                streamSessionId = null;
+                if (cancelled || !previewHandler) {
+                    previewBtn.hidden = true;
+                    return;
+                }
+                previewBtn.hidden = false;
+                previewBtn.disabled = false;
+                previewBtn.textContent = "Preview";
+                stateText.textContent = "Preview closed";
+                stateText.className = "state";
+            },
+            streamFailed(sessionId, message) {
+                if (sessionId && streamSessionId && streamSessionId !== sessionId) return;
+                streamSessionId = null;
+                if (cancelled) return;
+                if (previewHandler) {
+                    previewBtn.hidden = false;
+                    previewBtn.disabled = false;
+                    previewBtn.textContent = "Preview";
+                }
+                if (message) {
+                    stateText.textContent = message;
+                    stateText.className = "state";
+                }
+            },
             progress(fraction, loaded, total) {
                 if (finished || cancelled) return;
                 const now = performance.now();
@@ -4504,9 +4638,264 @@
             }
             stopRow("Cancelling...");
         });
+        previewBtn.addEventListener("click", () => {
+            if (cancelled || previewBtn.disabled) return;
+            const handler = previewHandler;
+            if (!handler) return;
+            try { handler(); } catch (error) {
+                previewBtn.disabled = false;
+                previewBtn.textContent = "Preview";
+            }
+        });
         const rate = createRateWindow();
         let lastPaint = 0;
         return control;
+    }
+
+    /* ---------------- copy-free preview streaming ---------------- */
+
+    /** The PC page keeps only the user's File reference; slices are read on demand. */
+    function streamChunkQueueRemove(sessionId) {
+        for (let i = state.streamUploadQueue.length - 1; i >= 0; i--) {
+            if (state.streamUploadQueue[i].sessionId === sessionId) {
+                state.streamUploadQueue.splice(i, 1);
+            }
+        }
+    }
+
+    /**
+     * Starts a copy-free preview session on the phone. The file bytes are never posted
+     * here; the phone asks for chunks over the existing SSE channel as it plays/seeks.
+     */
+    async function startStreamSession(file, promptId) {
+        const size = Number(file && file.size) || 0;
+        if (size <= 0) {
+            return { ok: false, error: "Empty files are not supported.", fatal: true };
+        }
+        if (!state.streamSourceId) state.streamSourceId = newStreamSourceId();
+        const sourceId = state.streamSourceId;
+        let url = "/api/upload/stream?" + clientQuery() +
+            "&name=" + encodeURIComponent(file.name || "upload") +
+            "&size=" + encodeURIComponent(String(size)) +
+            "&src=" + encodeURIComponent(sourceId);
+        if (file.type) url += "&mime=" + encodeURIComponent(file.type);
+        if (promptId) url += "&prompt=" + encodeURIComponent(promptId);
+        // The phone can ask for the first chunk before this POST's response reaches
+        // the browser. Keep the session marked as starting so SSE requests for it are
+        // held briefly instead of being dropped.
+        state.streamStarting++;
+        try {
+            let response = null;
+            try {
+                response = await fetch(url, {
+                    method: "POST",
+                    headers: clientHeaders({
+                        "X-Kineto-Expected-Size": String(size),
+                        "X-File-Name": String(file.name || "upload"),
+                        "X-Kineto-Stream-Source": sourceId
+                    }),
+                    credentials: "same-origin",
+                    cache: "no-store"
+                });
+            } catch (error) {
+                if (state.streamStarting <= 1) state.streamEarlyRequests.length = 0;
+                return {
+                    ok: false,
+                    error: "Could not reach the phone: " + ((error && error.message) || "network error")
+                };
+            }
+            if (response.status === 401) {
+                if (state.streamStarting <= 1) state.streamEarlyRequests.length = 0;
+                requirePin("Your session ended. Enter the PIN from the app.");
+                return { ok: false, cancelled: true, sessionExpired: true };
+            }
+            if (!hasAccess()) {
+                if (state.streamStarting <= 1) state.streamEarlyRequests.length = 0;
+                return { ok: false, cancelled: true, sessionExpired: true };
+            }
+            let raw = "";
+            try { raw = await response.text(); } catch (error) { raw = ""; }
+            let data = null;
+            try { data = JSON.parse(raw); } catch (error) { data = null; }
+            if (!response.ok) {
+                if (state.streamStarting <= 1) state.streamEarlyRequests.length = 0;
+                let message = "Could not start the preview (HTTP " + response.status + ").";
+                if (data && data.error) message = String(data.error);
+                else {
+                    const clean = raw.trim();
+                    if (clean && clean.length <= 240 && clean[0] !== "{") message = clean;
+                }
+                return {
+                    ok: false,
+                    error: message,
+                    fatal: response.status === 400 || response.status === 413 || response.status === 415
+                };
+            }
+            const sessionId = data && data.id ? String(data.id) : "";
+            if (!sessionId) {
+                if (state.streamStarting <= 1) state.streamEarlyRequests.length = 0;
+                return { ok: false, error: "Could not start the preview." };
+            }
+            state.streamSessions.set(sessionId, {
+                sessionId: sessionId,
+                file: file,
+                name: file.name || "upload",
+                size: size,
+                mime: file.type || "",
+                row: null,
+                createdAt: Date.now()
+            });
+            flushEarlyStreamRequests(sessionId);
+            return { ok: true, sessionId: sessionId };
+        } finally {
+            state.streamStarting = Math.max(0, state.streamStarting - 1);
+        }
+    }
+
+    function flushEarlyStreamRequests(sessionId) {
+        if (!state.streamEarlyRequests.length) return;
+        const keep = [];
+        const matched = [];
+        state.streamEarlyRequests.forEach((task) => {
+            if (task.sessionId === sessionId) matched.push(task);
+            else keep.push(task);
+        });
+        state.streamEarlyRequests = keep;
+        if (!matched.length) return;
+        matched.forEach((task) => state.streamUploadQueue.push(task));
+        pumpStreamUploads();
+    }
+
+    function handleStreamRequest(data) {
+        const sessionId = String((data && data.sessionId) || "");
+        const requestId = String((data && data.requestId) || "");
+        const start = Number(data && data.start);
+        const end = Number(data && data.end);
+        const length = Number(data && data.length);
+        if (!sessionId || !requestId) return;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(length) ||
+            start < 0 || end < start || length <= 0 || end + 1 - start !== length ||
+            length > 512 * 1024) {
+            return;
+        }
+        const task = {
+            sessionId: sessionId,
+            requestId: requestId,
+            start: start,
+            end: end,
+            length: length,
+            tries: 0
+        };
+        const session = state.streamSessions.get(sessionId);
+        if (!session) {
+            // The session-start response may still be in flight on the POST fetch.
+            if (state.streamStarting > 0 && state.streamEarlyRequests.length < 64) {
+                state.streamEarlyRequests.push(task);
+            }
+            return;
+        }
+        if (end >= session.size) return;
+        state.streamUploadQueue.push(task);
+        pumpStreamUploads();
+    }
+
+    function pumpStreamUploads() {
+        if (state.streamActiveUploads >= 4) return;
+        while (state.streamActiveUploads < 4 && state.streamUploadQueue.length) {
+            const task = state.streamUploadQueue.shift();
+            state.streamActiveUploads++;
+            postStreamChunk(task).catch(() => {}).finally(() => {
+                state.streamActiveUploads = Math.max(0, state.streamActiveUploads - 1);
+                pumpStreamUploads();
+            });
+        }
+    }
+
+    async function postStreamChunk(task) {
+        const session = state.streamSessions.get(task.sessionId);
+        if (!session) return;
+        const blob = session.file.slice(task.start, task.end + 1);
+        if (blob.size !== task.length) {
+            handleStreamClosed(task.sessionId);
+            return;
+        }
+        const url = "/api/upload/stream/chunk?" + clientQuery() +
+            "&session=" + encodeURIComponent(task.sessionId) +
+            "&request=" + encodeURIComponent(task.requestId) +
+            "&offset=" + encodeURIComponent(String(task.start)) +
+            "&length=" + encodeURIComponent(String(task.length));
+        let response = null;
+        try {
+            response = await fetch(url, {
+                method: "POST",
+                headers: clientHeaders({ "Content-Type": "application/octet-stream" }),
+                credentials: "same-origin",
+                cache: "no-store",
+                body: blob
+            });
+        } catch (error) {
+            scheduleStreamChunkRetry(task);
+            return;
+        }
+        if (response.status === 401) {
+            requirePin("Your session ended. Enter the PIN from the app.");
+            return;
+        }
+        if (response.status === 410 || response.status === 404) {
+            handleStreamClosed(task.sessionId);
+            return;
+        }
+        if (response.status === 409) return;
+        if (!response.ok) {
+            scheduleStreamChunkRetry(task);
+        }
+    }
+
+    function scheduleStreamChunkRetry(task) {
+        if (task.tries >= 2) return;
+        task.tries++;
+        setTimeout(() => {
+            if (!hasAccess() || !state.streamSessions.has(task.sessionId)) return;
+            state.streamUploadQueue.push(task);
+            pumpStreamUploads();
+        }, 250 * task.tries);
+    }
+
+    function handleStreamClosed(sessionId) {
+        const id = String(sessionId || "");
+        if (!id) return;
+        const session = state.streamSessions.get(id);
+        state.streamSessions.delete(id);
+        streamChunkQueueRemove(id);
+        if (session && session.row) session.row.streamClosed(id);
+    }
+
+    /** Releases every local File reference for preview and retires this tab's source. */
+    function closeAllStreamSources() {
+        const sessions = Array.from(state.streamSessions.values());
+        state.streamSessions.clear();
+        state.streamUploadQueue.length = 0;
+        state.streamEarlyRequests.length = 0;
+        sessions.forEach((session) => {
+            if (session && session.row) session.row.streamClosed(session.sessionId);
+        });
+        const sourceId = state.streamSourceId;
+        if (!sourceId) return;
+        const url = "/api/upload/stream/close?" + clientQuery() +
+            "&src=" + encodeURIComponent(sourceId);
+        try {
+            if (navigator.sendBeacon) {
+                navigator.sendBeacon(url, new Blob([], { type: "application/json" }));
+            } else {
+                fetch(url, {
+                    method: "POST",
+                    headers: clientHeaders(),
+                    credentials: "same-origin",
+                    cache: "no-store",
+                    keepalive: true
+                }).catch(() => {});
+            }
+        } catch (error) { /* best effort */ }
     }
 
     function isVideoFile(file) {
@@ -4667,7 +5056,7 @@
         }
     }
 
-    function performUploadAttempt(file, row, promptId, streamMode, identity, offset) {
+    function performUploadAttempt(file, row, promptId, identity, offset) {
         return new Promise((resolve) => {
             const xhr = new XMLHttpRequest();
             let settled = false;
@@ -4687,11 +5076,11 @@
                 settle({ ok: false, error: "Empty files are not supported.", offset: 0, fatal: true });
                 return;
             }
-            // Stream preview restarts cleanly from zero. Saved uploads append at the
-            // last acknowledged server offset; offset==size is a save-only retry with
-            // an empty body, never a fresh byte-range transfer.
-            const start = streamMode ? 0 : Math.max(0, Math.min(size, Number(offset) || 0));
-            let url = (streamMode ? "/api/upload/stream?" : "/api/upload?") +
+            // Saved downloads append at the last acknowledged server offset;
+            // offset==size is a save-only retry with an empty body. Preview never uses
+            // this whole-file upload path.
+            const start = Math.max(0, Math.min(size, Number(offset) || 0));
+            let url = "/api/upload?" +
                 clientQuery() + "&name=" + encodeURIComponent(file.name);
             if (promptId) url += "&prompt=" + encodeURIComponent(promptId);
             if (start > 0) url += "&offset=" + start;
@@ -4743,7 +5132,7 @@
                     row.lastOffset = size;
                     row.progress(1, size, size);
                     row.finish(
-                        streamMode ? "Previewing on the phone" : (skipped ? "Skipped on the phone" : "Saved on the phone"),
+                        skipped ? "Skipped on the phone" : "Saved on the phone",
                         true
                     );
                     settle({ ok: true, skipped: skipped });
@@ -4802,6 +5191,29 @@
     async function resumeUpload(file, row, promptId, streamMode, identity, initialOffset) {
         const size = Number(file.size) || 0;
         const uploadKey = identity.key;
+        if (streamMode) {
+            // Preview never uploads the file body. Start a metadata-only stream session;
+            // the phone then pulls chunks from this tab over SSE on demand.
+            row.setStatus("Starting preview...");
+            const result = await startStreamSession(file, promptId);
+            if (row.cancelled || result.cancelled) {
+                row.finish("Cancelled", false);
+                return false;
+            }
+            if (result.ok) {
+                state.uploadOffsets.delete(uploadKey);
+                const session = state.streamSessions.get(result.sessionId);
+                if (session) session.row = row;
+                row.finish("Previewing on the phone", true);
+                row.streamActive(result.sessionId);
+                fetchFiles(true);
+                if (state.historyOpen) fetchHistory();
+                return "saved";
+            }
+            const canRetry = !result.fatal && result.error !== "Empty files are not supported.";
+            row.finish(uploadFailureText(result, true), false, canRetry);
+            return false;
+        }
         const stored = Number(state.uploadOffsets.get(uploadKey)) || 0;
         const saved = streamMode ? 0 : Math.max(0, Math.min(size,
             initialOffset != null ? (Number(initialOffset) || 0) : stored));
@@ -4809,7 +5221,7 @@
         let conflictRetries = 0;
         while (true) {
             if (row.cancelled) { row.finish("Cancelled", false); return false; }
-            const result = await performUploadAttempt(file, row, promptId, streamMode, identity, offset);
+            const result = await performUploadAttempt(file, row, promptId, identity, offset);
             if (row.cancelled || result.cancelled) {
                 row.finish("Cancelled", false);
                 return false;
@@ -4891,6 +5303,32 @@
         }
         const promptId = choice && choice.id ? choice.id : null;
         const streamMode = !!(choice && choice.mode === "stream");
+        if (streamMode) {
+            row.setPreview(async () => {
+                if (row.cancelled || sessionEpoch !== state.sessionEpoch || !hasAccess()) return false;
+                row.setStreamStatus("Starting preview...");
+                row.setPreviewBusy(true);
+                const result = await startStreamSession(file, null);
+                if (row.cancelled || sessionEpoch !== state.sessionEpoch || !hasAccess()) {
+                    if (result && result.ok) handleStreamClosed(result.sessionId);
+                    row.setPreviewBusy(false);
+                    return false;
+                }
+                if (result.ok) {
+                    const session = state.streamSessions.get(result.sessionId);
+                    if (session) session.row = row;
+                    row.streamActive(result.sessionId);
+                    return true;
+                }
+                if (result.cancelled) {
+                    row.setPreviewBusy(false);
+                    return false;
+                }
+                row.streamFailed(null, result.error || "Preview failed");
+                toast(result.error || "Preview failed", "error");
+                return false;
+            });
+        }
         row.setRetry(() => {
             if (row.cancelled || sessionEpoch !== state.sessionEpoch || !hasAccess()) return;
             resumeUpload(file, row, promptId, streamMode, identity).then((outcome) => {
@@ -5214,6 +5652,7 @@
     }
 
     function refreshAll() {
+        refreshAuthInfo();
         fetchFiles(true);
         fetchClipboard(true);
         fetchScratchpad(true);
@@ -5533,9 +5972,15 @@
             fetchFiles(false);
             fetchClipboard(false);
             fetchScratchpad(false);
+            refreshAuthInfo();
             if (state.historyOpen) fetchHistory();
         }
     });
+
+    // Closing/reloading the PC tab retires its preview source immediately. The phone
+    // shows "source device disconnected" with a Retry button instead of exiting.
+    window.addEventListener("pagehide", () => closeAllStreamSources());
+    window.addEventListener("beforeunload", () => closeAllStreamSources());
 
     /* squash-and-settle press for pointer input */
     const PRESS_SELECTOR = ".btn, .icon-btn, .micro-btn, .filter-pill, .tab-btn, .mode-opt, .guide-toggle, .press";

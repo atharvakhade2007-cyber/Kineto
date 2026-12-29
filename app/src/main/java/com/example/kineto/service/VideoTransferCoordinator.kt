@@ -1,8 +1,12 @@
 package com.example.kineto.service
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
+import com.example.kineto.transfer.ByteRange
+import com.example.kineto.transfer.PreviewChunkCache
+import com.example.kineto.transfer.PromptTtl
+import com.example.kineto.transfer.TransferFormat
+import com.example.kineto.transfer.TransferRateWindow
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -12,26 +16,22 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.header
 import io.ktor.server.response.header
-import io.ktor.server.response.respondText
 import io.ktor.server.response.respondOutputStream
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
-import com.example.kineto.transfer.ByteRange
-import com.example.kineto.transfer.PromptTtl
-import com.example.kineto.transfer.TransferFormat
-import com.example.kineto.transfer.TransferRateWindow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.RandomAccessFile
 import java.net.ServerSocket
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** An incoming PC video waiting for the phone user to choose Download or Play. */
 data class VideoPrompt(
@@ -41,7 +41,7 @@ data class VideoPrompt(
     val mimeType: String
 )
 
-/** Live state of a video that is streaming to the phone while bytes are still arriving. */
+/** Live state of a video preview streaming from the PC browser to the phone player. */
 data class ActiveVideoPlayback(
     val id: String,
     val name: String,
@@ -54,27 +54,62 @@ data class ActiveVideoPlayback(
     val etaSeconds: Long,
     val complete: Boolean,
     val bufferingAhead: Boolean,
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val disconnected: Boolean = false
 )
+
+/** Events pushed to the PC browser tab that owns the local File being previewed. */
+sealed class StreamSourceEvent {
+    data class Request(
+        val sessionId: String,
+        val requestId: String,
+        val start: Long,
+        val end: Long,
+        val length: Int
+    ) : StreamSourceEvent()
+
+    data class Closed(val sessionId: String) : StreamSourceEvent()
+}
+
+/** Handle for one live SSE source registration (a PC browser tab). */
+class SourceAttachment internal constructor(
+    val token: Long,
+    val events: Channel<StreamSourceEvent>
+)
+
+enum class ChunkResult { ACCEPTED, UNKNOWN_SESSION, STALE_REQUEST, INVALID_CHUNK }
 
 /**
  * Coordinates the PC -> phone video prompt and a local loopback HTTP Range proxy.
  *
- * The proxy serves a growing temp `.part` file with HTTP 206 Partial Content, so the phone
- * player can start at once and seek. A seek past the written bytes waits for more data and
- * publishes `bufferingAhead`, which the player shows as "Buffering ahead...".
+ * Preview is copy-free: the PC browser keeps the selected File in memory and answers
+ * byte-slice requests pushed over its existing SSE channel. The phone keeps only a
+ * bounded in-memory chunk cache per session (no `.part` file, no cache directory, no
+ * Downloads/MediaStore/queue/History entry). Seek requests ask the PC for the needed
+ * chunks on demand, which means a far seek never reads earlier bytes and never writes
+ * bytes to either device.
  */
 object VideoTransferCoordinator {
 
     private const val TAG = "VideoTransferCoordinator"
     private const val PUBLISH_INTERVAL_MS = 180L
     private const val SESSION_TTL_MS = 10 * 60_000L
+    private const val CHUNK_TIMEOUT_MS = 20_000L
+    private const val SOURCE_DISCONNECTED = "source device disconnected"
+    private const val MAX_PENDING_CHUNKS = PreviewChunkCache.DEFAULT_MAX_PENDING_CHUNKS
 
     class SessionHandle(
         val id: String,
-        val file: File,
         val mode: String,
         val url: String
+    )
+
+    private data class PendingChunk(
+        val requestId: String,
+        val chunkIndex: Long,
+        val start: Long,
+        val end: Long,
+        val length: Int
     )
 
     private class Session(
@@ -82,27 +117,36 @@ object VideoTransferCoordinator {
         val name: String,
         val mimeType: String,
         val totalBytes: Long,
-        val file: File,
+        val sourceId: String,
         val mode: String,
         val url: String
     ) {
         val lock = Object()
-        var written: Long = 0L
-        var complete: Boolean = false
+        val cache = PreviewChunkCache(totalBytes)
+        val pendingById = HashMap<String, PendingChunk>()
+        val pendingByChunk = HashMap<Long, String>()
         var failed: Boolean = false
+        var failedReason: String? = null
+        var disconnected: Boolean = false
+        var closedBySource: Boolean = false
+        var complete: Boolean = false
         var bufferingAhead: Boolean = false
         var speedBps: Long = 0L
         var etaSeconds: Long = 0L
-        var startedAt: Long = System.currentTimeMillis()
         val rate = TransferRateWindow()
         var lastPublishAt: Long = 0L
+        val startedAt: Long = System.currentTimeMillis()
         var lastTouchedAt: Long = startedAt
-        var bytesAtComplete: Long = -1L
 
         /** Set when the user closes the player, so progress ticks cannot re-open it. */
         @Volatile
         var dismissed: Boolean = false
     }
+
+    private class SourceLink(
+        val token: Long,
+        val events: Channel<StreamSourceEvent>
+    )
 
     private val _prompt = MutableStateFlow<VideoPrompt?>(null)
     val prompt: StateFlow<VideoPrompt?> = _prompt.asStateFlow()
@@ -120,20 +164,22 @@ object VideoTransferCoordinator {
     private val sessions = ConcurrentHashMap<String, Session>()
     private val sessionLock = Any()
 
+    private val sourceLock = Any()
+    private val sourceLinks = ConcurrentHashMap<String, SourceLink>()
+    private val retiredSources = ConcurrentHashMap.newKeySet<String>()
+    private val sourceSeq = AtomicLong(0L)
+
     @Volatile
     private var server: Any? = null
 
     @Volatile
     private var serverPort: Int = 0
 
-    @Volatile
-    private var appContextForCache: Context? = null
-
     // ------------------------------------------------------------ prompt flow
 
     fun ask(name: String, sizeBytes: Long, mimeType: String): String {
         prunePrompts()
-        pruneSessions(System.currentTimeMillis(), null)
+        pruneSessions(System.currentTimeMillis())
         val id = UUID.randomUUID().toString()
         val item = VideoPrompt(
             id = id,
@@ -218,105 +264,220 @@ object VideoTransferCoordinator {
         }
     }
 
+    // ----------------------------------------------------------- source channel
+
+    /**
+     * Registers a PC browser tab's SSE channel. Reconnecting with the same source id
+     * clears a transient disconnected state and replays outstanding chunk requests, so
+     * a short network drop resumes without losing the preview.
+     */
+    fun attachSource(sourceId: String): SourceAttachment {
+        val token = sourceSeq.incrementAndGet()
+        val channel = Channel<StreamSourceEvent>(Channel.UNLIMITED)
+        synchronized(sourceLock) {
+            val previous = sourceLinks.put(sourceId, SourceLink(token, channel))
+            if (previous != null) runCatching { previous.events.close() }
+        }
+        val retired = retiredSources.contains(sourceId)
+        val pendingEvents = ArrayList<StreamSourceEvent>()
+        val now = System.currentTimeMillis()
+        sessions.values.forEach { session ->
+            if (session.sourceId != sourceId) return@forEach
+            synchronized(session.lock) {
+                if (!retired) {
+                    session.disconnected = false
+                    session.lastTouchedAt = now
+                    if (!session.closedBySource && !session.failed) {
+                        session.pendingById.values.forEach { pending ->
+                            pendingEvents.add(
+                                StreamSourceEvent.Request(
+                                    sessionId = session.id,
+                                    requestId = pending.requestId,
+                                    start = pending.start,
+                                    end = pending.end,
+                                    length = pending.length
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            publish(session)
+        }
+        pendingEvents.forEach { channel.trySend(it) }
+        return SourceAttachment(token, channel)
+    }
+
+    /** Called when the tab's SSE writer ends (tab closed, connection lost, server stop). */
+    fun detachSource(sourceId: String, token: Long) {
+        val removed = synchronized(sourceLock) {
+            val link = sourceLinks[sourceId]
+            if (link != null && link.token == token) {
+                sourceLinks.remove(sourceId)
+                runCatching { link.events.close() }
+                true
+            } else {
+                false
+            }
+        }
+        if (removed) markSourceDisconnected(sourceId, closedBySource = false)
+    }
+
+    /**
+     * Called by the pagehide/beforeunload beacon. The browser tab is gone and its File
+     * reference is no longer available even if the SSE close has not fired yet.
+     */
+    fun closeSource(sourceId: String) {
+        if (sourceId.isBlank()) return
+        synchronized(sourceLock) {
+            retiredSources.add(sourceId)
+            sourceLinks.remove(sourceId)?.let { runCatching { it.events.close() } }
+        }
+        markSourceDisconnected(sourceId, closedBySource = true)
+    }
+
+    private fun markSourceDisconnected(sourceId: String, closedBySource: Boolean) {
+        val now = System.currentTimeMillis()
+        sessions.values.forEach { session ->
+            if (session.sourceId != sourceId) return@forEach
+            synchronized(session.lock) {
+                session.disconnected = true
+                session.bufferingAhead = false
+                session.lastTouchedAt = now
+                if (closedBySource) {
+                    session.closedBySource = true
+                    clearPendingLocked(session)
+                }
+            }
+            publish(session)
+        }
+    }
+
+    private fun emitToSource(sourceId: String, event: StreamSourceEvent) {
+        val channel = synchronized(sourceLock) { sourceLinks[sourceId]?.events } ?: return
+        channel.trySend(event)
+    }
+
     // ----------------------------------------------------------- local proxy
 
+    /**
+     * Starts a copy-free preview session. Only metadata is stored; the file itself
+     * stays on the PC and is requested slice-by-slice through [onChunk].
+     */
     fun beginSession(
-        context: Context,
         name: String,
         mimeType: String,
         totalBytes: Long,
-        mode: String
+        mode: String,
+        sourceId: String
     ): SessionHandle? {
+        if (totalBytes <= 0L || sourceId.isBlank()) return null
         return try {
             ensureServer()
             val now = System.currentTimeMillis()
-            pruneSessions(now, context)
+            pruneSessions(now)
             val id = UUID.randomUUID().toString()
-            val dir = File(context.applicationContext.cacheDir, "video_streams").apply { mkdirs() }
-            val file = File(dir, "$id.part")
-            // Create the temp file before the player can request it from the proxy.
-            if (!file.exists()) file.createNewFile()
             val url = "http://127.0.0.1:$serverPort/stream/$id"
-            val session = Session(id, name, mimeType, totalBytes, file, mode, url)
+            val session = Session(id, name, mimeType, totalBytes, sourceId, mode, url)
+            // Only one preview player is shown at a time. Replacing an older open
+            // preview closes that stream session (and tells its PC tab) without
+            // touching any Download upload/queue row.
+            val previousOpenId = synchronized(sessionLock) {
+                val current = _playback.value?.id
+                if (current != null && current != id && sessions.containsKey(current)) current else null
+            }
+            if (previousOpenId != null) {
+                val old = sessions.remove(previousOpenId)
+                if (old != null) {
+                    old.dismissed = true
+                    synchronized(old.lock) { clearPendingLocked(old) }
+                    emitToSource(old.sourceId, StreamSourceEvent.Closed(old.id))
+                }
+            }
             sessions[id] = session
             synchronized(sessionLock) {
                 _playback.value = snapshot(session)
             }
-            SessionHandle(id, file, mode, url)
+            SessionHandle(id, mode, url)
         } catch (e: Exception) {
             Log.w(TAG, "Could not start video session", e)
             null
         }
     }
 
-    /** Called while bytes are written to the session file. Publishes at most every ~180 ms. */
-    fun onBytes(id: String, written: Long) {
-        val session = sessions[id] ?: return
-        val now = System.currentTimeMillis()
-        synchronized(session.lock) {
-            session.written = written
+    /**
+     * Stores one browser-sent slice. The chunk must match an outstanding request for
+     * the session and have the expected byte length, so stale or corrupt slices cannot
+     * enter the playback cache.
+     */
+    fun onChunk(sessionId: String, requestId: String, offset: Long, data: ByteArray): ChunkResult {
+        val session = sessions[sessionId] ?: return ChunkResult.UNKNOWN_SESSION
+        var publishNeeded = false
+        val result = synchronized(session.lock) {
+            if (session.closedBySource) return@synchronized ChunkResult.STALE_REQUEST
+            val pending = session.pendingById[requestId] ?: return@synchronized ChunkResult.STALE_REQUEST
+            if (pending.start != offset || pending.length != data.size) {
+                return@synchronized ChunkResult.INVALID_CHUNK
+            }
+            if (!session.cache.put(pending.chunkIndex, data)) {
+                return@synchronized ChunkResult.INVALID_CHUNK
+            }
+            session.pendingById.remove(requestId)
+            session.pendingByChunk.remove(pending.chunkIndex)
+            val now = System.currentTimeMillis()
+            val speed = session.rate.add(now, session.cache.fetchedBytes)
             session.lastTouchedAt = now
-            val speed = session.rate.add(now, written)
-            session.speedBps = speed
-            session.etaSeconds = TransferFormat.etaSeconds(
-                (session.totalBytes - written).coerceAtLeast(0L),
-                speed
-            ) ?: 0L
-            if (now - session.lastPublishAt < PUBLISH_INTERVAL_MS && !session.complete) return
-            session.lastPublishAt = now
-        }
-        publish(session)
-    }
-
-    fun complete(id: String, success: Boolean, written: Long) {
-        val session = sessions[id] ?: return
-        val finished = written
-        synchronized(session.lock) {
-            session.written = finished
-            session.complete = success
-            session.failed = !success
-            session.bytesAtComplete = if (success) finished else -1L
-            session.lastTouchedAt = System.currentTimeMillis()
-            session.rate.reset()
-            if (success) {
+            session.complete = session.cache.isComplete
+            if (session.complete) {
                 session.speedBps = 0L
                 session.etaSeconds = 0L
-                session.bufferingAhead = false
+            } else {
+                session.speedBps = speed
+                session.etaSeconds = TransferFormat.etaSeconds(
+                    (session.totalBytes - session.cache.fetchedBytes).coerceAtLeast(0L),
+                    speed
+                ) ?: 0L
             }
+            if (now - session.lastPublishAt >= PUBLISH_INTERVAL_MS ||
+                session.complete || session.pendingById.isEmpty()
+            ) {
+                session.lastPublishAt = now
+                publishNeeded = true
+            }
+            ChunkResult.ACCEPTED
         }
-        publish(session)
+        if (publishNeeded) publish(session)
+        return result
     }
 
     /**
-     * Closes only the player view. An active upload keeps writing its .part file, so a
-     * Close, Retry or player error can never abort or fail the transfer. A completed
-     * stream-only session stays available for Preview again until its TTL expires.
+     * Closes only the preview player/session. Any active Download of the same file
+     * uses the separate upload/queue path and is never touched here. The PC tab is
+     * told the preview ended so its item stays available for a fresh Preview later.
      */
     fun dismissPlayback(id: String?) {
         val target = id ?: _playback.value?.id
-        val session = target?.let { sessions[it] }
-        // Clear the preview state first, and mark the session closed, so later progress
-        // ticks or recomposition can never throw the user back onto the player.
-        if (session != null) session.dismissed = true
+        val session = target?.let { sessions.remove(it) }
+        if (target == null) {
+            synchronized(sessionLock) { _playback.value = null }
+            pruneSessions(System.currentTimeMillis())
+            return
+        }
         synchronized(sessionLock) {
-            if (target == null || _playback.value?.id == target) {
-                _playback.value = null
-            }
+            if (_playback.value?.id == target) _playback.value = null
         }
         if (session != null) {
-            session.lastTouchedAt = System.currentTimeMillis()
-            val remove = synchronized(session.lock) {
-                (session.complete && session.mode == "download") || session.failed
+            session.dismissed = true
+            synchronized(session.lock) {
+                clearPendingLocked(session)
+                session.bufferingAhead = false
             }
-            if (remove) {
-                sessions.remove(target, session)
-                runCatching { session.file.delete() }
-            }
+            emitToSource(session.sourceId, StreamSourceEvent.Closed(session.id))
         }
-        pruneSessions(System.currentTimeMillis(), appContextForCache)
+        pruneSessions(System.currentTimeMillis())
     }
 
-    /** Re-opens Preview for a session whose player was closed earlier. */
+    /** Re-opens Preview for a session that is still live (legacy helper). */
     fun showPlayback(id: String): Boolean {
         val session = sessions[id] ?: return false
         session.dismissed = false
@@ -327,82 +488,96 @@ object VideoTransferCoordinator {
         return true
     }
 
-    /** Local .part file for a live session, used by the external-player fallback. */
-    fun sessionFile(id: String): File? = sessions[id]?.file
+    /**
+     * Retries a buffering/disconnected/failed preview. Succeeds only while the PC tab
+     * is still connected for this session; a genuinely closed tab stays disconnected.
+     */
+    fun retryPlayback(id: String): Boolean {
+        val session = sessions[id] ?: return false
+        val connected = synchronized(sourceLock) {
+            sourceLinks.containsKey(session.sourceId) && !retiredSources.contains(session.sourceId)
+        }
+        if (!connected) {
+            var publishNeeded = false
+            synchronized(session.lock) {
+                if (!session.disconnected) {
+                    session.disconnected = true
+                    publishNeeded = true
+                }
+            }
+            if (publishNeeded) publish(session)
+            return false
+        }
+        synchronized(session.lock) {
+            session.failed = false
+            session.failedReason = null
+            session.disconnected = false
+            session.bufferingAhead = false
+            session.lastTouchedAt = System.currentTimeMillis()
+            session.rate.reset()
+            session.speedBps = 0L
+            session.etaSeconds = 0L
+            clearPendingLocked(session)
+        }
+        publish(session)
+        return true
+    }
 
-    /** Deletes expired sessions and any `.part` file that no live session owns. */
+    /** Deletes expired sessions and retired-source bookkeeping. */
     @Synchronized
-    private fun pruneSessions(now: Long, context: Context?) {
-        if (context != null) appContextForCache = context.applicationContext
-        val expired = sessions.entries.filter { entry ->
-            now - entry.value.lastTouchedAt > SESSION_TTL_MS
-        }
-        expired.forEach { (id, session) ->
-            sessions.remove(id)
-            runCatching { session.file.delete() }
-        }
-        val openId = _playback.value?.id
-        if (openId != null && sessions[openId] == null) {
-            // The open session expired: close the player. Never auto-open another one.
-            synchronized(sessionLock) { _playback.value = null }
-        }
-        val app = context?.applicationContext ?: appContextForCache ?: return
-        val dir = File(app.cacheDir, "video_streams")
-        val activeNames = sessions.keys.map { "$it.part" }.toSet()
-        dir.listFiles()?.forEach { file ->
-            if (file.name.endsWith(".part") && file.name !in activeNames) {
-                runCatching { file.delete() }
+    private fun pruneSessions(now: Long): Int {
+        var removed = 0
+        val expired = sessions.values.filter { now - it.lastTouchedAt > SESSION_TTL_MS }
+        expired.forEach { session ->
+            if (sessions.remove(session.id, session)) {
+                removed++
+                session.dismissed = true
+                synchronized(session.lock) { clearPendingLocked(session) }
+                emitToSource(session.sourceId, StreamSourceEvent.Closed(session.id))
+                synchronized(sessionLock) {
+                    if (_playback.value?.id == session.id) _playback.value = null
+                }
             }
         }
-    }
-
-    /** Deletes the temp file of a failed or aborted upload after the transfer fails. */
-    fun discardFailedFile(id: String) {
-        val session = sessions.remove(id) ?: return
-        runCatching { session.file.delete() }
-        if (_playback.value?.id == id) {
-            synchronized(sessionLock) { _playback.value = null }
+        if (expired.isNotEmpty()) {
+            val liveSources = sessions.values.map { it.sourceId }.toSet()
+            synchronized(sourceLock) { retiredSources.retainAll(liveSources) }
         }
+        return removed
     }
 
-    /** Reconciles live video sessions with their temp files. Returns the changed count. */
+    /** Reconciles live video sessions with source state. Returns the changed count. */
+    @Suppress("UNUSED_PARAMETER")
     @Synchronized
     fun reconcile(context: Context): Int {
         val now = System.currentTimeMillis()
-        var changed = 0
-        val iterator = sessions.entries.iterator()
-        while (iterator.hasNext()) {
-            val session = iterator.next().value
-            val missing = !session.file.exists() ||
-                (session.file.length() <= 0L && (session.complete || session.written > 0L))
-            if (session.complete && missing) {
-                synchronized(session.lock) {
-                    session.complete = false
-                    session.failed = true
+        val changed = pruneSessions(now)
+        sessions.values.forEach { session ->
+            val retired = retiredSources.contains(session.sourceId)
+            if (!retired) return@forEach
+            var publishNeeded = false
+            synchronized(session.lock) {
+                if (!session.disconnected) {
+                    session.disconnected = true
+                    publishNeeded = true
                 }
-                changed++
             }
-            if (session.failed || now - session.lastTouchedAt > SESSION_TTL_MS) {
-                iterator.remove()
-                runCatching { session.file.delete() }
-                changed++
-            }
+            if (publishNeeded) publish(session)
         }
-        if (changed > 0) {
-            val openId = _playback.value?.id
-            if (openId != null && sessions[openId] == null) {
-                synchronized(sessionLock) { _playback.value = null }
-            }
-        }
-        pruneSessions(now, context)
         return changed
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun cleanup(context: Context? = null) {
-        pruneSessions(System.currentTimeMillis(), context)
+        pruneSessions(System.currentTimeMillis())
     }
 
     fun isPlaybackOpen(id: String): Boolean = sessions.containsKey(id)
+
+    private fun clearPendingLocked(session: Session) {
+        session.pendingById.clear()
+        session.pendingByChunk.clear()
+    }
 
     private fun snapshot(session: Session): ActiveVideoPlayback {
         synchronized(session.lock) {
@@ -413,12 +588,13 @@ object VideoTransferCoordinator {
                 totalBytes = session.totalBytes,
                 mode = session.mode,
                 url = session.url,
-                bytes = session.written,
+                bytes = session.cache.fetchedBytes,
                 speedBps = session.speedBps,
                 etaSeconds = session.etaSeconds,
                 complete = session.complete,
                 bufferingAhead = session.bufferingAhead,
-                failed = session.failed
+                failed = session.failed,
+                disconnected = session.disconnected
             )
         }
     }
@@ -455,27 +631,29 @@ object VideoTransferCoordinator {
             call.respondText("Not found", status = HttpStatusCode.NotFound)
             return
         }
-        val total = synchronized(session.lock) {
-            if (session.totalBytes > 0L) session.totalBytes else session.file.length()
-        }
+        val total = session.totalBytes
         if (total <= 0L) {
             call.respondText("Not ready", status = HttpStatusCode.NotFound)
             return
         }
         session.lastTouchedAt = System.currentTimeMillis()
-        // A failed upload cannot feed more bytes. Answer cleanly instead of sending a
-        // short 206 body that looks like a corrupt file, so the player can retry.
-        val failed = synchronized(session.lock) { session.failed }
-        if (failed) {
-            call.respondText(
-                "The stream stopped. Retry the preview from the PC.",
-                status = HttpStatusCode.ServiceUnavailable
-            )
+        val failedReason = synchronized(session.lock) {
+            when {
+                session.failed -> session.failedReason ?: "The preview stream stopped."
+                session.closedBySource -> SOURCE_DISCONNECTED
+                else -> null
+            }
+        }
+        if (failedReason != null) {
+            call.respondText(failedReason, status = HttpStatusCode.ServiceUnavailable)
             return
         }
         val rangeHeader = call.request.header(HttpHeaders.Range)
         val range = ByteRange.parse(rangeHeader, total)
         if (range == null && !rangeHeader.isNullOrBlank()) {
+            // Only a genuinely out-of-bounds range (start >= total) is a 416. A start
+            // past the bytes fetched so far is handled below by buffering/requesting
+            // the needed chunks from the source while the stream is still live.
             call.response.header(HttpHeaders.ContentRange, "bytes */$total")
             call.respondText(
                 "That byte range is not in this file.",
@@ -484,21 +662,24 @@ object VideoTransferCoordinator {
             return
         }
         val start = range?.first ?: 0L
-        // A seek past the bytes of a finished-but-short stream is not satisfiable.
-        val stateNow = synchronized(session.lock) {
-            Triple(session.written, session.complete, session.file.length())
-        }
-        if (stateNow.second && start >= stateNow.first && start >= stateNow.third) {
-            val available = minOf(stateNow.first, stateNow.third).coerceAtLeast(0L)
-            call.response.header(HttpHeaders.ContentRange, "bytes */$available")
-            call.respondText(
-                "That byte range is not in this file.",
-                status = HttpStatusCode.RequestedRangeNotSatisfiable
-            )
-            return
-        }
         val end = range?.second ?: (total - 1L)
         val length = end - start + 1L
+
+        // Wait for the first needed chunk before committing 206 headers so a timeout
+        // can still answer with a clean 503 (the player shows Retry, never exits).
+        val firstChunkIndex = start / session.cache.chunkSize.toLong()
+        val firstChunk = awaitChunk(session, firstChunkIndex)
+        if (firstChunk == null) {
+            val reason = synchronized(session.lock) {
+                when {
+                    session.closedBySource || session.disconnected -> SOURCE_DISCONNECTED
+                    session.failedReason != null -> session.failedReason
+                    else -> "The preview stream is not available."
+                }
+            }
+            call.respondText(reason ?: SOURCE_DISCONNECTED, status = HttpStatusCode.ServiceUnavailable)
+            return
+        }
 
         call.response.header(HttpHeaders.AcceptRanges, "bytes")
         call.response.header(HttpHeaders.CacheControl, "no-store")
@@ -523,58 +704,153 @@ object VideoTransferCoordinator {
             ) {
                 val output = this
                 withContext(Dispatchers.IO) {
-                    RandomAccessFile(session.file, "r").use { raf ->
-                        var position = start
-                        val buffer = ByteArray(64 * 1024)
-                        var lastTouchAt = System.currentTimeMillis()
+                    var position = start
+                    var lastTouchAt = System.currentTimeMillis()
+                    try {
                         while (position <= end) {
                             val now = System.currentTimeMillis()
                             if (now - lastTouchAt >= 5_000L) {
                                 lastTouchAt = now
                                 session.lastTouchedAt = now
                             }
-                            val state = synchronized(session.lock) {
-                                Triple(session.written, session.complete, session.failed)
+                            val chunkIndex = position / session.cache.chunkSize.toLong()
+                            val chunk = awaitChunk(session, chunkIndex)
+                            if (chunk == null) break
+                            val chunkStart = session.cache.chunkStart(chunkIndex)
+                            val inChunk = (position - chunkStart).toInt()
+                            if (inChunk < 0 || inChunk >= chunk.size) break
+                            val want = minOf(
+                                (chunk.size - inChunk).toLong(),
+                                end - position + 1L
+                            ).toInt()
+                            output.write(chunk, inChunk, want)
+                            position += want
+                            clearBuffering(session)
+                            // Ask for a bounded read-ahead window past the new position.
+                            val events = ArrayList<StreamSourceEvent>()
+                            synchronized(session.lock) {
+                                requestWindowLocked(session, position.coerceAtMost(total - 1L), events)
                             }
-                            val written = state.first
-                            val complete = state.second
-                            val failed = state.third
-                            if (failed) break
-                            val availableEnd = minOf(written, end + 1L)
-                            if (position < availableEnd) {
-                                val want = minOf(buffer.size.toLong(), availableEnd - position).toInt()
-                                raf.seek(position)
-                                val read = raf.read(buffer, 0, want)
-                                if (read <= 0) break
-                                output.write(buffer, 0, read)
-                                position += read
-                                if (session.bufferingAhead) {
-                                    synchronized(session.lock) { session.bufferingAhead = false }
-                                    publish(session)
-                                }
-                            } else if (complete) {
-                                break
-                            } else {
-                                if (!session.bufferingAhead) {
-                                    synchronized(session.lock) { session.bufferingAhead = true }
-                                    publish(session)
-                                }
-                                delay(80L)
-                            }
+                            events.forEach { emitToSource(session.sourceId, it) }
                         }
                         output.flush()
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Video stream ended: ${e.message}")
+                    } finally {
+                        clearBuffering(session)
                     }
                 }
             }
         } catch (e: Exception) {
             Log.d(TAG, "Video stream ended: ${e.message}")
-        } finally {
-            // Stop showing "Buffering ahead..." when the request closes.
-            if (session.bufferingAhead) {
-                synchronized(session.lock) { session.bufferingAhead = false }
-                publish(session)
-            }
         }
     }
 
+    /**
+     * Waits for one chunk from the bounded in-memory cache, requesting it (and a small
+     * read-ahead window) from the PC browser when missing. While waiting the playback
+     * state publishes `bufferingAhead` so the phone shows "Buffering ahead...". A chunk
+     * that does not arrive within [CHUNK_TIMEOUT_MS] marks the session failed with a
+     * Retry path; it never produces a premature 416.
+     */
+    private suspend fun awaitChunk(session: Session, chunkIndex: Long): ByteArray? {
+        val deadline = System.currentTimeMillis() + CHUNK_TIMEOUT_MS
+        while (true) {
+            val events = ArrayList<StreamSourceEvent>()
+            var startBuffering = false
+            var terminal = false
+            val chunk: ByteArray? = synchronized(session.lock) {
+                if (session.dismissed || session.failed || session.closedBySource) {
+                    terminal = true
+                    return@synchronized null
+                }
+                val cached = session.cache.get(chunkIndex)
+                if (cached != null) {
+                    session.lastTouchedAt = System.currentTimeMillis()
+                    return@synchronized cached
+                }
+                val position = session.cache.chunkStart(chunkIndex)
+                    .coerceAtMost(session.totalBytes - 1L)
+                requestWindowLocked(session, position, events)
+                if (!session.bufferingAhead) {
+                    session.bufferingAhead = true
+                    startBuffering = true
+                }
+                null
+            }
+            events.forEach { emitToSource(session.sourceId, it) }
+            if (chunk != null) return chunk
+            if (terminal) return null
+            if (startBuffering) {
+                publish(session)
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                var publishNeeded = false
+                synchronized(session.lock) {
+                    if (!session.failed && !session.dismissed && !session.closedBySource) {
+                        session.failed = true
+                        session.failedReason = "The PC stopped responding while streaming."
+                        session.bufferingAhead = false
+                        clearPendingLocked(session)
+                        publishNeeded = true
+                    }
+                }
+                if (publishNeeded) publish(session)
+                return null
+            }
+            delay(40L)
+        }
+    }
+
+    private fun clearBuffering(session: Session) {
+        var changed = false
+        synchronized(session.lock) {
+            if (session.bufferingAhead) {
+                session.bufferingAhead = false
+                changed = true
+            }
+        }
+        if (changed) publish(session)
+    }
+
+    /** Must be called while holding [Session.lock]. */
+    private fun requestWindowLocked(
+        session: Session,
+        position: Long,
+        events: MutableList<StreamSourceEvent>
+    ) {
+        val indices = session.cache.readAheadIndices(
+            position,
+            PreviewChunkCache.DEFAULT_READ_AHEAD_BYTES
+        )
+        if (indices.isEmpty()) return
+        val needed = position / session.cache.chunkSize.toLong()
+        for (index in indices) {
+            if (session.cache.contains(index) || session.pendingByChunk.containsKey(index)) continue
+            if (session.pendingById.size >= MAX_PENDING_CHUNKS && index != needed) break
+            val start = session.cache.chunkStart(index)
+            val endExclusive = session.cache.chunkEndExclusive(index)
+            val length = (endExclusive - start).toInt()
+            if (length <= 0) continue
+            val requestId = UUID.randomUUID().toString()
+            val pending = PendingChunk(
+                requestId = requestId,
+                chunkIndex = index,
+                start = start,
+                end = endExclusive - 1L,
+                length = length
+            )
+            session.pendingById[requestId] = pending
+            session.pendingByChunk[index] = requestId
+            events.add(
+                StreamSourceEvent.Request(
+                    sessionId = session.id,
+                    requestId = requestId,
+                    start = pending.start,
+                    end = pending.end,
+                    length = pending.length
+                )
+            )
+        }
+    }
 }

@@ -5,15 +5,23 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
+import com.example.kineto.transfer.NotificationRateGate
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Single owner for transfer notifications: one fixed ID and one channel per slot.
  *
  * Routes and workers never post here directly; the foreground services ask this object.
- * Updates with the same content key are dropped, and a terminal state is emitted at most
- * once per transfer key, so a retry or a finally block cannot post a duplicate.
+ * Every update passes through one per-slot rate gate, so bursts are coalesced instead
+ * of being shed by Android. Updates with the same content key are dropped, and a
+ * terminal state is emitted at most once per transfer key, so a retry or a finally
+ * block cannot post a duplicate. The notification ID/channel never changes during a
+ * transfer, so the entry updates in place and never disappears and reappears.
  */
 object ReceiverNotifications {
 
@@ -57,10 +65,24 @@ object ReceiverNotifications {
     private const val TAG = "ReceiverNotifications"
     private const val TERMINAL_HISTORY = 64
 
+    private data class Pending(
+        val context: Context,
+        val slot: Slot,
+        val key: String,
+        val build: () -> Notification,
+        val terminalId: String? = null
+    )
+
     private val lock = Any()
     private val channelReady = HashSet<String>()
     private val lastKey = HashMap<Slot, String>()
     private val terminalKeys = LinkedHashSet<String>()
+    private val pendingTerminals = HashSet<String>()
+    private val gates = HashMap<Slot, NotificationRateGate<Pending>>()
+    private val scheduled = HashMap<Slot, ScheduledFuture<*>>()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "kineto-notifications").apply { isDaemon = true }
+    }
 
     /** Creates the low-importance channel once. This is the only channel creator. */
     fun ensureChannel(context: Context, slot: Slot) {
@@ -87,29 +109,18 @@ object ReceiverNotifications {
 
     /** Posts [build] unless [key] was already posted for [slot]. */
     fun post(context: Context, slot: Slot, key: String, build: () -> Notification): Boolean {
-        ensureChannel(context, slot)
+        val app = context.applicationContext
+        ensureChannel(app, slot)
         synchronized(lock) {
             if (lastKey[slot] == key) return false
-            val manager = NotificationManagerCompat.from(context.applicationContext)
-            // Without the permission or with notifications off, skip quietly and do not
-            // record the key, so the same state posts as soon as it is enabled again.
-            val enabled = runCatching { manager.areNotificationsEnabled() }.getOrDefault(true)
-            if (!enabled) {
+            if (!notificationsEnabledLocked(app)) {
                 lastKey.remove(slot)
                 return false
             }
-            val notification = build()
-            return try {
-                manager.notify(slot.id, notification)
-                lastKey[slot] = key
-                true
-            } catch (e: SecurityException) {
-                Log.d(TAG, "Notification permission not granted", e)
-                false
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not update notification", e)
-                false
-            }
+            val gate = gates.getOrPut(slot) { NotificationRateGate() }
+            val now = SystemClock.elapsedRealtime()
+            val decision = gate.offer(now, Pending(app, slot, key, build))
+            return applyDecisionLocked(slot, decision)
         }
     }
 
@@ -119,7 +130,8 @@ object ReceiverNotifications {
     }
 
     /**
-     * Posts a terminal state at most once for [transferKey]. Returns true when it ran.
+     * Posts a terminal state at most once for [transferKey]. Returns true when it was
+     * posted immediately; a deferred terminal is still guaranteed to be delivered.
      * A second call from a retry or a finally block posts nothing.
      */
     fun postTerminalOnce(
@@ -129,20 +141,29 @@ object ReceiverNotifications {
         key: String,
         build: () -> Notification
     ): Boolean {
+        val app = context.applicationContext
+        ensureChannel(app, slot)
+        val terminalId = "${slot.name}:$transferKey"
         synchronized(lock) {
-            val id = "${slot.name}:$transferKey"
-            if (id in terminalKeys) return false
-            val sent = post(context, slot, key, build)
-            // Record the terminal state only after it was actually shown, or when the
-            // exact same notification key was already on screen. A transient failure
-            // must leave the terminal state eligible for a later retry.
-            if (sent || lastKey[slot] == key) {
-                terminalKeys.add(id)
-                while (terminalKeys.size > TERMINAL_HISTORY) {
-                    terminalKeys.remove(terminalKeys.first())
-                }
+            if (terminalId in terminalKeys) return false
+            if (lastKey[slot] == key) {
+                markTerminalLocked(terminalId)
+                return false
             }
-            return sent
+            if (terminalId in pendingTerminals) return false
+            if (!notificationsEnabledLocked(app)) {
+                lastKey.remove(slot)
+                return false
+            }
+            pendingTerminals.add(terminalId)
+            val gate = gates.getOrPut(slot) { NotificationRateGate() }
+            val now = SystemClock.elapsedRealtime()
+            val decision = gate.offer(
+                now,
+                Pending(app, slot, key, build, terminalId),
+                protected = true
+            )
+            return applyDecisionLocked(slot, decision)
         }
     }
 
@@ -168,5 +189,80 @@ object ReceiverNotifications {
     ): Boolean {
         synchronized(lock) { lastKey.remove(slot) }
         return post(context, slot, "resync:$key", build)
+    }
+
+    private fun notificationsEnabledLocked(app: Context): Boolean {
+        val manager = NotificationManagerCompat.from(app)
+        return runCatching { manager.areNotificationsEnabled() }.getOrDefault(true)
+    }
+
+    private fun applyDecisionLocked(
+        slot: Slot,
+        decision: NotificationRateGate.Decision<Pending>
+    ): Boolean {
+        val emitted = decision.emit?.let { deliverLocked(it) } ?: false
+        if (decision.waitMs > 0L) scheduleLocked(slot, decision.waitMs)
+        return emitted
+    }
+
+    private fun deliverLocked(item: Pending): Boolean {
+        val manager = NotificationManagerCompat.from(item.context)
+        if (!notificationsEnabledLocked(item.context)) {
+            lastKey.remove(item.slot)
+            item.terminalId?.let { pendingTerminals.remove(it) }
+            return false
+        }
+        val notification = try {
+            item.build()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not build notification", e)
+            item.terminalId?.let { pendingTerminals.remove(it) }
+            return false
+        }
+        return try {
+            manager.notify(item.slot.id, notification)
+            lastKey[item.slot] = item.key
+            item.terminalId?.let {
+                pendingTerminals.remove(it)
+                markTerminalLocked(it)
+            }
+            true
+        } catch (e: SecurityException) {
+            Log.d(TAG, "Notification permission not granted", e)
+            item.terminalId?.let { pendingTerminals.remove(it) }
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not update notification", e)
+            item.terminalId?.let { pendingTerminals.remove(it) }
+            false
+        }
+    }
+
+    private fun scheduleLocked(slot: Slot, waitMs: Long) {
+        val existing = scheduled[slot]
+        if (existing != null && !existing.isDone) return
+        val delay = waitMs.coerceAtLeast(1L)
+        scheduled[slot] = scheduler.schedule(
+            { drainSlot(slot) },
+            delay,
+            TimeUnit.MILLISECONDS
+        )
+    }
+
+    private fun drainSlot(slot: Slot) {
+        synchronized(lock) {
+            scheduled.remove(slot)
+            val gate = gates[slot] ?: return
+            val decision = gate.poll(SystemClock.elapsedRealtime())
+            if (decision.idle) return
+            applyDecisionLocked(slot, decision)
+        }
+    }
+
+    private fun markTerminalLocked(terminalId: String) {
+        terminalKeys.add(terminalId)
+        while (terminalKeys.size > TERMINAL_HISTORY) {
+            terminalKeys.remove(terminalKeys.first())
+        }
     }
 }
