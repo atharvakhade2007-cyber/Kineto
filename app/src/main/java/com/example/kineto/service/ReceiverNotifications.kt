@@ -228,7 +228,6 @@ object ReceiverNotifications {
             }
             true
         } catch (e: SecurityException) {
-            Log.d(TAG, "Notification permission not granted", e)
             item.terminalId?.let { pendingTerminals.remove(it) }
             false
         } catch (e: Exception) {

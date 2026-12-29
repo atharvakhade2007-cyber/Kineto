@@ -108,13 +108,11 @@ object UpdateChecker {
             }
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
-                Log.d(TAG, "GitHub release check returned HTTP $code")
                 return null
             }
             val body = connection.inputStream.bufferedReader().use(BufferedReader::readText)
             parseRelease(JSONObject(body))
         } catch (e: Exception) {
-            Log.d(TAG, "GitHub release check failed", e)
             null
         } finally {
             runCatching { connection?.disconnect() }
@@ -211,7 +209,6 @@ object UpdateChecker {
             manager.notify(NOTIFICATION_ID, notification)
             true
         } catch (e: SecurityException) {
-            Log.d(TAG, "Notification permission not granted", e)
             false
         } catch (e: Exception) {
             Log.w(TAG, "Could not post update notification", e)

@@ -53,6 +53,7 @@ import com.example.kineto.nearby.NearbyTransferManager
 import com.example.kineto.nearby.NearbyTransferService
 import com.example.kineto.network.LanPeer
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.prefs.resolveDarkTheme
 import com.example.kineto.repository.TransferQueueRepository
 import com.example.kineto.transfer.DirectionalTransferOverlay
 import com.example.kineto.transfer.PortalWarp
@@ -110,12 +111,12 @@ class TapShareActivity : ComponentActivity() {
         })
 
         setContent {
-            val forceDark by AppPreferences.forceDark.collectAsState()
+            val themeMode by AppPreferences.themeMode.collectAsState()
             val queue by TransferQueueRepository.queue.collectAsState()
             val pendingImports by viewModel.pendingImportCount.collectAsState()
             val transfers by NearbyTransferManager.transfers.collectAsState()
             val peer by NearbyTransferManager.tapPeerOffer.collectAsState()
-            KinetoTheme(darkTheme = forceDark || isSystemInDarkTheme()) {
+            KinetoTheme(darkTheme = resolveDarkTheme(themeMode, isSystemInDarkTheme())) {
                 LaunchedEffect(peer) {
                     if (!started && phase.value == TapPhase.WAITING && peer != null) {
                         phase.value = TapPhase.CHOICE

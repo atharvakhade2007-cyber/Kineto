@@ -130,6 +130,8 @@ import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.LanInbox
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.prefs.HTTP_WARNING_TEXT
+import com.example.kineto.prefs.shouldShowHttpWarning
 import com.example.kineto.privacy.PrivacyControls
 import com.example.kineto.service.KinetoServerService
 import com.example.kineto.service.UniversalRefresh
@@ -152,12 +154,8 @@ import com.example.kineto.ui.components.FileTypeMark
 import com.example.kineto.ui.components.GearIcon
 import com.example.kineto.ui.components.GroupedSurface
 import com.example.kineto.ui.components.fileKindFor
-import com.example.kineto.ui.components.glyphColors
 import com.example.kineto.ui.theme.AppMotion
-import com.example.kineto.ui.theme.CobaltHover
-import com.example.kineto.ui.theme.CoolSlate
 import com.example.kineto.ui.theme.LocalGroupedColors
-import com.example.kineto.ui.theme.NavyAccent
 import com.example.kineto.ui.theme.withTabularNumbers
 import com.example.kineto.viewmodel.QueueViewModel
 import com.google.zxing.BarcodeFormat
@@ -288,6 +286,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val sessionPin by viewModel.sessionPin.collectAsState()
     val certFingerprint by AppPreferences.certFingerprint.collectAsState()
     val httpsOn by viewModel.useHttps.collectAsState()
+    val httpWarningSeen by AppPreferences.httpWarningSeen.collectAsState()
     val tlsError by viewModel.tlsError.collectAsState()
     val notifBannerNeeded by NotificationPermissionGate.needsBanner.collectAsState()
     val tlsMessage = tlsError?.takeIf { it.isNotBlank() }
@@ -1013,6 +1012,19 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         )
     }
 
+    if (shouldShowHttpWarning(httpsOn, httpWarningSeen)) {
+        AlertDialog(
+            onDismissRequest = { AppPreferences.setHttpWarningSeen(context) },
+            title = { Text("Using HTTP") },
+            text = { Text(HTTP_WARNING_TEXT) },
+            confirmButton = {
+                TextButton(onClick = { AppPreferences.setHttpWarningSeen(context) }) {
+                    Text("Got it")
+                }
+            }
+        )
+    }
+
     TrustPromptDialog()
     CertRotationDialog()
     NearbyIncomingDialog(nearbyViewModel)
@@ -1086,7 +1098,7 @@ private fun MainHeader(
         ) {
             IncognitoEyeGlyph(
                 slashed = incognito,
-                tint = if (incognito) Color.White else grouped.onPill,
+                tint = if (incognito) grouped.brand else grouped.onPill,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -1204,6 +1216,7 @@ private fun DockedModeSwitcher(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val grouped = LocalGroupedColors.current
     val labels = listOf("Browser", "Nearby Phones")
     val trackShape = RoundedCornerShape(50)
     val squish = remember { Animatable(0f) }
@@ -1224,8 +1237,8 @@ private fun DockedModeSwitcher(
             .padding(horizontal = 16.dp)
             .height(54.dp)
             .clip(trackShape)
-            .background(Color(0xFF1C1C1E))
-            .border(0.5.dp, Color(0xFF2C2C2E), trackShape)
+            .background(grouped.cardSoft)
+            .border(0.5.dp, grouped.hairline, trackShape)
             .padding(4.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -1246,13 +1259,13 @@ private fun DockedModeSwitcher(
                         scaleY = 1f - 0.06f * stretch
                     }
                     .clip(trackShape)
-                    .background(Color.White)
+                    .background(grouped.card)
             )
             Row(modifier = Modifier.fillMaxSize()) {
                 labels.forEachIndexed { index, label ->
                     val active = index == selected
                     val labelColor by animateColorAsState(
-                        targetValue = if (active) Color.Black else Color(0xFF8E8E93),
+                        targetValue = if (active) grouped.brand else grouped.onPill,
                         animationSpec = AppMotion.bouncyColor,
                         label = "segment-label"
                     )
@@ -1371,14 +1384,14 @@ private fun StatusHeroCard(
                         modifier = Modifier
                             .size(6.dp)
                             .background(
-                                if (status.isConnected) Color.White else grouped.onPill,
+                                if (status.isConnected) grouped.success else grouped.onPill,
                                 CircleShape
                             )
                     )
                     Text(
                         text = interfaceLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (running) Color.White else grouped.onPill
+                        color = if (running) grouped.success else grouped.onPill
                     )
                     status.ipAddress?.let { ip ->
                         Text(
@@ -1449,7 +1462,7 @@ private fun StatusHeroCard(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(grouped.cardSoft)
-                        .border(1.dp, Color(0xFF27272A), CircleShape)
+                        .border(1.dp, grouped.hairline, CircleShape)
                         .pressBounce(pinInteraction, pressedScale = 0.95f)
                         .clickable(
                             interactionSource = pinInteraction,
@@ -1469,7 +1482,7 @@ private fun StatusHeroCard(
                         text = pin,
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = FontFamily.Monospace,
-                        color = Color.White
+                        color = grouped.ink
                     )
                     Text(
                         text = "Copy",
@@ -1545,7 +1558,7 @@ private fun ShareLinkPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
         modifier = modifier
             .clip(CircleShape)
             .background(grouped.cardSoft)
-            .border(1.dp, Color(0xFF27272A), CircleShape)
+            .border(1.dp, grouped.hairline, CircleShape)
             .pressBounce(interaction, pressedScale = 0.97f)
             .clickable(
                 interactionSource = interaction,
@@ -1558,7 +1571,7 @@ private fun ShareLinkPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
         Text(
             text = "Share link",
             style = MaterialTheme.typography.labelLarge,
-            color = Color.White
+            color = grouped.ink
         )
     }
 }
@@ -1566,11 +1579,12 @@ private fun ShareLinkPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
 /** High-contrast solid white Stop control, matching the old primary Share pill. */
 @Composable
 private fun StopServerPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val grouped = LocalGroupedColors.current
     val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .background(Color.White)
+            .background(grouped.brand)
             .pressBounce(interaction, pressedScale = 0.97f)
             .clickable(
                 interactionSource = interaction,
@@ -1584,12 +1598,12 @@ private fun StopServerPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .size(8.dp)
-                .background(Color.Black, RoundedCornerShape(2.dp))
+                .background(grouped.onBrand, RoundedCornerShape(2.dp))
         )
         Text(
             text = "Stop",
             style = MaterialTheme.typography.labelLarge,
-            color = Color.Black
+            color = grouped.onBrand
         )
     }
 }
@@ -1598,6 +1612,7 @@ private fun StopServerPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
 @Composable
 private fun ServerHeartbeat(running: Boolean) {
     val idleColor = LocalGroupedColors.current.onPill
+    val liveColor = LocalGroupedColors.current.success
     if (!running) {
         Canvas(Modifier.size(18.dp)) {
             drawCircle(
@@ -1618,12 +1633,12 @@ private fun ServerHeartbeat(running: Boolean) {
         val center = Offset(size.width / 2f, size.height / 2f)
         val dot = size.minDimension * 0.16f
         drawCircle(
-            color = Color.White.copy(alpha = (1f - phase) * 0.45f),
+            color = liveColor.copy(alpha = (1f - phase) * 0.45f),
             radius = dot + size.minDimension * 0.28f * phase,
             center = center,
             style = Stroke(width = 1.4.dp.toPx())
         )
-        drawCircle(color = Color.White, radius = dot, center = center)
+        drawCircle(color = liveColor, radius = dot, center = center)
     }
 }
 
@@ -1686,7 +1701,7 @@ private fun ClipboardCard(
                 Text(
                     text = status,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (state.text.isNotBlank()) Color.White else grouped.onPill,
+                    color = if (state.text.isNotBlank()) grouped.ink else grouped.onPill,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1845,14 +1860,14 @@ private fun ScratchpadCard(
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
-                                    .background(Color.White, CircleShape)
+                                    .background(grouped.brand, CircleShape)
                             )
                         }
                     }
                     Text(
                         text = status,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (hasText) Color.White else grouped.onPill
+                        color = if (hasText) grouped.ink else grouped.onPill
                     )
                 }
 
@@ -2043,7 +2058,7 @@ private fun ActiveTransfersCard(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(3.dp),
-                                    color = Color.White,
+                                    color = grouped.brand,
                                     trackColor = grouped.hairline
                                 )
                             } else {
@@ -2131,7 +2146,7 @@ private fun QueuedItemRow(
                 mimeType = item.mimeType,
                 fileName = item.fileName,
                 corner = 10.dp,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(44.dp),
                 onClick = onPreview
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -2189,7 +2204,7 @@ private fun QueuedItemRow(
             val removeInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(grouped.cardSoft)
                     .pressBounce(removeInteraction, pressedScale = 0.85f)

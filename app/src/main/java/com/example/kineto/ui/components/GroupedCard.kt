@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.sp
 import com.example.kineto.ui.theme.LocalGroupedColors
 
 /**
- * Apple-style grouped card: a flat #111111 block with generous corner radius, no
- * outline and no shadow. Rows inside separate with 0.5 dp hairlines.
+ * Flat grouped card: one surface colour with 18 dp padding, 20 dp corners, no outline
+ * and no shadow. Rows inside separate with hairlines.
  */
 @Composable
 fun GroupedCard(
@@ -36,7 +36,7 @@ fun GroupedCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(spacing),
             content = content
         )
@@ -55,17 +55,3 @@ fun GroupedSurface(modifier: Modifier = Modifier, content: @Composable () -> Uni
     )
 }
 
-/** Quiet grey section header above a grouped Apple block. */
-@Composable
-fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text.uppercase(),
-        modifier = modifier,
-        style = MaterialTheme.typography.labelSmall.copy(
-            letterSpacing = 0.8.sp,
-            fontWeight = FontWeight.SemiBold
-        ),
-        color = LocalGroupedColors.current.onPill,
-        textAlign = TextAlign.Start
-    )
-}

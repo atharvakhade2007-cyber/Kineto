@@ -1,6 +1,5 @@
 package com.example.kineto.service
 
-import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,7 +114,6 @@ class TlsRelay(
         serverSocket = server
 
         acceptJob = scope.launch(Dispatchers.IO) {
-            Log.d(TAG, "TLS relay listening on $listenPort")
             while (isActive) {
                 val client = try {
                     server.accept()
@@ -128,7 +126,6 @@ class TlsRelay(
                     try {
                         handle(client)
                     } catch (e: Exception) {
-                        Log.d(TAG, "TLS connection closed", e)
                     } finally {
                         open.remove(client)
                         runCatching { client.close() }

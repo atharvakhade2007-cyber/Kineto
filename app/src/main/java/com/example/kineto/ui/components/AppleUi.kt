@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -95,20 +96,20 @@ fun MonoSwitch(
     var lastToggleAt by remember { mutableStateOf(0L) }
 
     val trackColor by animateColorAsState(
-        targetValue = if (checked) Color.White else grouped.cardSoft,
+        targetValue = if (checked) grouped.brand else grouped.cardSoft,
         animationSpec = tween(durationMillis = 180),
         label = "mono-switch-track"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (checked) Color.Transparent else Color(0xFF48484A),
+        targetValue = if (checked) grouped.brand else grouped.hairline,
         animationSpec = tween(durationMillis = 180),
         label = "mono-switch-border"
     )
     val thumbColor by animateColorAsState(
         targetValue = when {
-            !enabled -> Color(0xFF636366)
-            checked -> Color.Black
-            else -> grouped.onPill
+            !enabled -> grouped.inkMuted
+            checked -> grouped.onBrand
+            else -> grouped.inkSecondary
         },
         animationSpec = tween(durationMillis = 180),
         label = "mono-switch-thumb"
@@ -124,7 +125,7 @@ fun MonoSwitch(
         modifier = modifier
             .size(width = 46.dp, height = 28.dp)
             .clip(CircleShape)
-            .background(if (enabled) trackColor else Color(0xFF2C2C2E))
+            .background(if (enabled) trackColor else grouped.cardSoft)
             .border(1.dp, borderColor, CircleShape)
             .toggleable(
                 value = checked,
@@ -150,7 +151,7 @@ fun MonoSwitch(
     }
 }
 
-/** Inverted white pill: the one primary action on a screen. */
+/** Accent pill: the one primary action on a screen. */
 @Composable
 fun PillButton(
     text: String,
@@ -172,12 +173,14 @@ fun PillButton(
             vertical = if (compact) 8.dp else 12.dp
         ),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (tonal) grouped.cardSoft else Color.White,
-            contentColor = if (tonal) Color.White else Color.Black,
-            disabledContainerColor = if (tonal) grouped.cardSoft else Color(0xFF2C2C2E),
+            containerColor = if (tonal) grouped.cardSoft else grouped.brand,
+            contentColor = if (tonal) grouped.ink else grouped.onBrand,
+            disabledContainerColor = grouped.cardSoft,
             disabledContentColor = grouped.onPill
         ),
-        modifier = modifier.pressBounce(interaction, pressedScale = 0.96f)
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .pressBounce(interaction, pressedScale = 0.96f)
     ) {
         Text(text = text, style = MaterialTheme.typography.labelLarge)
     }
@@ -196,6 +199,7 @@ fun TonalPill(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
             .clip(CircleShape)
             .background(grouped.cardSoft)
             .pressBounce(interaction, pressedScale = 0.95f)
@@ -214,7 +218,7 @@ fun TonalPill(
         Text(
             text = text,
             style = MaterialTheme.typography.labelLarge,
-            color = if (enabled) Color.White else grouped.onPill
+            color = if (enabled) grouped.ink else grouped.onPill
         )
     }
 }
@@ -232,6 +236,7 @@ fun RowAction(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
             .clip(CircleShape)
             .pressBounce(interaction, pressedScale = 0.92f)
             .clickable(
@@ -248,26 +253,14 @@ fun RowAction(
             style = MaterialTheme.typography.labelLarge,
             color = when {
                 !enabled -> grouped.onPill
-                danger -> Color(0xFFFFFFFF)
-                else -> Color(0xFFFFFFFF)
+                danger -> grouped.danger
+                else -> grouped.brand
             }
         )
     }
 }
 
-/** Status dot: white when active, grey when idle. */
-@Composable
-fun StatusDot(active: Boolean, modifier: Modifier = Modifier, size: Dp = 8.dp) {
-    val grouped = LocalGroupedColors.current
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(if (active) Color.White else grouped.onPill)
-    )
-}
-
-/** A grouped Apple section: #111111 rounded block, optional eyebrow header above it. */
+/** A grouped section: one flat card with hairline rows, optional eyebrow header above it. */
 @Composable
 fun GroupSection(
     title: String? = null,
@@ -312,7 +305,7 @@ fun GroupSection(
 }
 
 /** Standard row padding inside a grouped card. */
-val AppleRowPadding = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+val AppleRowPadding = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
 
 /** Icon-only round action button with rubber press feedback. */
 @Composable
@@ -324,6 +317,7 @@ fun CircleIconButton(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
             .clip(CircleShape)
             .pressBounce(interaction, pressedScale = 0.88f)
             .clickable(
@@ -346,7 +340,7 @@ fun AppleRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content
     )

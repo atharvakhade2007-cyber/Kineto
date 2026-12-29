@@ -1326,11 +1326,11 @@ fun NearbyHome(
         // no motion. It is intentionally outside the Remove sharing animations toggle.
         ModalBottomSheet(
             onDismissRequest = { showTapSheet = false },
-            containerColor = Color(0xFF121214),
+            containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             modifier = Modifier.border(
-                1.dp,
-                Color(0xFF27272A),
+                0.5.dp,
+                MaterialTheme.colorScheme.outlineVariant,
                 RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
             )
         ) {

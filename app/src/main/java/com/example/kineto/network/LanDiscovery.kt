@@ -86,7 +86,6 @@ object LanDiscovery {
                 }
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Could not read local addresses", e)
         }
         return result
     }
@@ -128,7 +127,6 @@ object LanDiscovery {
         try {
             if (lock.isHeld) lock.release()
         } catch (e: Exception) {
-            Log.d(TAG, "Could not release multicast lock", e)
         }
     }
 
@@ -186,7 +184,6 @@ object LanDiscovery {
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
-                Log.d(TAG, "Advertising as ${info.serviceName} on port $port")
             }
 
             override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
@@ -228,7 +225,6 @@ object LanDiscovery {
                     (service as? NsdManager)?.unregisterService(listener)
                 }
             } catch (e: Exception) {
-                Log.d(TAG, "Could not stop advertising", e)
             }
         }
         releaseLockIfIdle()
@@ -312,7 +308,6 @@ object LanDiscovery {
                 (appContextRef?.getSystemService(Context.NSD_SERVICE) as? NsdManager)
                     ?.stopServiceDiscovery(listener)
             } catch (e: Exception) {
-                Log.d(TAG, "Could not stop discovery", e)
             }
         }
         discovererNsd = null
@@ -350,7 +345,6 @@ object LanDiscovery {
                     val port = udpPeer?.port ?: info.port
                     // Drop our own record: same instance ID or one of our own IP addresses.
                     if (isSelfPeer(remoteInstanceId, host)) {
-                        Log.d(TAG, "Skipped self record ${info.serviceName}")
                         resolving = false
                         pump()
                         return
@@ -378,7 +372,6 @@ object LanDiscovery {
         try {
             nsd.resolveService(next, listener)
         } catch (e: Exception) {
-            Log.d(TAG, "Could not resolve ${next.serviceName}", e)
             resolving = false
         }
     }
@@ -407,7 +400,6 @@ object LanDiscovery {
                 udpRunning = true
                 startReceiver(socket)
                 startBeaconLoop(socket)
-                Log.d(TAG, "UDP discovery on 0.0.0.0:$DISCOVERY_PORT")
             } catch (e: Exception) {
                 Log.w(TAG, "Could not open UDP discovery socket", e)
                 runCatching { udpSocket?.close() }
@@ -438,7 +430,6 @@ object LanDiscovery {
                     handleBeacon(packet)
                 } catch (e: Exception) {
                     if (!udpRunning || udpSocket !== socket) break
-                    Log.d(TAG, "UDP receive failed: ${e.message}")
                 }
             }
         }, "kineto-lan-rx").start()
@@ -451,7 +442,6 @@ object LanDiscovery {
                     sendBeaconToAll(socket)
                     prunePeers()
                 } catch (e: Exception) {
-                    Log.d(TAG, "UDP beacon failed: ${e.message}")
                 }
                 try {
                     Thread.sleep(BEACON_INTERVAL_MS)
@@ -521,7 +511,6 @@ object LanDiscovery {
             try {
                 socket.send(DatagramPacket(data, data.size, target, DISCOVERY_PORT))
             } catch (e: Exception) {
-                Log.d(TAG, "Beacon to ${target.hostAddress} failed: ${e.message}")
             }
         }
     }
@@ -532,7 +521,6 @@ object LanDiscovery {
         try {
             socket.send(DatagramPacket(data, data.size, address, DISCOVERY_PORT))
         } catch (e: Exception) {
-            Log.d(TAG, "Reply beacon to ${address.hostAddress} failed: ${e.message}")
         }
     }
 
@@ -561,7 +549,6 @@ object LanDiscovery {
                 }
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Could not list beacon targets", e)
         }
         runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
         return targets

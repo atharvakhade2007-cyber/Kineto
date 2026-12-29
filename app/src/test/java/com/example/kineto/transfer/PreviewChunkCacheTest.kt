@@ -92,6 +92,30 @@ class PreviewChunkCacheTest {
     }
 
     @Test
+    fun seekPastReceivedBytesWaitsForTheTargetChunkInsteadOfFailing() {
+        // 2000 bytes in 500 byte chunks; only the first chunk has arrived from the PC.
+        val cache = PreviewChunkCache(totalBytes = 2000L, chunkSize = 500, maxCachedBytes = 1000L)
+        assertTrue(cache.put(0L, ByteArray(500) { 1 }))
+        // A 75% seek is past the bytes we have, and inside the file.
+        val seek = 1500L
+        val needed = cache.readAheadIndices(seek, PreviewChunkCache.DEFAULT_READ_AHEAD_BYTES)
+        assertEquals(listOf(3L), needed)
+        // The target chunk is not here yet: the stream buffers and does not 416.
+        assertFalse(cache.contains(3L))
+        assertNull(cache.get(3L))
+        // Once the chunk arrives, playback resumes from the exact seek offset.
+        val target = ByteArray(500) { 7 }
+        assertTrue(cache.put(3L, target))
+        assertTrue(cache.contains(3L))
+        val offsetInChunk = (seek - cache.chunkStart(3L)).toInt()
+        assertEquals(0, offsetInChunk)
+        assertArrayEquals(target, cache.get(3L))
+        // Only a position at or past the end is truly out of bounds.
+        assertTrue(cache.readAheadIndices(2000L, 4L * 1024).isEmpty())
+        assertTrue(cache.readAheadIndices(2001L, 4L * 1024).isEmpty())
+    }
+
+    @Test
     fun cacheOnlyHoldsBoundedMemoryAcrossManyChunks() {
         val cache = PreviewChunkCache(
             totalBytes = 100L * 1024 * 1024,

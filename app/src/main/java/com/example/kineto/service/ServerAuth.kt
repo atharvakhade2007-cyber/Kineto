@@ -197,14 +197,12 @@ object ServerAuth {
         val removed = sessions.entries.removeAll { entry ->
             entry.value.mode == MODE_TRUSTED && entry.key !in storedHashes
         }
-        if (removed) Log.d(TAG, "Dropped stale trusted browser sessions")
     }
 
     /** Revokes every token, in memory and on disk. */
     fun revokeAll(context: Context) {
         sessions.clear()
         AppPreferences.clearTrustedTokens(context)
-        Log.d(TAG, "Revoked all browser sessions")
     }
 
     /** Revokes every non-remembered token; called when the server stops. */
@@ -216,7 +214,6 @@ object ServerAuth {
     fun revokeGuests() {
         val before = sessions.size
         sessions.entries.removeAll { it.value.mode == MODE_GUEST }
-        Log.d(TAG, "Revoked ${before - sessions.size} guest sessions")
     }
 
     /** Drops tokens for one device id, used when a trusted device is removed. */

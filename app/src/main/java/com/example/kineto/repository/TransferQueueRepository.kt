@@ -627,9 +627,7 @@ object TransferQueueRepository {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         } catch (e: SecurityException) {
-            Log.d(TAG, "Provider does not allow persistable access for $uri")
         } catch (e: Exception) {
-            Log.d(TAG, "Could not persist access for $uri", e)
         }
     }
 
@@ -648,7 +646,6 @@ object TransferQueueRepository {
                 } catch (e: SecurityException) {
                     // The provider never granted a persistable permission.
                 } catch (e: Exception) {
-                    Log.d(TAG, "Could not release access for $uri", e)
                 }
             }
             OutboxStore.delete(ctx, uri)
@@ -852,7 +849,6 @@ object TransferQueueRepository {
         return try {
             context.contentResolver.openInputStream(uri)?.use { true } ?: false
         } catch (e: Exception) {
-            Log.d(TAG, "Queue item is no longer readable: $uri")
             false
         }
     }

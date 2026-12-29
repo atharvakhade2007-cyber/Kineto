@@ -232,7 +232,6 @@ object NearbyFileStore {
             }
             if (duplicate != null) {
                 runCatching { resolver.delete(pending, null, null) }
-                Log.d(TAG, "Skipped identical copy of $duplicate")
                 return SaveResult(null, duplicateOf = duplicate, sizeBytes = written.bytes)
             }
         }
@@ -607,7 +606,6 @@ object NearbyFileStore {
                 if (taken.isNotEmpty()) break
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Could not list $relativePath for duplicate names", e)
             return name
         }
         if (name !in taken) return name

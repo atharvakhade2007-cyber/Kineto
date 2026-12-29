@@ -5,135 +5,109 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// ------------------------------------------------------------------ OLED monochrome
+// ------------------------------------------------------------------ accent
 
-/**
- * Kineto palette: true OLED black canvas, Apple iOS dark-mode grouped surfaces, one
- * white ink for actions and strict monochrome greys for everything else.
- *
- * Old token names stay so untouched code keeps compiling; every value is monochrome.
- */
+/** The one accent: primary actions, focus rings and active text. Matches the PC page. */
+val CopperAccentDark = Color(0xFFE07A5F)
+val CopperAccentLight = Color(0xFFB4532F)
+val OnCopperDark = Color(0xFF1A0D08)
+val OnCopperLight = Color(0xFFFFFFFF)
 
-/** True OLED black: the page canvas. */
-val MidnightNavy = Color(0xFF000000)
+// ------------------------------------------------------------------ dark (OLED)
 
-/** Grouped card surface on the black canvas. */
-val NavySurface = Color(0xFF111111)
+val DarkCanvas = Color(0xFF000000)
+val DarkSurface = Color(0xFF0E0E0E)
+val DarkRaised = Color(0xFF161616)
+val DarkPressed = Color(0xFF1F1F1F)
+val DarkHairline = Color(0xFF262626)
+val DarkInk = Color(0xFFFFFFFF)
+val DarkInkSecondary = Color(0xFFA3A3A3)
+val DarkInkMuted = Color(0xFF6B6B6B)
 
-/** Raised surface for inputs, tracks, chips and hairline rows. */
-val NavyAccent = Color(0xFF1C1C1E)
+// ------------------------------------------------------------------ light
 
-/** Monochrome secondary ink (legacy name kept for callers). */
-val CobaltBlue = Color(0xFF8E8E93)
+val LightCanvas = Color(0xFFFFFFFF)
+val LightSurface = Color(0xFFF5F5F5)
+val LightRaised = Color(0xFFEBEBEB)
+val LightPressed = Color(0xFFDEDEDE)
+val LightHairline = Color(0xFFE3E3E3)
+val LightInk = Color(0xFF000000)
+val LightInkSecondary = Color(0xFF5C5C5C)
+val LightInkMuted = Color(0xFF9A9A9A)
 
-/** The single primary action colour: pure white. */
-val CobaltHover = Color(0xFFFFFFFF)
+// ------------------------------------------------------------------ status
 
-/** Primary text and marks. */
-val IceWhite = Color(0xFFFFFFFF)
+val DoneGreenDark = Color(0xFF4ADE80)
+val FailedRedDark = Color(0xFFF87171)
+val WaitingAmberDark = Color(0xFFFBBF24)
+val DoneGreenLight = Color(0xFF15803D)
+val FailedRedLight = Color(0xFFB91C1C)
+val WaitingAmberLight = Color(0xFFB45309)
 
-/** iOS secondary label grey. */
-val CoolSlate = Color(0xFF8E8E93)
+// ------------------------------------------------------------------ schemes
 
-/** Hairline divider. */
-val SubtleBorder = Color(0xFF2C2C2E)
-
-/** Neutral highlights. */
-val OrigamiLight = Color(0xFFFFFFFF)
-val OrigamiMid = Color(0xFF2C2C2E)
-
-/** Completion ink, kept monochrome. */
-val FoldTeal = Color(0xFFFFFFFF)
-
-/** Ink used on top of the white primary pill. */
-val AccentInk = Color(0xFF000000)
-
-// ---------------------------------------------------------------- app tokens
-
-/** OLED page canvas. */
-val OledBlack = Color(0xFF000000)
-
-/** Grouped surface. */
-val AppleSurface = Color(0xFF111111)
-
-/** Raised grouped surface: inputs, chips, pressed rows. */
-val AppleSurfaceRaised = Color(0xFF1C1C1E)
-
-/** 0.5 dp divider. */
-val AppleHairline = Color(0xFF2C2C2E)
-
-/** Secondary label grey. */
-val AppleSecondary = Color(0xFF8E8E93)
-
-// ---------------------------------------------------------------- schemes
-
-/**
- * Both schemes are the same OLED monochrome palette: the app always reads as Apple
- * dark mode, so the old navy and cyan can never leak back.
- */
-private val MonochromeDark = darkColorScheme(
-    primary = CobaltHover,
-    onPrimary = AccentInk,
-    primaryContainer = AppleSurfaceRaised,
-    onPrimaryContainer = IceWhite,
-    secondary = AppleSecondary,
-    onSecondary = AccentInk,
-    secondaryContainer = AppleSurfaceRaised,
-    onSecondaryContainer = IceWhite,
-    tertiary = IceWhite,
-    onTertiary = AccentInk,
-    tertiaryContainer = AppleSurfaceRaised,
-    onTertiaryContainer = IceWhite,
-    background = OledBlack,
-    onBackground = IceWhite,
-    surface = AppleSurface,
-    onSurface = IceWhite,
-    surfaceVariant = AppleSurfaceRaised,
-    onSurfaceVariant = CoolSlate,
-    outline = AppleHairline,
-    outlineVariant = AppleHairline,
-    error = Color(0xFFFFFFFF),
-    onError = Color(0xFF000000),
-    errorContainer = AppleSurfaceRaised,
-    onErrorContainer = Color(0xFFFFFFFF),
-    scrim = Color(0xFF000000)
+private val KinetoDarkScheme = darkColorScheme(
+    primary = CopperAccentDark,
+    onPrimary = OnCopperDark,
+    primaryContainer = DarkRaised,
+    onPrimaryContainer = DarkInk,
+    secondary = DarkInkSecondary,
+    onSecondary = DarkCanvas,
+    secondaryContainer = DarkRaised,
+    onSecondaryContainer = DarkInk,
+    tertiary = CopperAccentDark,
+    onTertiary = OnCopperDark,
+    tertiaryContainer = DarkRaised,
+    onTertiaryContainer = DarkInk,
+    background = DarkCanvas,
+    onBackground = DarkInk,
+    surface = DarkSurface,
+    onSurface = DarkInk,
+    surfaceVariant = DarkRaised,
+    onSurfaceVariant = DarkInkSecondary,
+    outline = DarkHairline,
+    outlineVariant = DarkHairline,
+    error = FailedRedDark,
+    onError = DarkCanvas,
+    errorContainer = DarkRaised,
+    onErrorContainer = FailedRedDark,
+    scrim = DarkCanvas
 )
 
-val KinetoDarkColorScheme = MonochromeDark
-
-val KinetoLightColorScheme = lightColorScheme(
-    primary = AccentInk,
-    onPrimary = IceWhite,
-    primaryContainer = Color(0xFFE5E5EA),
-    onPrimaryContainer = AccentInk,
-    secondary = AccentInk,
-    onSecondary = IceWhite,
-    secondaryContainer = Color(0xFFE5E5EA),
-    onSecondaryContainer = AccentInk,
-    tertiary = AccentInk,
-    onTertiary = IceWhite,
-    tertiaryContainer = Color(0xFFE5E5EA),
-    onTertiaryContainer = AccentInk,
-    background = Color(0xFFF2F2F7),
-    onBackground = AccentInk,
-    surface = Color(0xFFFFFFFF),
-    onSurface = AccentInk,
-    surfaceVariant = Color(0xFFE5E5EA),
-    onSurfaceVariant = Color(0xFF6C6C70),
-    outline = Color(0xFFC7C7CC),
-    outlineVariant = Color(0xFFD1D1D6),
-    error = Color(0xFF000000),
-    onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFE5E5EA),
-    onErrorContainer = Color(0xFF000000),
-    scrim = Color(0xFF000000)
+private val KinetoLightScheme = lightColorScheme(
+    primary = CopperAccentLight,
+    onPrimary = OnCopperLight,
+    primaryContainer = LightRaised,
+    onPrimaryContainer = LightInk,
+    secondary = LightInkSecondary,
+    onSecondary = LightCanvas,
+    secondaryContainer = LightRaised,
+    onSecondaryContainer = LightInk,
+    tertiary = CopperAccentLight,
+    onTertiary = OnCopperLight,
+    tertiaryContainer = LightRaised,
+    onTertiaryContainer = LightInk,
+    background = LightCanvas,
+    onBackground = LightInk,
+    surface = LightSurface,
+    onSurface = LightInk,
+    surfaceVariant = LightRaised,
+    onSurfaceVariant = LightInkSecondary,
+    outline = LightHairline,
+    outlineVariant = LightHairline,
+    error = FailedRedLight,
+    onError = LightCanvas,
+    errorContainer = LightRaised,
+    onErrorContainer = FailedRedLight,
+    scrim = LightCanvas
 )
+
+val KinetoDarkColorScheme = KinetoDarkScheme
+val KinetoLightColorScheme = KinetoLightScheme
 
 // ---------------------------------------------------------------- transfer glow
 
-/**
- * Accents for the transfer animation. Strictly monochrome: white wave on charcoal.
- */
+/** Colours for the transfer animation, in the same monochrome plus copper system. */
 data class TransferGlowColors(
     val wave: Color,
     val waveSecondary: Color,
@@ -143,14 +117,20 @@ data class TransferGlowColors(
 )
 
 private val DarkGlow = TransferGlowColors(
-    wave = Color(0xFFFFFFFF),
-    waveSecondary = Color(0xFF8E8E93),
-    success = Color(0xFFFFFFFF),
-    shockwave = Color(0xFFFFFFFF).copy(alpha = 0.35f),
-    capsuleScrim = Color(0xF21C1C1E)
+    wave = CopperAccentDark,
+    waveSecondary = DarkInkSecondary,
+    success = DoneGreenDark,
+    shockwave = CopperAccentDark.copy(alpha = 0.35f),
+    capsuleScrim = Color(0xF20E0E0E)
 )
 
-private val LightGlow = DarkGlow
+private val LightGlow = TransferGlowColors(
+    wave = CopperAccentLight,
+    waveSecondary = LightInkSecondary,
+    success = DoneGreenLight,
+    shockwave = CopperAccentLight.copy(alpha = 0.28f),
+    capsuleScrim = Color(0xF2FFFFFF)
+)
 
 internal fun transferGlowColors(darkTheme: Boolean): TransferGlowColors =
     if (darkTheme) DarkGlow else LightGlow
@@ -160,42 +140,67 @@ val LocalTransferGlowColors = staticCompositionLocalOf { DarkGlow }
 // ---------------------------------------------------------------- grouped surfaces
 
 /**
- * Tonal grouped surfaces: OLED black page, #111111 cards, #1C1C1E raised tone, 0.5 dp
- * hairline and a single white ink for primary actions.
+ * Semantic palette shared by every screen. Both themes come from one token set:
+ * canvas, card, raised, pressed, hairline, three ink levels, accent and status.
  */
 data class GroupedColors(
     val page: Color,
     val card: Color,
     val cardSoft: Color,
+    val pressed: Color,
     val hairline: Color,
     val brand: Color,
     val brandSoft: Color,
+    val onBrand: Color,
+    val ink: Color,
+    val inkSecondary: Color,
+    val inkMuted: Color,
     val success: Color,
     val warning: Color,
+    val danger: Color,
     val pill: Color,
     val onPill: Color
 )
 
-private fun monochromeGrouped(): GroupedColors = GroupedColors(
-    page = OledBlack,
-    card = AppleSurface,
-    cardSoft = AppleSurfaceRaised,
-    hairline = AppleHairline,
-    brand = Color(0xFFFFFFFF),
-    brandSoft = Color(0xFFFFFFFF).copy(alpha = 0.12f),
-    success = Color(0xFFFFFFFF),
-    warning = AppleSecondary,
-    pill = AppleSurfaceRaised,
-    onPill = AppleSecondary
+private fun darkGrouped(): GroupedColors = GroupedColors(
+    page = DarkCanvas,
+    card = DarkSurface,
+    cardSoft = DarkRaised,
+    pressed = DarkPressed,
+    hairline = DarkHairline,
+    brand = CopperAccentDark,
+    brandSoft = CopperAccentDark.copy(alpha = 0.16f),
+    onBrand = OnCopperDark,
+    ink = DarkInk,
+    inkSecondary = DarkInkSecondary,
+    inkMuted = DarkInkMuted,
+    success = DoneGreenDark,
+    warning = WaitingAmberDark,
+    danger = FailedRedDark,
+    pill = DarkRaised,
+    onPill = DarkInkSecondary
 )
 
-internal fun groupedColors(
-    surface: Color,
-    outlineVariant: Color,
-    primary: Color,
-    darkTheme: Boolean
-): GroupedColors = monochromeGrouped()
+private fun lightGrouped(): GroupedColors = GroupedColors(
+    page = LightCanvas,
+    card = LightSurface,
+    cardSoft = LightRaised,
+    pressed = LightPressed,
+    hairline = LightHairline,
+    brand = CopperAccentLight,
+    brandSoft = CopperAccentLight.copy(alpha = 0.14f),
+    onBrand = OnCopperLight,
+    ink = LightInk,
+    inkSecondary = LightInkSecondary,
+    inkMuted = LightInkMuted,
+    success = DoneGreenLight,
+    warning = WaitingAmberLight,
+    danger = FailedRedLight,
+    pill = LightRaised,
+    onPill = LightInkSecondary
+)
 
-val LocalGroupedColors = staticCompositionLocalOf {
-    monochromeGrouped()
-}
+internal fun groupedColors(darkTheme: Boolean): GroupedColors =
+    if (darkTheme) darkGrouped() else lightGrouped()
+
+val LocalGroupedColors = staticCompositionLocalOf { darkGrouped() }

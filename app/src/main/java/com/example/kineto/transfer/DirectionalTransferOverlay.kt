@@ -155,8 +155,8 @@ object PortalWarp {
     }
 }
 
-private val PortalNavy = Color(0xFF000000)
-private val PortalCobalt = Color(0xFF8E8E93)
+private val PortalBase = Color(0xFF000000)
+private val PortalGrey = Color(0xFF8E8E93)
 private val PortalCyan = Color(0xFFFFFFFF)
 private val PortalCardTop = Color(0xFF1C1C1E)
 private val PortalCardBottom = Color(0xFF111111)
@@ -484,9 +484,9 @@ private fun DrawScope.drawPortalWarp(
     val rx = lerpF(baseRadius, barHalfWidth * open, morph).coerceAtLeast(0f)
     val ry = lerpF(baseRadius, barHalfHeight * open, morph).coerceAtLeast(0f)
 
-    // Subtle midnight scrim that fades out as the portal closes into the pill.
+    // Subtle base scrim that fades out as the portal closes into the pill.
     if (open > 0.002f && close < 1f) {
-        drawRect(PortalNavy.copy(alpha = 0.22f * open * (1f - close)))
+        drawRect(PortalBase.copy(alpha = 0.22f * open * (1f - close)))
     }
     if (alpha <= 0.002f || rx <= 0.5f || ry <= 0.5f) return
 
@@ -499,7 +499,7 @@ private fun DrawScope.drawPortalWarp(
         brush = Brush.radialGradient(
             colors = listOf(
                 PortalCyan.copy(alpha = (0.34f + 0.30f * flash) * alpha),
-                PortalCobalt.copy(alpha = 0.16f * alpha),
+                PortalGrey.copy(alpha = 0.16f * alpha),
                 Color.Transparent
             ),
             center = center,
@@ -522,13 +522,13 @@ private fun DrawScope.drawPortalWarp(
         )
     }
 
-    // Dark circular maw with a cobalt-to-cyan inner rim; it becomes the progress bar.
+    // Dark circular maw with a grey-to-white inner rim; it becomes the progress bar.
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
                 Color(0xFF030816),
                 Color(0xFF07112B),
-                PortalNavy
+                PortalBase
             ),
             center = center,
             radius = maxOf(rx, ry)
@@ -540,7 +540,7 @@ private fun DrawScope.drawPortalWarp(
         brush = Brush.radialGradient(
             colors = listOf(
                 Color.Transparent,
-                PortalCobalt.copy(alpha = 0.24f * alpha),
+                PortalGrey.copy(alpha = 0.24f * alpha),
                 PortalCyan.copy(alpha = 0.58f * alpha)
             ),
             center = center,
@@ -592,12 +592,12 @@ private fun DrawScope.drawPortalWarp(
         }
     }
 
-    // Glowing rim: bright cyan head and tapering cobalt tail, rotating once.
+    // Glowing rim: bright white head and tapering grey tail, rotating once.
     val ringWidth = (5.5.dp.toPx() + 2.5.dp.toPx() * flash) * open * (1f - morph * 0.35f)
     if (ringWidth > 0.4f) {
         val glow = ringWidth * 0.85f
         drawOval(
-            color = PortalCobalt.copy(alpha = 0.32f * alpha),
+            color = PortalGrey.copy(alpha = 0.32f * alpha),
             topLeft = Offset(center.x - rx - glow, center.y - ry - glow),
             size = Size((rx + glow) * 2f, (ry + glow) * 2f),
             style = Stroke(width = ringWidth * 1.9f)
@@ -608,11 +608,11 @@ private fun DrawScope.drawPortalWarp(
             drawOval(
                 brush = Brush.sweepGradient(
                     colors = listOf(
-                        PortalCobalt.copy(alpha = 0.55f * alpha),
+                        PortalGrey.copy(alpha = 0.55f * alpha),
                         PortalCyan.copy(alpha = 0.95f * alpha),
                         Color.White.copy(alpha = (0.80f + 0.20f * flash) * alpha),
                         PortalCyan.copy(alpha = 0.90f * alpha),
-                        PortalCobalt.copy(alpha = 0.55f * alpha)
+                        PortalGrey.copy(alpha = 0.55f * alpha)
                     ),
                     center = center
                 ),
@@ -753,7 +753,7 @@ private fun DrawScope.drawPortalCards(
     }
 }
 
-/** One rounded-rectangle file silhouette with cyan rim-light and a file badge icon. */
+/** One rounded-rectangle file silhouette with a white rim-light and a file badge icon. */
 private fun DrawScope.drawFileCard(
     widthPx: Float,
     heightPx: Float,
@@ -768,7 +768,7 @@ private fun DrawScope.drawFileCard(
     fun tint(color: Color, alpha: Float): Color =
         color.copy(alpha = (color.alpha * alpha * face).coerceIn(0f, 1f))
 
-    // Soft cyan rim halo around the card.
+    // Soft white rim halo around the card.
     drawRoundRect(
         color = tint(PortalCyan, 0.13f + 0.20f * glow),
         topLeft = Offset(-halfW - 4.dp.toPx(), -halfH - 4.dp.toPx()),
@@ -795,7 +795,7 @@ private fun DrawScope.drawFileCard(
             colors = listOf(
                 tint(PortalCyan, 0.95f),
                 tint(PortalCyan, 0.35f),
-                tint(PortalCobalt, 0.85f)
+                tint(PortalGrey, 0.85f)
             ),
             start = Offset(-halfW, -halfH),
             end = Offset(halfW, halfH)
@@ -806,7 +806,7 @@ private fun DrawScope.drawFileCard(
         style = Stroke(width = 1.4.dp.toPx() + 0.5.dp.toPx() * glow)
     )
 
-    // File badge icon: rounded cyan-cobalt tile with a tiny document mark.
+    // File badge icon: rounded grey tile with a tiny document mark.
     val padX = widthPx * 0.18f
     val badge = widthPx * 0.30f
     val badgeLeft = -halfW + padX
@@ -815,7 +815,7 @@ private fun DrawScope.drawFileCard(
         brush = Brush.linearGradient(
             colors = listOf(
                 tint(PortalCyan, 0.95f),
-                tint(PortalCobalt, 0.95f)
+                tint(PortalGrey, 0.95f)
             ),
             start = Offset(badgeLeft, badgeTop),
             end = Offset(badgeLeft + badge, badgeTop + badge)
@@ -829,7 +829,7 @@ private fun DrawScope.drawFileCard(
     val docLeft = badgeLeft + (badge - docW) / 2f
     val docTop = badgeTop + (badge - docH) / 2f
     drawRoundRect(
-        color = tint(PortalNavy, 0.92f),
+        color = tint(PortalBase, 0.92f),
         topLeft = Offset(docLeft, docTop),
         size = Size(docW, docH),
         cornerRadius = CornerRadius(docW * 0.16f)

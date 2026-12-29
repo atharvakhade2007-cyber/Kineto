@@ -11,7 +11,7 @@
 [![Streaming](https://img.shields.io/badge/HTTP%2F1.1-206%20Range%20Streaming-2563EB?style=flat-square)](https://developer.mozilla.org/en-US/docs/Web/HTTP/Range_requests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-111C3D?style=flat-square)](LICENSE)
 
-[Download Latest APK](https://github.com/atharvakhade2007-cyber/Kineto/releases/latest) · [What's New](#whats-new-v130) · [Phone-to-PC Highlights](#phone-to-pc-highlights) · [Phone-to-Phone Sharing](#phone-to-phone-sharing) · [Screenshots](#screenshots) · [Quick Start](#quick-start)
+[Download Latest APK](https://github.com/atharvakhade2007-cyber/Kineto/releases/latest) · [What's New](#whats-new) · [Phone-to-PC Highlights](#phone-to-pc-highlights) · [Phone-to-Phone Sharing](#phone-to-phone-sharing) · [Screenshots](#screenshots) · [Quick Start](#quick-start)
 
 </div>
 
@@ -25,13 +25,20 @@ Instead of waiting for multi-gigabyte videos or folders to finish copying before
 
 ---
 
-## What's New (v1.3.0)
+## What's New
 
-- **Branded NFC Tap-to-Share Sheet:** Centered the Kineto logo mark (`ic_stat_kineto`) and app name on the idle **Tap to share** dialog while keeping peer name, **Send**, **Receive**, and **Cancel** actions.
-- **NFC & LAN Transfer Hardening:** Improved cold-start NFC role choice on both devices, auto-enabling receiving when off, and displaying the sender's device name on incoming transfers.
-- **Progress & Cleanup UI:** Added live transfer progress bars, per-row delete controls, and `Clear finished` / `Clear all` actions.
-- **Universal Refresh & Quick Controls:** Added one-tap `UniversalRefresh`, receiver notifications, Quick Settings visibility tile, home screen widget, and updated PC browser UI (`assets/index.html`).
-- **Proper Release Signing:** Configured `app-release.apk` with a dedicated release keystore, R8 minification, and resource shrinking (`versionCode = 2`).
+- **HTTP by default, HTTPS when you want it:** Kineto now starts in HTTP mode, so the
+  PC page opens straight away on your home Wi-Fi or USB cable. A one-time warning
+  explains that files and the PIN have no encryption. HTTPS stays one switch away in
+  Settings, with a plain-language trust guide for Windows, macOS and Linux.
+- **Black and white theme with a copper accent:** Both the Android app and the PC page
+  share one palette. Choose System, Light or Dark in Settings. System follows your
+  phone or browser. The screen stays pure black in dark mode for OLED displays.
+- **Copy-free preview:** Previews stream straight from the source. PC-to-phone previews
+  fetch only the byte slices they need, and closing Preview never stops a download.
+- **Cleaner code and PC page:** The server code is split by job (routes, auth,
+  streaming, uploads, TLS), and the PC page loads its CSS and JS from `app.css` and
+  `app.js`.
 
 ---
 
@@ -45,7 +52,7 @@ Instead of waiting for multi-gigabyte videos or folders to finish copying before
   - **Wi-Fi / Mobile Hotspot:** Connect wirelessly over your local router or personal hotspot when a cable isn't handy.
 - **Uninterrupted Screen-Off Playback:** Runs inside an Android Foreground Service (`KinetoServerService`) backed by `PowerManager.PARTIAL_WAKE_LOCK` and `WifiManager.WifiLock` so video streams and transfers never stall when the phone display turns off.
 - **Two-Way Clipboard & Text Handoff:** Exchange links, OTPs, and text snippets seamlessly between your phone and PC right from the **PC browser** tab and web dashboard (`ClipboardHandoff`)—paste on PC to copy directly to your phone's system clipboard, or send text from your phone to auto-update your PC browser in real time.
-- **100% Private & Offline:** All traffic stays strictly on your USB link or local network—zero telemetry, zero accounts, and zero external servers, with optional TLS relay support (`TlsRelay`).
+- **100% Private & Offline:** All traffic stays strictly on your USB link or local network—zero telemetry, zero accounts, and zero external servers. Kineto starts in HTTP mode for quick local use; turn on **Use HTTPS** in Settings for an encrypted link with a phone certificate.
 
 ---
 
@@ -117,7 +124,7 @@ Download the latest signed `app-release.apk` from [**Releases**](https://github.
 1. Plug your Android phone into your PC using a USB cable.
 2. Enable **USB Tethering** in Android Settings (*Settings → Network & internet → Hotspot & tethering → USB tethering*).
 3. Open **Kineto** on the **PC browser** tab, select the files or media you want to share, and tap **Start Server**.
-4. Open the local URL displayed in the app (e.g., `http://192.168.42.129:8080`) in your PC browser and enter the **Session PIN**.
+4. Open the local URL displayed in the app (e.g., `http://192.168.42.129:8080`) in your PC browser and enter the **Session PIN**. Kineto uses HTTP by default. For an encrypted link, turn on **Use HTTPS** in Settings and follow the trust guide on the PC page.
 
 #### Option B: Wi-Fi / Mobile Hotspot (Wireless)
 1. Connect both your Android phone and PC to the same Wi-Fi network (or connect your PC to your phone's mobile hotspot).
