@@ -29,6 +29,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.kineto.nearby.NearbyTransferManager
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.prefs.resolveDarkTheme
 import com.example.kineto.ui.theme.KinetoTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -99,8 +100,8 @@ class OverlayHudService : Service() {
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setContent {
-                val forceDark by AppPreferences.forceDark.collectAsState()
-                KinetoTheme(darkTheme = forceDark || isSystemInDarkTheme()) {
+                val themeMode by AppPreferences.themeMode.collectAsState()
+                KinetoTheme(darkTheme = resolveDarkTheme(themeMode, isSystemInDarkTheme())) {
                     DirectionalTransferOverlay(
                         modifier = Modifier.fillMaxSize(),
                         onPortalFinished = { closeOverlay() }

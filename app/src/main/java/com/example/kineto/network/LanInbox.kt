@@ -268,7 +268,6 @@ object LanInbox {
         activePort = port
         _activePort.value = port
         serverListening = true
-        Log.d(TAG, "Receiver server listening on $LISTEN_HOST:$port")
         serverStartedListeners.forEach { listener ->
             runCatching { listener() }
         }

@@ -621,7 +621,6 @@ object VideoTransferCoordinator {
         instance.start(wait = false)
         server = instance
         serverPort = port
-        Log.d(TAG, "Local video proxy on 127.0.0.1:$port")
     }
 
     private suspend fun serveRange(call: ApplicationCall) {
@@ -735,14 +734,12 @@ object VideoTransferCoordinator {
                         }
                         output.flush()
                     } catch (e: Exception) {
-                        Log.d(TAG, "Video stream ended: ${e.message}")
                     } finally {
                         clearBuffering(session)
                     }
                 }
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Video stream ended: ${e.message}")
         }
     }
 

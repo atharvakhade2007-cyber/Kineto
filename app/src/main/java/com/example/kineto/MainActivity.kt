@@ -31,6 +31,7 @@ import com.example.kineto.nearby.NearbyTransferManager
 import com.example.kineto.network.UsbLink
 import com.example.kineto.nfc.NfcTapHandshakeManager
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.prefs.resolveDarkTheme
 import com.example.kineto.privacy.PrivacyControls
 import com.example.kineto.repository.HistoryStore
 import com.example.kineto.repository.TransferQueueRepository
@@ -129,8 +130,8 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val forceDark by AppPreferences.forceDark.collectAsState()
-            val dark = forceDark || isSystemInDarkTheme()
+            val themeMode by AppPreferences.themeMode.collectAsState()
+            val dark = resolveDarkTheme(themeMode, isSystemInDarkTheme())
             ApplyAppearance(dark = dark)
             // A long send must not stop because the screen turned off.
             val transfers by NearbyTransferManager.transfers.collectAsState()
@@ -169,14 +170,14 @@ class MainActivity : ComponentActivity() {
     private fun ApplyAppearance(dark: Boolean) {
         val activity = LocalContext.current as? ComponentActivity ?: return
         LaunchedEffect(dark) {
-            val page = 0xFF000000.toInt()
+            val page = if (dark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
             activity.window.setBackgroundDrawable(ColorDrawable(page))
             val controller = WindowCompat.getInsetsController(
                 activity.window,
                 activity.window.decorView
             )
-            controller.isAppearanceLightStatusBars = false
-            controller.isAppearanceLightNavigationBars = false
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
         }
     }
 

@@ -38,10 +38,8 @@ object OutboxStore {
             )
             true
         } catch (e: SecurityException) {
-            Log.d(TAG, "Provider only granted temporary access for $uri")
             false
         } catch (e: Exception) {
-            Log.d(TAG, "Could not persist access for $uri", e)
             false
         }
     }
@@ -92,7 +90,6 @@ object OutboxStore {
                 target.delete()
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Could not delete $uri", e)
         }
     }
 

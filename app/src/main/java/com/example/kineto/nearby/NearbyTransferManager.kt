@@ -1604,10 +1604,6 @@ object NearbyTransferManager {
 
     private val lifecycleCallback = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
-            Log.d(
-                TAG,
-                "Connection initiated with ${info.endpointName} incoming=${info.isIncomingConnection}"
-            )
 
             val client = clientRef
             val name = info.endpointName.ifBlank { "Nearby phone" }
@@ -1664,11 +1660,6 @@ object NearbyTransferManager {
         }
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
-            Log.d(
-                TAG,
-                "Connection result for $endpointId: success=${result.status.isSuccess} " +
-                    "code=${result.status.statusCode}"
-            )
             val wasOurRequest = pendingConnectEndpoint == endpointId
             if (result.status.isSuccess) {
                 val name = _devices.value.firstOrNull { it.endpointId == endpointId }?.name

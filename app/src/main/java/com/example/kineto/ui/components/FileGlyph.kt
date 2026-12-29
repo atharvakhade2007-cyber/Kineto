@@ -13,7 +13,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
@@ -22,6 +21,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import com.example.kineto.ui.theme.LocalGroupedColors
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -56,36 +56,22 @@ fun fileKindFor(mimeType: String, fileName: String = ""): FileKind {
     }
 }
 
-fun glyphColors(kind: FileKind): Pair<Color, Color> = when (kind) {
-    FileKind.IMAGE -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.VIDEO -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.AUDIO -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.PDF -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.SHEET -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.SLIDES -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.ARCHIVE -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.APK -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.CODE -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.DOC -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-    FileKind.UNKNOWN -> Color(0xFFFFFFFF) to Color(0xFF8E8E93)
-}
-
-/** Rounded gradient tile with the mark of the file's own type. */
+/** Flat raised tile with the mark of the file's own type, in the current ink token. */
 @Composable
 fun GlyphTile(mimeType: String, modifier: Modifier = Modifier, fileName: String = "") {
+    val grouped = LocalGroupedColors.current
     val kind = fileKindFor(mimeType, fileName)
-    val (from, to) = glyphColors(kind)
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(Brush.linearGradient(listOf(from, to))),
+            .background(grouped.cardSoft),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(Modifier.size(20.dp)) { drawFileGlyph(kind) }
+        Canvas(Modifier.size(20.dp)) { drawFileGlyph(kind, grouped.ink) }
     }
 }
 
-/** The bare mark of a file's type, in one colour. Used where a gradient tile is too heavy. */
+/** The bare mark of a file's type, in one colour. */
 @Composable
 fun FileTypeMark(
     mimeType: String,
@@ -97,7 +83,7 @@ fun FileTypeMark(
     Canvas(modifier) { drawFileGlyph(kind, color.copy(alpha = 0.95f)) }
 }
 
-private fun DrawScope.drawFileGlyph(kind: FileKind, ink: Color = Color.White.copy(alpha = 0.95f)) {
+private fun DrawScope.drawFileGlyph(kind: FileKind, ink: Color) {
     val w = size.width
     val h = size.height
     val line = (w * 0.085f).coerceAtLeast(1.1f)

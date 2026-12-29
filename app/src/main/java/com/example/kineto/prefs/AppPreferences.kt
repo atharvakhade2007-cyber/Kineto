@@ -35,10 +35,11 @@ import java.util.UUID
     private const val KEY_AUTO_HIDE_VISIBLE = "auto_hide_visible"
     private const val KEY_SKIP_IDENTICAL = "skip_identical"
     private const val KEY_USB_ONLY_CHOSEN = "usb_only_chosen"
-    private const val KEY_FORCE_DARK = "force_dark"
+    private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_RECENT_PEERS = "recent_peers"
     private const val KEY_SAVE_TREE = "save_tree"
     private const val KEY_USE_HTTPS = "use_https"
+    private const val KEY_HTTP_WARNING_SEEN = "http_warning_seen"
     private const val KEY_KEYSTORE_PASSWORD = "keystore_password"
     private const val KEY_CERT_FINGERPRINT = "cert_fingerprint"
     private const val KEY_CLIPBOARD_HANDOFF = "clipboard_handoff"
@@ -129,9 +130,13 @@ import java.util.UUID
     private val _usbOnlyServer = MutableStateFlow(false)
     val usbOnlyServer: StateFlow<Boolean> = _usbOnlyServer.asStateFlow()
 
-    /** HTTPS is the default PC link. HTTP stays up only as a pairing fallback. */
-    private val _useHttps = MutableStateFlow(true)
+    /** HTTP is the default PC link. HTTPS stays opt-in in Settings. */
+    private val _useHttps = MutableStateFlow(DEFAULT_USE_HTTPS)
     val useHttps: StateFlow<Boolean> = _useHttps.asStateFlow()
+
+    /** True after the first HTTP warning was dismissed, so it never shows again. */
+    private val _httpWarningSeen = MutableStateFlow(false)
+    val httpWarningSeen: StateFlow<Boolean> = _httpWarningSeen.asStateFlow()
 
     /** SHA-256 of the current HTTPS certificate, so Settings can show it. */
     private val _certFingerprint = MutableStateFlow("")
@@ -236,13 +241,11 @@ import java.util.UUID
     val skipIdenticalFiles: StateFlow<Boolean> = _skipIdenticalFiles.asStateFlow()
 
     /**
-     * When on, the app uses the Kineto midnight navy palette whatever the phone is set
-     * to. It is on by default, because the brand is dark-first. Turning it off makes the
-     * app follow the phone's own light or dark setting. These are the only two choices,
-     * so one switch is enough.
+     * Three-way theme choice: follow the phone, or keep light or dark always. Defaults
+     * to the phone setting.
      */
-    private val _forceDark = MutableStateFlow(true)
-    val forceDark: StateFlow<Boolean> = _forceDark.asStateFlow()
+    private val _themeMode = MutableStateFlow(ThemeMode.Default)
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
     /** Phones this one sent to before, newest first, for a one-tap "Send again". */
     private val _recentPeers = MutableStateFlow<List<LanPeer>>(emptyList())
@@ -272,10 +275,11 @@ import java.util.UUID
         _trustedPeers.value = readTrusted(prefs).map { it.name }
         _autoHideVisible.value = prefs.getBoolean(KEY_AUTO_HIDE_VISIBLE, true)
         _skipIdenticalFiles.value = prefs.getBoolean(KEY_SKIP_IDENTICAL, true)
-        _forceDark.value = prefs.getBoolean(KEY_FORCE_DARK, true)
+        _themeMode.value = ThemeMode.fromWire(prefs.getString(KEY_THEME_MODE, null))
         _recentPeers.value = readRecentPeers(prefs)
         _saveTreeUri.value = prefs.getString(KEY_SAVE_TREE, null)
-        _useHttps.value = prefs.getBoolean(KEY_USE_HTTPS, true)
+        _useHttps.value = prefs.getBoolean(KEY_USE_HTTPS, DEFAULT_USE_HTTPS)
+        _httpWarningSeen.value = prefs.getBoolean(KEY_HTTP_WARNING_SEEN, false)
         _certFingerprint.value = prefs.getString(KEY_CERT_FINGERPRINT, "").orEmpty()
         _pcPairingMode.value = prefs.getString(KEY_PC_PAIRING_MODE, PC_MODE_TRUSTED)
             ?.takeIf { it == PC_MODE_TRUSTED || it == PC_MODE_PIN || it == PC_MODE_GUEST }
@@ -339,10 +343,11 @@ import java.util.UUID
         _trustedPeers.value = readTrusted(prefs).map { it.name }
         _autoHideVisible.value = prefs.getBoolean(KEY_AUTO_HIDE_VISIBLE, true)
         _skipIdenticalFiles.value = prefs.getBoolean(KEY_SKIP_IDENTICAL, true)
-        _forceDark.value = prefs.getBoolean(KEY_FORCE_DARK, true)
+        _themeMode.value = ThemeMode.fromWire(prefs.getString(KEY_THEME_MODE, null))
         _recentPeers.value = readRecentPeers(prefs)
         _saveTreeUri.value = prefs.getString(KEY_SAVE_TREE, null)
-        _useHttps.value = prefs.getBoolean(KEY_USE_HTTPS, true)
+        _useHttps.value = prefs.getBoolean(KEY_USE_HTTPS, DEFAULT_USE_HTTPS)
+        _httpWarningSeen.value = prefs.getBoolean(KEY_HTTP_WARNING_SEEN, false)
         _certFingerprint.value = prefs.getString(KEY_CERT_FINGERPRINT, "").orEmpty()
         _pcPairingMode.value = prefs.getString(KEY_PC_PAIRING_MODE, PC_MODE_TRUSTED)
             ?.takeIf { it == PC_MODE_TRUSTED || it == PC_MODE_PIN || it == PC_MODE_GUEST }
@@ -417,16 +422,35 @@ import java.util.UUID
         loaded = true
     }
 
-    fun setForceDark(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_FORCE_DARK, enabled).apply()
-        _forceDark.value = enabled
+    fun setThemeMode(context: Context, mode: ThemeMode) {
+        prefs(context).edit().putString(KEY_THEME_MODE, mode.wire).apply()
+        _themeMode.value = mode
         loaded = true
+    }
+
+    /** Synchronous read for the UI. */
+    fun themeModeFor(context: Context): ThemeMode {
+        ensureLoaded(context)
+        return _themeMode.value
     }
 
     fun setUseHttps(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_USE_HTTPS, enabled).apply()
         _useHttps.value = enabled
         loaded = true
+    }
+
+    /** Marks the one-time HTTP warning as seen so it never appears again. */
+    fun setHttpWarningSeen(context: Context) {
+        prefs(context).edit().putBoolean(KEY_HTTP_WARNING_SEEN, true).apply()
+        _httpWarningSeen.value = true
+        loaded = true
+    }
+
+    /** Synchronous read for the UI warning gate. */
+    fun httpWarningSeen(context: Context): Boolean {
+        ensureLoaded(context)
+        return _httpWarningSeen.value
     }
 
     /** Synchronous HTTPS read for the server threads. */

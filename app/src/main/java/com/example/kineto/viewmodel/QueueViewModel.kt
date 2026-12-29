@@ -300,13 +300,11 @@ class QueueViewModel : ViewModel() {
         }
         when {
             startAuto -> {
-                Log.d(TAG, "Wired link up, starting server")
                 if (!TransferQueueRepository.serverRunning.value) {
                     startServer(context)
                 }
             }
             stopAuto -> {
-                Log.d(TAG, "Wired link down, stopping server")
                 if (TransferQueueRepository.serverRunning.value) {
                     stopServer(context)
                 }

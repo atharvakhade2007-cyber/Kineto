@@ -80,7 +80,7 @@ internal fun VideoTransferDialogs() {
                     Text(
                         text = TransferFormat.bytes(incoming.sizeBytes) + " from your PC",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF8E8E93)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
@@ -116,7 +116,7 @@ internal fun VideoTransferDialogs() {
                         text = "Choose what to do with the incoming copy from your PC. " +
                             "If you do not answer, it is saved with a new name.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF8E8E93)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
@@ -434,7 +434,7 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                     text = stats,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
-                    color = Color(0xFF8E8E93),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -443,8 +443,8 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(4.dp),
-                    color = Color.White,
-                    trackColor = Color(0xFF2C2C2E)
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             }
         }

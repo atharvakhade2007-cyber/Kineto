@@ -12,45 +12,45 @@ import androidx.compose.ui.unit.sp
  */
 val AppTypography = Typography(
     displayLarge = TextStyle(
-        fontSize = 34.sp,
-        lineHeight = 40.sp,
-        letterSpacing = (-0.6).sp,
-        fontWeight = FontWeight.Bold
-    ),
-    displayMedium = TextStyle(
-        fontSize = 30.sp,
-        lineHeight = 36.sp,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
         letterSpacing = (-0.5).sp,
         fontWeight = FontWeight.Bold
     ),
-    displaySmall = TextStyle(
+    displayMedium = TextStyle(
         fontSize = 26.sp,
         lineHeight = 32.sp,
         letterSpacing = (-0.4).sp,
+        fontWeight = FontWeight.Bold
+    ),
+    displaySmall = TextStyle(
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.3).sp,
         fontWeight = FontWeight.SemiBold
     ),
     headlineLarge = TextStyle(
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
         letterSpacing = (-0.5).sp,
         fontWeight = FontWeight.Bold
     ),
     headlineMedium = TextStyle(
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.35).sp,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.3).sp,
         fontWeight = FontWeight.Bold
     ),
     headlineSmall = TextStyle(
-        fontSize = 21.sp,
-        lineHeight = 27.sp,
-        letterSpacing = (-0.3).sp,
-        fontWeight = FontWeight.SemiBold
-    ),
-    titleLarge = TextStyle(
         fontSize = 19.sp,
         lineHeight = 25.sp,
         letterSpacing = (-0.25).sp,
+        fontWeight = FontWeight.SemiBold
+    ),
+    titleLarge = TextStyle(
+        fontSize = 17.sp,
+        lineHeight = 23.sp,
+        letterSpacing = (-0.2).sp,
         fontWeight = FontWeight.SemiBold
     ),
     titleMedium = TextStyle(
@@ -66,7 +66,7 @@ val AppTypography = Typography(
         fontWeight = FontWeight.SemiBold
     ),
     bodyLarge = TextStyle(
-        fontSize = 16.sp,
+        fontSize = 15.sp,
         lineHeight = 23.sp
     ),
     bodyMedium = TextStyle(

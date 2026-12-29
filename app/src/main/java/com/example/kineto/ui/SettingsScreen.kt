@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -68,6 +70,7 @@ import com.example.kineto.discovery.QuickSettingsTiles
 import com.example.kineto.nearby.NearbyViewModel
 import com.example.kineto.network.NetworkMonitor
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.prefs.ThemeMode
 import com.example.kineto.privacy.PrivacyControls
 import com.example.kineto.service.ServerAuth
 import com.example.kineto.service.UniversalRefresh
@@ -113,7 +116,7 @@ internal fun SettingsScreen(
     val incognito by AppPreferences.incognitoMode.collectAsState()
     val overlayAnimation by AppPreferences.overlayAnimation.collectAsState()
     val disablePeerShareAnimations by AppPreferences.disablePeerShareAnimations.collectAsState()
-    val forceDark by AppPreferences.forceDark.collectAsState()
+    val themeMode by AppPreferences.themeMode.collectAsState()
     val saveTree by AppPreferences.saveTreeUri.collectAsState()
     val guestTtl by AppPreferences.guestTtlMinutes.collectAsState()
     val pcClipboardSync by AppPreferences.pcClipboardSync.collectAsState()
@@ -257,7 +260,7 @@ internal fun SettingsScreen(
             val backInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .pressBounce(backInteraction, pressedScale = 0.85f)
                     .clickable(
@@ -284,7 +287,7 @@ internal fun SettingsScreen(
                 .fillMaxSize()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ------------------------------------------- this phone & connection
             item {
@@ -307,7 +310,7 @@ internal fun SettingsScreen(
                             }
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -327,6 +330,14 @@ internal fun SettingsScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
+                                if (!useHttps) {
+                                    Text(
+                                        text = "HTTP",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = grouped.onPill
+                                    )
+                                }
                             }
                             Text(
                                 text = serverUrl ?: "No network address yet",
@@ -346,7 +357,7 @@ internal fun SettingsScreen(
                         )
                     }
                     if (untrustedNetwork) {
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                        HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                         AppleRow {
                             Row(
                                 modifier = Modifier.weight(1f),
@@ -380,7 +391,7 @@ internal fun SettingsScreen(
                             )
                         }
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Column(
                             modifier = Modifier.weight(1f),
@@ -402,15 +413,15 @@ internal fun SettingsScreen(
                             onClick = { runRefresh(confirmed = false) }
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = "Use HTTPS",
-                        subtitle = "On by default. The browser warns until you trust the phone certificate",
+                        subtitle = "Off by default. Turn on to add a private link with a phone certificate",
                         checked = useHttps,
                         onCheckedChange = { queue.setUseHttps(context, it) }
                     )
                     if (certRotated) {
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                        HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                         AppleRow {
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -434,7 +445,7 @@ internal fun SettingsScreen(
                             )
                         }
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -594,7 +605,7 @@ internal fun SettingsScreen(
                             }
                         }
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Column(
                             modifier = Modifier.weight(1f),
@@ -619,14 +630,14 @@ internal fun SettingsScreen(
                             }
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = "Incognito mode",
                         subtitle = "Clears history, recents and clipboard; saves nothing new",
                         checked = incognito,
                         onCheckedChange = { PrivacyControls.setIncognitoMode(context, it) }
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -648,7 +659,7 @@ internal fun SettingsScreen(
                             }
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -674,7 +685,7 @@ internal fun SettingsScreen(
                             }
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -707,7 +718,7 @@ internal fun SettingsScreen(
                         checked = keepAfterDownload,
                         onCheckedChange = { queue.setKeepAfterDownload(context, it) }
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Column(
                             modifier = Modifier.weight(1f),
@@ -742,7 +753,7 @@ internal fun SettingsScreen(
                             onClick = { folderLauncher.launch(null) }
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = "Auto-organize",
                         subtitle = "Photos, Videos, Audio, Documents, Archives, APKs, Other",
@@ -761,7 +772,7 @@ internal fun SettingsScreen(
                         checked = clipboardHandoff,
                         onCheckedChange = { AppPreferences.setClipboardHandoff(context, it) }
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = ClipboardLabels.PC_SYNC_TITLE,
                         subtitle = ClipboardLabels.PC_SYNC_SUBTITLE,
@@ -788,21 +799,21 @@ internal fun SettingsScreen(
                             }
                         }
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = "Always accept",
                         subtitle = "Only for phones you accepted before",
                         checked = autoAccept,
                         onCheckedChange = { nearby.setAutoAccept(context, it) }
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = "Hide when idle",
                         subtitle = "After 5 minutes without a transfer",
                         checked = autoHide,
                         onCheckedChange = { nearby.setAutoHideVisible(context, it) }
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = "Skip identical copies",
                         subtitle = null,
@@ -815,13 +826,61 @@ internal fun SettingsScreen(
             // ------------------------------------------- device & readiness
             item {
                 GroupSection(title = "DEVICE & READINESS") {
-                    SettingsSwitchRow(
-                        title = "Dark theme",
-                        subtitle = "OLED black. Off follows the phone setting.",
-                        checked = forceDark,
-                        onCheckedChange = { AppPreferences.setForceDark(context, it) }
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Theme",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "Follow the phone, or keep light or dark always.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ThemeMode.values().forEach { mode ->
+                                val selected = themeMode == mode
+                                val label = when (mode) {
+                                    ThemeMode.SYSTEM -> "System"
+                                    ThemeMode.LIGHT -> "Light"
+                                    ThemeMode.DARK -> "Dark"
+                                }
+                                val interaction = remember { MutableInteractionSource() }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) grouped.cardSoft else Color.Transparent)
+                                        .pressBounce(interaction, pressedScale = 0.96f)
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = null,
+                                            onClick = { AppPreferences.setThemeMode(context, mode) }
+                                        )
+                                        .semantics { contentDescription = "$label theme" }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) grouped.brand else grouped.onPill
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = "Animate over other apps",
                         subtitle = null,
@@ -840,7 +899,7 @@ internal fun SettingsScreen(
                             AppPreferences.setOverlayAnimation(context, enabled)
                         }
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     SettingsSwitchRow(
                         title = "Remove sharing animations",
                         subtitle = "Skips Tap transfer, QR and Wi-Fi/Bluetooth share animations only. " +
@@ -848,7 +907,7 @@ internal fun SettingsScreen(
                         checked = disablePeerShareAnimations,
                         onCheckedChange = { AppPreferences.setDisablePeerShareAnimations(context, it) }
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     val diagnostics = remember(tick) { diagnosticsFor(context) }
                     Column(
                         modifier = Modifier
@@ -910,7 +969,7 @@ internal fun SettingsScreen(
                         )
                     }
                     if (QuickSettingsTiles.isAddSupported()) {
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                        HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                         AppleRow {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Quick Settings tiles", style = MaterialTheme.typography.bodyMedium)
@@ -945,7 +1004,7 @@ internal fun SettingsScreen(
                             color = grouped.onPill
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Column(
                             modifier = Modifier.weight(1f),
@@ -987,7 +1046,7 @@ internal fun SettingsScreen(
                             }
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF2C2C2E))
+                    HorizontalDivider(thickness = 0.5.dp, color = grouped.hairline)
                     AppleRow {
                         Text(
                             text = "Received files land in Downloads/Kineto.",

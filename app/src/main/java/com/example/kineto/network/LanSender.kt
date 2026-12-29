@@ -514,7 +514,6 @@ object LanSender {
                 }
             } catch (e: Exception) {
                 // A network switch can drop one poll. Keep trying until the deadline.
-                Log.d(TAG, "Accept poll retry: ${e.message}")
             } finally {
                 control.release(connection)
             }
@@ -722,7 +721,6 @@ object LanSender {
             // the system default route when the active network is not Wi-Fi/Ethernet.
             null
         } catch (e: Exception) {
-            Log.d(TAG, "Could not find a Wi-Fi network to bind", e)
             null
         }
     }
