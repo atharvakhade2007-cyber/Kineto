@@ -175,7 +175,9 @@ class KinetoServerService : Service() {
         internal const val WAKE_LOCK_TIMEOUT_MS = 2L * 60 * 60 * 1000
         internal const val CERT_ALIAS = "kineto_local"
         internal const val KEY_FILE = "kineto_key.p12"
-        internal const val KEY_PASSWORD = "kineto_local_key"
+        // Only used to open key files made by older versions. Those files are saved again
+        // with the per-install password from AppPreferences.keystorePassword().
+        internal const val LEGACY_KEY_PASSWORD = "kineto_local_key"
         internal const val FINGERPRINT_ALGORITHM = "SHA-256"
 
         /** How often the receive animation may be updated while bytes flow. */

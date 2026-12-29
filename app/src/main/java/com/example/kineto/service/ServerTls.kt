@@ -141,7 +141,7 @@ import com.example.kineto.service.KinetoServerService.Companion.WIFI_LOCK_TAG
 import com.example.kineto.service.KinetoServerService.Companion.WAKE_LOCK_TIMEOUT_MS
 import com.example.kineto.service.KinetoServerService.Companion.CERT_ALIAS
 import com.example.kineto.service.KinetoServerService.Companion.KEY_FILE
-import com.example.kineto.service.KinetoServerService.Companion.KEY_PASSWORD
+import com.example.kineto.service.KinetoServerService.Companion.LEGACY_KEY_PASSWORD
 import com.example.kineto.service.KinetoServerService.Companion.FINGERPRINT_ALGORITHM
 import com.example.kineto.service.KinetoServerService.Companion.PROGRESS_INTERVAL_MS
 import com.example.kineto.service.KinetoServerService.Companion.MAX_UPLOAD_NAME_RETRIES
@@ -204,12 +204,30 @@ internal fun KinetoServerService.ensureCertificate(): Boolean {
 internal fun KinetoServerService.loadKeyStore(): KeyStore? {
     val keyFile = File(filesDir, KEY_FILE)
     if (!keyFile.exists()) return null
+    val password = AppPreferences.keystorePassword(this)
     return try {
-        val store = KeyStore.getInstance("PKCS12")
-        keyFile.inputStream().use { store.load(it, KEY_PASSWORD.toCharArray()) }
+        val store = openKeyStore(keyFile, password) ?: run {
+            // Key files from older versions used a password written in the source code.
+            // Open such a file once, then save it again with the per-install password.
+            val legacy = openKeyStore(keyFile, LEGACY_KEY_PASSWORD) ?: return null
+            keyFile.outputStream().use { legacy.store(it, password.toCharArray()) }
+            Log.i(TAG, "Moved the HTTPS key file to the per-install password")
+            legacy
+        }
         if (store.getCertificate(CERT_ALIAS) == null) null else store
     } catch (e: Exception) {
         Log.w(TAG, "Could not read the stored HTTPS certificate", e)
+        null
+    }
+}
+
+/** Opens the key file with [password], or returns null when it does not open. */
+internal fun KinetoServerService.openKeyStore(keyFile: File, password: String): KeyStore? {
+    return try {
+        KeyStore.getInstance("PKCS12").also { store ->
+            keyFile.inputStream().use { store.load(it, password.toCharArray()) }
+        }
+    } catch (e: Exception) {
         null
     }
 }
@@ -250,16 +268,17 @@ internal fun KinetoServerService.createKeyStore(addresses: List<String>): KeySto
     val certificate = CertificateFactory.getInstance("X.509")
         .generateCertificate(ByteArrayInputStream(der))
 
+    val password = AppPreferences.keystorePassword(this)
     val store = KeyStore.getInstance("PKCS12")
     store.load(null, null)
     store.setKeyEntry(
         CERT_ALIAS,
         keyPair.private,
-        KEY_PASSWORD.toCharArray(),
+        password.toCharArray(),
         arrayOf(certificate)
     )
     val keyFile = File(filesDir, KEY_FILE)
-    keyFile.outputStream().use { store.store(it, KEY_PASSWORD.toCharArray()) }
+    keyFile.outputStream().use { store.store(it, password.toCharArray()) }
     return store
 }
 
@@ -287,7 +306,7 @@ internal fun KinetoServerService.localAddresses(): List<String> {
 
 internal fun KinetoServerService.createSslContext(keyStore: KeyStore): SSLContext {
     val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-    kmf.init(keyStore, KEY_PASSWORD.toCharArray())
+    kmf.init(keyStore, AppPreferences.keystorePassword(this).toCharArray())
     val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
     tmf.init(keyStore)
     return SSLContext.getInstance("TLS")

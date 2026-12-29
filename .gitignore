@@ -42,3 +42,8 @@ signing.properties
 workspace.dsl
 
 .github/copilot-instructions.md
+
+# Debug captures (can contain PINs, session cookies or device details)
+*.har
+kineto_log*.txt
+*.hprof

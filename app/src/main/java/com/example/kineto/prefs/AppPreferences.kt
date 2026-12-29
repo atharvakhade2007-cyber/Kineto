@@ -3,6 +3,7 @@ package com.example.kineto.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.util.Base64
 import com.example.kineto.network.LanPeer
 import com.example.kineto.transfer.TransferFlowDirection
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.util.UUID
 
     /**
@@ -38,6 +40,7 @@ import java.util.UUID
     private const val KEY_SAVE_TREE = "save_tree"
     private const val KEY_USE_HTTPS = "use_https"
     private const val KEY_HTTP_WARNING_SEEN = "http_warning_seen"
+    private const val KEY_KEYSTORE_PASSWORD = "keystore_password"
     private const val KEY_CERT_FINGERPRINT = "cert_fingerprint"
     private const val KEY_CLIPBOARD_HANDOFF = "clipboard_handoff"
     private const val KEY_TRUSTED_DEVICES = "trusted_devices"
@@ -1033,6 +1036,21 @@ import java.util.UUID
             )
         }
         prefs.edit().putString(KEY_TRUSTED_DEVICES, array.toString()).apply()
+    }
+
+    /**
+     * Password that protects the local HTTPS key file. It is random for each install and
+     * kept only in this app's private settings, so it is never written in the source code.
+     */
+    @Synchronized
+    fun keystorePassword(context: Context): String {
+        prefs(context).getString(KEY_KEYSTORE_PASSWORD, null)
+            ?.takeIf { it.isNotEmpty() }?.let { return it }
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        val created = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        prefs(context).edit().putString(KEY_KEYSTORE_PASSWORD, created).commit()
+        return created
     }
 
     private fun prefs(context: Context) =

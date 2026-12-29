@@ -144,7 +144,6 @@ import com.example.kineto.service.KinetoServerService.Companion.WIFI_LOCK_TAG
 import com.example.kineto.service.KinetoServerService.Companion.WAKE_LOCK_TIMEOUT_MS
 import com.example.kineto.service.KinetoServerService.Companion.CERT_ALIAS
 import com.example.kineto.service.KinetoServerService.Companion.KEY_FILE
-import com.example.kineto.service.KinetoServerService.Companion.KEY_PASSWORD
 import com.example.kineto.service.KinetoServerService.Companion.FINGERPRINT_ALGORITHM
 import com.example.kineto.service.KinetoServerService.Companion.PROGRESS_INTERVAL_MS
 import com.example.kineto.service.KinetoServerService.Companion.MAX_UPLOAD_NAME_RETRIES
