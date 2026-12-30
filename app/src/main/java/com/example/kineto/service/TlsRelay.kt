@@ -1,5 +1,6 @@
 package com.example.kineto.service
 
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -126,6 +127,7 @@ class TlsRelay(
                     try {
                         handle(client)
                     } catch (e: Exception) {
+                        Log.w(TAG, "TLS relay connection failed", e)
                     } finally {
                         open.remove(client)
                         runCatching { client.close() }

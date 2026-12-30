@@ -105,7 +105,7 @@ object ClipboardHandoff {
             ?: return CaptureResult.UNAVAILABLE
         val clip = try {
             manager.primaryClip
-        } catch (e: Exception) {
+        } catch (e: SecurityException) {
             return CaptureResult.UNAVAILABLE
         } ?: return CaptureResult.EMPTY
         if (clip.itemCount == 0) return CaptureResult.EMPTY
@@ -126,7 +126,7 @@ object ClipboardHandoff {
             ?: return null
         val clip = try {
             manager.primaryClip
-        } catch (e: Exception) {
+        } catch (e: SecurityException) {
             return null
         } ?: return null
         if (clip.itemCount == 0) return null
@@ -331,7 +331,7 @@ object ClipboardHandoff {
             }
             val code = try {
                 connection.responseCode
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 runCatching { connection.disconnect() }
                 throw e
             }
@@ -408,7 +408,7 @@ object ClipboardHandoff {
                 null
             }
         }
-    } catch (e: Exception) {
+    } catch (e: SecurityException) {
         null
     }
 

@@ -14,6 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -212,7 +213,10 @@ object NearbyFileStore {
                     copyStream(input, output, needHash, expectedSize)
                 }
             } ?: CopyOutcome(false, 0L, null)
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            Log.e(TAG, "Could not write $name", e)
+            CopyOutcome(false, 0L, null)
+        } catch (e: SecurityException) {
             Log.e(TAG, "Could not write $name", e)
             CopyOutcome(false, 0L, null)
         }

@@ -734,12 +734,14 @@ object VideoTransferCoordinator {
                         }
                         output.flush()
                     } catch (e: Exception) {
+                        Log.w(TAG, "Preview stream write failed", e)
                     } finally {
                         clearBuffering(session)
                     }
                 }
             }
         } catch (e: Exception) {
+            Log.w(TAG, "Preview stream stopped", e)
         }
     }
 

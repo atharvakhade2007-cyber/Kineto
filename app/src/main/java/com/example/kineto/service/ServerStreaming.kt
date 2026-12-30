@@ -232,13 +232,17 @@ internal fun KinetoServerService.fileSize(uri: Uri, fallback: Long): Long {
                     }
                 }
             }
-    } catch (e: Exception) {
+    } catch (e: IOException) {
+        Log.w(TAG, "Could not read the size of $uri", e)
+    } catch (e: SecurityException) {
         Log.w(TAG, "Could not read the size of $uri", e)
     }
     try {
         contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
             ?.takeIf { it >= 0L }?.let { return it }
-    } catch (e: Exception) {
+    } catch (e: IOException) {
+        // Fall through to the caller's fallback.
+    } catch (e: SecurityException) {
         // Fall through to the caller's fallback.
     }
     return fallback.coerceAtLeast(0L)
@@ -268,7 +272,7 @@ internal fun KinetoServerService.openRangeStream(uri: Uri, start: Long): InputSt
                     FileInputStream(afd.fileDescriptor).also { input ->
                         if (position > 0L) input.channel.position(position)
                     }
-                } catch (e: Exception) {
+                } catch (e: IOException) {
                     runCatching { afd.close() }
                     Log.w(TAG, "Could not seek $uri to byte $position", e)
                     null
@@ -285,7 +289,10 @@ internal fun KinetoServerService.openRangeStream(uri: Uri, start: Long): InputSt
                 }
             }
         }
-    } catch (e: Exception) {
+    } catch (e: IOException) {
+        Log.w(TAG, "Could not open $uri at offset $start", e)
+        null
+    } catch (e: SecurityException) {
         Log.w(TAG, "Could not open $uri at offset $start", e)
         null
     }
@@ -296,7 +303,10 @@ internal fun KinetoServerService.openRangeStream(uri: Uri, start: Long): InputSt
     }
     return try {
         contentResolver.openInputStream(uri)
-    } catch (e: Exception) {
+    } catch (e: IOException) {
+        Log.w(TAG, "Could not open $uri at byte 0", e)
+        null
+    } catch (e: SecurityException) {
         Log.w(TAG, "Could not open $uri at byte 0", e)
         null
     }

@@ -2,8 +2,10 @@ package com.example.kineto.repository
 
 import android.content.Context
 import android.util.Log
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -115,7 +117,9 @@ object PlaybackStore {
                     updatedAt = obj.optLong("updatedAt", 0L)
                 )
             }
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not read playback positions", e)
+        } catch (e: JSONException) {
             Log.w(TAG, "Could not read playback positions", e)
         }
     }
@@ -139,7 +143,9 @@ object PlaybackStore {
                 target.writeText(root.toString())
                 temp.delete()
             }
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not save playback positions", e)
+        } catch (e: JSONException) {
             Log.w(TAG, "Could not save playback positions", e)
         }
     }

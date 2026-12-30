@@ -875,7 +875,8 @@ class KinetoServerService : Service() {
         val callback = networkCallback ?: return
         try {
             connectivityManager?.unregisterNetworkCallback(callback)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not stop watching the network", e)
         }
         networkCallback = null
         connectivityManager = null
@@ -948,7 +949,8 @@ class KinetoServerService : Service() {
         val receiver = usbReceiver ?: return
         try {
             unregisterReceiver(receiver)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not stop watching the PC link", e)
         }
         usbReceiver = null
     }
@@ -1454,7 +1456,8 @@ class KinetoServerService : Service() {
         if (runningInstance === this) runningInstance = null
         try {
             stopServerAction?.invoke()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not stop the server action", e)
         }
         stopServerAction = null
         deferredStop = false

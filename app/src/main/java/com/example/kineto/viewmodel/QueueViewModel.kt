@@ -418,7 +418,8 @@ class QueueViewModel : ViewModel() {
         if (callback != null) {
             try {
                 connectivityManager?.unregisterNetworkCallback(callback)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not unregister network callback", e)
             }
         }
         networkCallback = null

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.UUID
@@ -599,7 +600,7 @@ import java.util.UUID
                     version = obj.optLong("version", 1L)
                 )
             }
-        } catch (e: Exception) {
+        } catch (e: JSONException) {
             ScratchpadState()
         }
     }
@@ -897,7 +898,7 @@ import java.util.UUID
                     clipboardSync = obj.optBoolean("clipboardSync", true)
                 )
             }
-        } catch (e: Exception) {
+        } catch (e: JSONException) {
             emptyList()
         }
     }
@@ -954,7 +955,7 @@ import java.util.UUID
                     port = obj.optInt("port", 8080)
                 )
             }
-        } catch (e: Exception) {
+        } catch (e: JSONException) {
             emptyList()
         }
     }
@@ -985,7 +986,7 @@ import java.util.UUID
                 val at = obj.optLong("at", 0L)
                 if (now - at >= TRUST_RETENTION_MS) null else TrustedPeer(name, at)
             }.sortedByDescending { it.at }
-        } catch (e: Exception) {
+        } catch (e: JSONException) {
             emptyList()
         }
     }
@@ -1019,7 +1020,7 @@ import java.util.UUID
                     at = obj.optLong("at", 0L)
                 )
             }.sortedByDescending { it.at }
-        } catch (e: Exception) {
+        } catch (e: JSONException) {
             emptyList()
         }
     }

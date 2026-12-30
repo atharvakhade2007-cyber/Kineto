@@ -90,6 +90,7 @@ object OutboxStore {
                 target.delete()
             }
         } catch (e: Exception) {
+            Log.w(TAG, "Could not delete the temporary outbox file", e)
         }
     }
 

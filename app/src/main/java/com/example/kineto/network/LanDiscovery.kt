@@ -8,6 +8,7 @@ import android.os.Build
 import android.util.Log
 import com.example.kineto.prefs.AppPreferences
 import org.json.JSONObject
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -15,6 +16,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.InterfaceAddress
 import java.net.NetworkInterface
+import java.net.SocketException
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -85,7 +87,8 @@ object LanDiscovery {
                     }
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: SocketException) {
+            Log.w(TAG, "Could not list network interfaces", e)
         }
         return result
     }
@@ -127,6 +130,7 @@ object LanDiscovery {
         try {
             if (lock.isHeld) lock.release()
         } catch (e: Exception) {
+            Log.w(TAG, "Could not release the multicast lock", e)
         }
     }
 
@@ -225,6 +229,7 @@ object LanDiscovery {
                     (service as? NsdManager)?.unregisterService(listener)
                 }
             } catch (e: Exception) {
+                Log.w(TAG, "Could not stop advertising", e)
             }
         }
         releaseLockIfIdle()
@@ -308,6 +313,7 @@ object LanDiscovery {
                 (appContextRef?.getSystemService(Context.NSD_SERVICE) as? NsdManager)
                     ?.stopServiceDiscovery(listener)
             } catch (e: Exception) {
+                Log.w(TAG, "Could not stop discovery", e)
             }
         }
         discovererNsd = null
@@ -400,7 +406,7 @@ object LanDiscovery {
                 udpRunning = true
                 startReceiver(socket)
                 startBeaconLoop(socket)
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 Log.w(TAG, "Could not open UDP discovery socket", e)
                 runCatching { udpSocket?.close() }
                 udpSocket = null
@@ -442,6 +448,8 @@ object LanDiscovery {
                     sendBeaconToAll(socket)
                     prunePeers()
                 } catch (e: Exception) {
+                    // A beacon can fail while the Wi-Fi link changes. The next tick
+                    // tries again, so keep the loop alive without log spam.
                 }
                 try {
                     Thread.sleep(BEACON_INTERVAL_MS)
@@ -511,6 +519,7 @@ object LanDiscovery {
             try {
                 socket.send(DatagramPacket(data, data.size, target, DISCOVERY_PORT))
             } catch (e: Exception) {
+                // One target can fail when a link drops. Other targets still get the beacon.
             }
         }
     }
@@ -521,6 +530,7 @@ object LanDiscovery {
         try {
             socket.send(DatagramPacket(data, data.size, address, DISCOVERY_PORT))
         } catch (e: Exception) {
+            // A peer can leave before the reply lands. Skip this one datagram.
         }
     }
 
@@ -548,7 +558,8 @@ object LanDiscovery {
                     gatewayIp(info)?.let { targets.add(it) }
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: SocketException) {
+            Log.w(TAG, "Could not list broadcast targets", e)
         }
         runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
         return targets

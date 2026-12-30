@@ -585,6 +585,7 @@ internal fun KinetoServerService.registerFilesRoutes(builder: Routing) {
                     }
                 }
             } catch (e: Exception) {
+                Log.w(TAG, "History download failed", e)
             } finally {
                 endWork()
             }

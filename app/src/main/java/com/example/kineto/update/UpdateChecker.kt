@@ -15,8 +15,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.kineto.BuildConfig
 import com.example.kineto.R
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -112,7 +114,9 @@ object UpdateChecker {
             }
             val body = connection.inputStream.bufferedReader().use(BufferedReader::readText)
             parseRelease(JSONObject(body))
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            null
+        } catch (e: JSONException) {
             null
         } finally {
             runCatching { connection?.disconnect() }

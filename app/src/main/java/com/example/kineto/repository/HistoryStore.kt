@@ -10,8 +10,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 
 /**
@@ -148,7 +150,9 @@ object HistoryStore {
             } else {
                 context.contentResolver.openInputStream(uri)?.use { true } ?: false
             }
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            false
+        } catch (e: SecurityException) {
             false
         }
     }
@@ -173,7 +177,10 @@ object HistoryStore {
                 }
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not hash ${entry.name}", e)
+            ""
+        } catch (e: SecurityException) {
             Log.w(TAG, "Could not hash ${entry.name}", e)
             ""
         }
@@ -212,7 +219,10 @@ object HistoryStore {
             }
             if (kept.size != array.length()) persist(context, kept)
             kept
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not read history", e)
+            emptyList()
+        } catch (e: JSONException) {
             Log.w(TAG, "Could not read history", e)
             emptyList()
         }
@@ -243,7 +253,9 @@ object HistoryStore {
                 target.writeText(array.toString())
                 temp.delete()
             }
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not save history", e)
+        } catch (e: JSONException) {
             Log.w(TAG, "Could not save history", e)
         }
     }

@@ -3,6 +3,7 @@ package com.example.kineto.service
 import io.ktor.server.routing.Routing
 
 import android.app.Notification
+import android.util.Log
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -447,6 +448,9 @@ internal fun KinetoServerService.registerWebRoutes(builder: Routing) {
                             }
                         }
                     } catch (e: Exception) {
+                        // The browser closed the tab or the preview stopped. The event
+                        // stream is gone, so keep the server alive and log it.
+                        Log.w("ServerRoutesWeb", "Preview event stream ended", e)
                     }
                 }
             } finally {

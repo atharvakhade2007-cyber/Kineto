@@ -84,7 +84,8 @@ class NearbyTransferService : Service() {
                 .setAction(ACTION_STOP)
             try {
                 context.applicationContext.startService(intent)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("NearbyTransfer", "Could not stop the transfer service", e)
             }
         }
     }

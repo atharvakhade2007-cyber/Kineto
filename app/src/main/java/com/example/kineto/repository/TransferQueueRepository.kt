@@ -627,7 +627,9 @@ object TransferQueueRepository {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         } catch (e: SecurityException) {
+            Log.w(TAG, "Could not persist read access for $uri", e)
         } catch (e: Exception) {
+            Log.w(TAG, "Could not persist read access for $uri", e)
         }
     }
 
@@ -646,6 +648,7 @@ object TransferQueueRepository {
                 } catch (e: SecurityException) {
                     // The provider never granted a persistable permission.
                 } catch (e: Exception) {
+                    Log.w(TAG, "Could not release read access for $uri", e)
                 }
             }
             OutboxStore.delete(ctx, uri)
