@@ -69,6 +69,7 @@ android {
         targetSdk = 34
         versionCode = 3
         versionName = releaseVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -191,4 +192,11 @@ dependencies {
 
     // Focused JVM unit tests for pure logic and header rewrites.
     testImplementation("junit:junit:4.13.2")
+
+    // Instrumented Compose UI tests for the preview flow. They run on a device.
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.1.5")
+    androidTestImplementation("androidx.test:runner:1.5.2")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.5.3")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.5.3")
 }
