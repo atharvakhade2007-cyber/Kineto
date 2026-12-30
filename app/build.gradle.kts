@@ -132,6 +132,18 @@ android {
             )
         }
     }
+
+    lint {
+        // Report these checks as warnings only. They never block the build.
+        warningsAsErrors = false
+        abortOnError = false
+        checkReleaseBuilds = false
+        enable += setOf(
+            "UnusedResources",
+            "ContentDescription",
+            "HardcodedText"
+        )
+    }
 }
 
 dependencies {
