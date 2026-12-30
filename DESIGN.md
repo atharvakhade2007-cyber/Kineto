@@ -68,6 +68,9 @@ row borders, focus rings and progress. Never use it as a page or card background
 
 Show status as a small dot plus a short label. No filled status pills.
 
+One non-status use of the waiting tone: the one-line HTTP warning above the PIN field
+on the PC page. It is flat text on a surface with a hairline border.
+
 ## 3. Theme Choice
 
 - Both apps default to **System** (follow `prefers-color-scheme` / phone setting).

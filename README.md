@@ -27,18 +27,25 @@ Instead of waiting for multi-gigabyte videos or folders to finish copying before
 
 ## What's New
 
-- **HTTP by default, HTTPS when you want it:** Kineto now starts in HTTP mode, so the
-  PC page opens straight away on your home Wi-Fi or USB cable. A one-time warning
-  explains that files and the PIN have no encryption. HTTPS stays one switch away in
-  Settings, with a plain-language trust guide for Windows, macOS and Linux.
+- **HTTP by default, HTTPS when you want it:** Kineto starts in HTTP mode, so the PC
+  page opens straight away on your home Wi-Fi or USB cable. A one-time warning on the
+  phone and a one-line warning above the PIN field on the PC page say that the link is
+  not encrypted. Plain HTTP is now allowed only to private local-network addresses.
+  HTTPS stays one switch away in Settings, with a plain-language trust guide for
+  Windows, macOS and Linux.
 - **Black and white theme with a copper accent:** Both the Android app and the PC page
   share one palette. Choose System, Light or Dark in Settings. System follows your
   phone or browser. The screen stays pure black in dark mode for OLED displays.
 - **Copy-free preview:** Previews stream straight from the source. PC-to-phone previews
   fetch only the byte slices they need, and closing Preview never stops a download.
-- **Cleaner code and PC page:** The server code is split by job (routes, auth,
-  streaming, uploads, TLS), and the PC page loads its CSS and JS from `app.css` and
-  `app.js`.
+- **Cleaner code and PC page:** The large Kotlin files are split by job (transfer
+  state, I/O, notifications, queue parts). The PC page loads its CSS from `app.css`
+  and its scripts from ordered feature files: `app-core.js`, `app-gate.js`,
+  `app-files.js`, `app-player.js`, `app-clipboard.js`, `app-scratchpad.js`,
+  `app-transfers.js` and `app-ui.js`.
+- **Release checks:** GitHub Actions runs the debug build and unit tests on pull
+  requests and pushes to main. See [`docs/RELEASE.md`](docs/RELEASE.md) for the
+  release checklist, signing reminder and upgrade test.
 
 ---
 
@@ -51,7 +58,7 @@ Instead of waiting for multi-gigabyte videos or folders to finish copying before
   - **USB Tethering (Fastest):** Connect over a standard USB cable (`UsbLink` + `NetworkMonitor`) for maximum wired throughput, zero router congestion, and simultaneous phone charging.
   - **Wi-Fi / Mobile Hotspot:** Connect wirelessly over your local router or personal hotspot when a cable isn't handy.
 - **Uninterrupted Screen-Off Playback:** Runs inside an Android Foreground Service (`KinetoServerService`) backed by `PowerManager.PARTIAL_WAKE_LOCK` and `WifiManager.WifiLock` so video streams and transfers never stall when the phone display turns off.
-- **Two-Way Clipboard & Text Handoff:** Exchange links, OTPs, and text snippets seamlessly between your phone and PC right from the **PC browser** tab and web dashboard (`ClipboardHandoff`)—paste on PC to copy directly to your phone's system clipboard, or send text from your phone to auto-update your PC browser in real time.
+- **Two-Way Clipboard & Text Handoff:** Exchange links, OTPs, and text snippets seamlessly between your phone and PC right from the **PC browser** tab and web dashboard (`ClipboardHandoff`). Clipboard sync is off by default; turn it on in Settings, then tick **Sync clipboard for this session** on the PC page. Paste on PC to copy directly to your phone's system clipboard, or send text from your phone to auto-update your PC browser in real time.
 - **100% Private & Offline:** All traffic stays strictly on your USB link or local network—zero telemetry, zero accounts, and zero external servers. Kineto starts in HTTP mode for quick local use; turn on **Use HTTPS** in Settings for an encrypted link with a phone certificate.
 
 ---
@@ -136,6 +143,17 @@ Download the latest signed `app-release.apk` from [**Releases**](https://github.
 2. Toggle visibility **On**, or tap **QR Code**, **NFC Tap**, or **Hotspot** to pair directly with the other phone.
 3. On an NFC tap, choose **Send** or **Receive** right inside the **Tap to share** dialog and confirm with the **Session PIN** to transfer at full local network speed.
 
+### 4. Clipboard Setup
+
+Clipboard sync is off by default.
+
+1. On the phone, open **Settings → CLIPBOARD & SCRATCHPAD** and turn on **Clipboard sync with PC**.
+2. Open the PC page and unlock it with your session PIN.
+3. On the PIN screen, tick **Sync clipboard for this session**.
+4. Copy text on the phone or on the PC. The other side shows it in the clipboard card.
+
+Turn the switch off to stop syncing.
+
 ---
 
 ## Architecture & How It Works
@@ -175,7 +193,10 @@ Kineto/
 │   └── screenshots/                # README screenshots
 └── app/src/main/
     ├── assets/
-    │   └── index.html              # Local PC browser upload/download UI
+    │   ├── index.html              # Local PC browser upload/download UI
+    │   ├── app.css                 # Shared black-and-white theme with Copper accent
+    │   └── app-*.js                # Ordered scripts: core, gate, files, player,
+    │                               # clipboard, scratchpad, transfers, UI
     ├── java/com/example/kineto/
     │   ├── clipboard/              # Two-way clipboard handoff
     │   ├── discovery/              # Quick Settings tile & visibility
@@ -202,7 +223,7 @@ Kineto/
 - **UI Framework:** Jetpack Compose (Material 3 + Adaptive Monochrome Launcher Icon)
 - **Backend & Streaming:** Embedded local Ktor HTTP/1.1 server with PIN authentication, `ContentResolver` streaming, and `Range` (`206 Partial Content`) support
 - **Discovery & Pairing:** Android NFC (`Ndef` / HCE via `NfcTapHostApduService` & `TapBeaconReader`), QR code handoff (`QrPair`), Bluetooth/Wi-Fi nearby discovery, and local LAN discovery
-- **Web Client:** Self-contained vanilla HTML5, CSS3, and JavaScript (`assets/index.html`)
+- **Web Client:** Vanilla HTML5, CSS3 and JavaScript (`assets/index.html`, `app.css` and ordered `app-*.js` feature scripts)
 - **Build & Shrinking:** Gradle (Kotlin DSL), R8 minification and resource shrinking
 - **Minimum SDK:** Android 7.0 (API 24)
 
@@ -253,6 +274,8 @@ Build the release APK (optionally overriding the version name with `-PkinetoVers
 ```
 
 Output: `app/build/outputs/apk/release/app-release.apk`
+
+See [`docs/RELEASE.md`](docs/RELEASE.md) for the full release checklist: the version bump, the `vX.Y.Z` tag, the signed build, the install-over-previous-version test, the release-notes format and the signing key reminder.
 
 ---
 
