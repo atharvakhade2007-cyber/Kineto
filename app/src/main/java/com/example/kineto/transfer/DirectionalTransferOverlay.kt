@@ -47,6 +47,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.example.kineto.nearby.NearbyTransferManager
 import com.example.kineto.prefs.AppPreferences
+import com.example.kineto.ui.theme.CopperAccentDark
+import com.example.kineto.ui.theme.DarkCanvas
+import com.example.kineto.ui.theme.DarkInk
+import com.example.kineto.ui.theme.DarkInkSecondary
+import com.example.kineto.ui.theme.DarkRaised
+import com.example.kineto.ui.theme.DarkSurface
 import com.example.kineto.ui.theme.LocalAppDark
 import com.example.kineto.ui.theme.LocalTransferGlowColors
 import kotlinx.coroutines.delay
@@ -155,11 +161,12 @@ object PortalWarp {
     }
 }
 
-private val PortalBase = Color(0xFF000000)
-private val PortalGrey = Color(0xFF8E8E93)
-private val PortalCyan = Color(0xFFFFFFFF)
-private val PortalCardTop = Color(0xFF1C1C1E)
-private val PortalCardBottom = Color(0xFF111111)
+private val PortalBase = DarkCanvas
+private val PortalGrey = DarkInkSecondary
+private val PortalCyan = DarkInk
+private val PortalAccent = CopperAccentDark
+private val PortalCardTop = DarkRaised
+private val PortalCardBottom = DarkSurface
 
 @Composable
 fun DirectionalTransferOverlay(
@@ -247,12 +254,8 @@ fun DirectionalTransferOverlay(
     }
 
     val dark = LocalAppDark.current
-    val scrim = if (dark) {
-        Color(0xFF000000).copy(alpha = 0.88f)
-    } else {
-        Color(0xFF172854).copy(alpha = 0.62f)
-    }
-    val ink = Color(0xFF111C3D)
+    val scrim = DarkCanvas.copy(alpha = if (dark) 0.88f else 0.62f)
+    val ink = DarkInk
 
     Box(modifier = modifier.fillMaxSize()) {
         AmbientBackdrop(
@@ -493,12 +496,12 @@ private fun DrawScope.drawPortalWarp(
     val portalSize = Size(rx * 2f, ry * 2f)
     val portalTopLeft = Offset(center.x - rx, center.y - ry)
 
-    // Soft halo bleeding from the top-center portal (squashes with it).
+    // Soft copper halo bleeding from the top-center portal (squashes with it).
     val haloRadius = maxOf(rx, ry) * 1.9f
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
-                PortalCyan.copy(alpha = (0.34f + 0.30f * flash) * alpha),
+                PortalAccent.copy(alpha = (0.34f + 0.30f * flash) * alpha),
                 PortalGrey.copy(alpha = 0.16f * alpha),
                 Color.Transparent
             ),
@@ -522,12 +525,12 @@ private fun DrawScope.drawPortalWarp(
         )
     }
 
-    // Dark circular maw with a grey-to-white inner rim; it becomes the progress bar.
+    // Dark circular maw with a copper-to-white inner rim; it becomes the progress bar.
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
-                Color(0xFF030816),
-                Color(0xFF07112B),
+                PortalCardTop,
+                PortalCardBottom,
                 PortalBase
             ),
             center = center,
@@ -540,7 +543,7 @@ private fun DrawScope.drawPortalWarp(
         brush = Brush.radialGradient(
             colors = listOf(
                 Color.Transparent,
-                PortalGrey.copy(alpha = 0.24f * alpha),
+                PortalAccent.copy(alpha = 0.28f * alpha),
                 PortalCyan.copy(alpha = 0.58f * alpha)
             ),
             center = center,
@@ -578,8 +581,8 @@ private fun DrawScope.drawPortalWarp(
             drawLine(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        PortalCyan.copy(alpha = (0.34f + 0.35f * flash) * tickAlpha),
-                        PortalCyan.copy(alpha = 0f)
+                        PortalAccent.copy(alpha = (0.34f + 0.35f * flash) * tickAlpha),
+                        PortalAccent.copy(alpha = 0f)
                     ),
                     start = inner,
                     end = outer
@@ -592,12 +595,12 @@ private fun DrawScope.drawPortalWarp(
         }
     }
 
-    // Glowing rim: bright white head and tapering grey tail, rotating once.
+    // Glowing rim: bright white head and tapering copper tail, rotating once.
     val ringWidth = (5.5.dp.toPx() + 2.5.dp.toPx() * flash) * open * (1f - morph * 0.35f)
     if (ringWidth > 0.4f) {
         val glow = ringWidth * 0.85f
         drawOval(
-            color = PortalGrey.copy(alpha = 0.32f * alpha),
+            color = PortalAccent.copy(alpha = 0.32f * alpha),
             topLeft = Offset(center.x - rx - glow, center.y - ry - glow),
             size = Size((rx + glow) * 2f, (ry + glow) * 2f),
             style = Stroke(width = ringWidth * 1.9f)
@@ -608,11 +611,11 @@ private fun DrawScope.drawPortalWarp(
             drawOval(
                 brush = Brush.sweepGradient(
                     colors = listOf(
-                        PortalGrey.copy(alpha = 0.55f * alpha),
+                        PortalAccent.copy(alpha = 0.55f * alpha),
                         PortalCyan.copy(alpha = 0.95f * alpha),
-                        Color.White.copy(alpha = (0.80f + 0.20f * flash) * alpha),
+                        PortalCyan.copy(alpha = (0.80f + 0.20f * flash) * alpha),
                         PortalCyan.copy(alpha = 0.90f * alpha),
-                        PortalGrey.copy(alpha = 0.55f * alpha)
+                        PortalAccent.copy(alpha = 0.55f * alpha)
                     ),
                     center = center
                 ),
@@ -622,7 +625,7 @@ private fun DrawScope.drawPortalWarp(
             )
         }
         drawOval(
-            color = Color.White.copy(alpha = (0.45f + 0.45f * flash) * alpha),
+            color = PortalCyan.copy(alpha = (0.45f + 0.45f * flash) * alpha),
             topLeft = portalTopLeft,
             size = portalSize,
             style = Stroke(width = ringWidth * 0.32f)
@@ -668,7 +671,7 @@ private fun DrawScope.drawPortalCards(
             val rotation = (index - (count - 1) / 2f) * -5f +
                 local * 200f * (if (index % 2 == 0) 1f else -1f)
 
-            // Cyan suction streaks below the card, pulling up toward the portal.
+            // Copper suction streaks below the card, pulling up toward the portal.
             val trailLen = (32.dp.toPx() + 150.dp.toPx() * local) * (1f - local * 0.35f)
             val trailTop = pos.y + cardH * scale * 0.34f
             val trailAlpha = local * 0.55f * alpha
@@ -678,8 +681,8 @@ private fun DrawScope.drawPortalCards(
                     drawLine(
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                PortalCyan.copy(alpha = 0.55f * trailAlpha),
-                                PortalCyan.copy(alpha = 0f)
+                                PortalAccent.copy(alpha = 0.55f * trailAlpha),
+                                PortalAccent.copy(alpha = 0f)
                             ),
                             startY = trailTop,
                             endY = trailTop + trailLen
@@ -719,7 +722,7 @@ private fun DrawScope.drawPortalCards(
                 (1f - closing).coerceIn(0f, 1f)
             val rotation = (index - (count - 1) / 2f) * -6f + (1f - settle) * -40f
 
-            // Cyan emission trail from the portal down to the card.
+            // Copper emission trail from the portal down to the card.
             val cardTop = pos.y - cardH * scaleY * 0.42f
             val trailLen = (24.dp.toPx() + 110.dp.toPx() * settle) * settle
             val trailAlpha = settle * 0.5f * alpha
@@ -729,8 +732,8 @@ private fun DrawScope.drawPortalCards(
                     drawLine(
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                PortalCyan.copy(alpha = 0f),
-                                PortalCyan.copy(alpha = 0.5f * trailAlpha)
+                                PortalAccent.copy(alpha = 0f),
+                                PortalAccent.copy(alpha = 0.5f * trailAlpha)
                             ),
                             startY = cardTop - trailLen,
                             endY = cardTop
@@ -768,9 +771,9 @@ private fun DrawScope.drawFileCard(
     fun tint(color: Color, alpha: Float): Color =
         color.copy(alpha = (color.alpha * alpha * face).coerceIn(0f, 1f))
 
-    // Soft white rim halo around the card.
+    // Soft copper halo around the card, with an ink face and rim.
     drawRoundRect(
-        color = tint(PortalCyan, 0.13f + 0.20f * glow),
+        color = tint(PortalAccent, 0.13f + 0.20f * glow),
         topLeft = Offset(-halfW - 4.dp.toPx(), -halfH - 4.dp.toPx()),
         size = Size(widthPx + 8.dp.toPx(), heightPx + 8.dp.toPx()),
         cornerRadius = CornerRadius(corner + 4.dp.toPx())
@@ -789,12 +792,12 @@ private fun DrawScope.drawFileCard(
         size = Size(widthPx, heightPx),
         cornerRadius = radius
     )
-    // Cyan rim-light border.
+    // Copper-to-ink rim-light border.
     drawRoundRect(
         brush = Brush.linearGradient(
             colors = listOf(
-                tint(PortalCyan, 0.95f),
-                tint(PortalCyan, 0.35f),
+                tint(PortalAccent, 0.95f),
+                tint(PortalCyan, 0.45f),
                 tint(PortalGrey, 0.85f)
             ),
             start = Offset(-halfW, -halfH),
@@ -806,7 +809,7 @@ private fun DrawScope.drawFileCard(
         style = Stroke(width = 1.4.dp.toPx() + 0.5.dp.toPx() * glow)
     )
 
-    // File badge icon: rounded grey tile with a tiny document mark.
+    // File badge icon: rounded copper tile with a tiny document mark.
     val padX = widthPx * 0.18f
     val badge = widthPx * 0.30f
     val badgeLeft = -halfW + padX
@@ -814,7 +817,7 @@ private fun DrawScope.drawFileCard(
     drawRoundRect(
         brush = Brush.linearGradient(
             colors = listOf(
-                tint(PortalCyan, 0.95f),
+                tint(PortalAccent, 0.95f),
                 tint(PortalGrey, 0.95f)
             ),
             start = Offset(badgeLeft, badgeTop),
@@ -835,14 +838,14 @@ private fun DrawScope.drawFileCard(
         cornerRadius = CornerRadius(docW * 0.16f)
     )
     drawLine(
-        color = tint(Color.White, 0.85f),
+        color = tint(PortalCyan, 0.85f),
         start = Offset(docLeft + docW * 0.22f, docTop + docH * 0.36f),
         end = Offset(docLeft + docW * 0.78f, docTop + docH * 0.36f),
         strokeWidth = 1.2.dp.toPx(),
         cap = StrokeCap.Round
     )
     drawLine(
-        color = tint(Color.White, 0.85f),
+        color = tint(PortalCyan, 0.85f),
         start = Offset(docLeft + docW * 0.22f, docTop + docH * 0.64f),
         end = Offset(docLeft + docW * 0.62f, docTop + docH * 0.64f),
         strokeWidth = 1.2.dp.toPx(),
@@ -850,7 +853,7 @@ private fun DrawScope.drawFileCard(
     )
 
     // Subtle content rules below the badge.
-    val lineColor = tint(Color.White, 0.18f)
+    val lineColor = tint(PortalCyan, 0.18f)
     val lineHeight = 2.2.dp.toPx()
     var lineY = -halfH + heightPx * 0.60f
     val rules = floatArrayOf(0.64f, 0.50f, 0.36f)

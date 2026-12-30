@@ -137,6 +137,9 @@ import com.example.kineto.ui.components.pressBounce
 import com.example.kineto.ui.components.QrScannerView
 import com.example.kineto.ui.components.TransferArrow
 import com.example.kineto.ui.theme.AppMotion
+import com.example.kineto.ui.theme.DarkCanvas
+import com.example.kineto.ui.theme.DarkInk
+import com.example.kineto.ui.theme.LightCanvas
 import com.example.kineto.ui.theme.LocalGroupedColors
 import com.example.kineto.ui.theme.PillShape
 import com.example.kineto.ui.theme.withTabularNumbers
@@ -1244,7 +1247,7 @@ fun NearbyHome(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White)
+                                    .background(LightCanvas)
                                     .padding(10.dp)
                             ) {
                                 Image(
@@ -1289,7 +1292,7 @@ fun NearbyHome(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF000000))
+                    .background(DarkCanvas)
             ) {
                 QrScannerView(
                     modifier = Modifier.fillMaxSize(),
@@ -1310,11 +1313,11 @@ fun NearbyHome(
                         text = "Scan QR code",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = DarkInk,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = { showScanner = false }) {
-                        Text("Close", color = Color.White)
+                        Text("Close", color = DarkInk)
                     }
                 }
             }
@@ -1737,7 +1740,7 @@ internal fun SetupStatusRow(
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(if (ok) Color.White else grouped.onPill)
+                .background(if (ok) grouped.success else grouped.onPill)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
@@ -1776,7 +1779,7 @@ private fun RowScope.PairingPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (enabled) Color.White else grouped.onPill,
+            color = if (enabled) grouped.ink else grouped.onPill,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1793,7 +1796,7 @@ private fun RowScope.PairTab(label: String, selected: Boolean, onClick: () -> Un
             .weight(1f)
             .height(44.dp)
             .clip(PillShape)
-            .background(if (selected) Color.White else grouped.cardSoft)
+            .background(if (selected) grouped.brand else grouped.cardSoft)
             .pressBounce(interaction, pressedScale = 0.93f)
             .clickable(
                 interactionSource = interaction,
@@ -1805,7 +1808,7 @@ private fun RowScope.PairTab(label: String, selected: Boolean, onClick: () -> Un
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) Color.Black else grouped.onPill
+            color = if (selected) grouped.onBrand else grouped.onPill
         )
     }
 }
@@ -1828,7 +1831,7 @@ private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .clip(PillShape)
-            .background(if (visible) Color.White else grouped.cardSoft)
+            .background(if (visible) grouped.brand else grouped.cardSoft)
             .pressBounce(interaction, pressedScale = 0.93f)
             .clickable(
                 interactionSource = interaction,
@@ -1843,13 +1846,13 @@ private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
                 .size(8.dp)
                 .clip(CircleShape)
                 .background(
-                    if (visible) Color.Black.copy(alpha = dotAlpha) else grouped.onPill
+                    if (visible) grouped.onBrand.copy(alpha = dotAlpha) else grouped.onPill
                 )
         )
         Text(
             text = if (visible) "Visible" else "Off",
             style = MaterialTheme.typography.labelLarge,
-            color = if (visible) Color.Black else grouped.onPill
+            color = if (visible) grouped.onBrand else grouped.onPill
         )
     }
 }

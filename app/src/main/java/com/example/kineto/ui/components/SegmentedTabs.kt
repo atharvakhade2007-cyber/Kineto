@@ -27,7 +27,7 @@ import com.example.kineto.ui.theme.LocalGroupedColors
 
 /**
  * Minimal monochrome tabs kept for compatibility: text labels over a hairline with a
- * white indicator that springs under the selected tab.
+ * copper indicator that springs under the selected tab.
  */
 @Composable
 fun SegmentedTabs(
@@ -47,12 +47,12 @@ fun SegmentedTabs(
             labels.forEachIndexed { index, label ->
                 val selected = index == selectedIndex
                 val textColor by animateColorAsState(
-                    targetValue = if (selected) Color.White else grouped.onPill,
+                    targetValue = if (selected) grouped.brand else grouped.onPill,
                     animationSpec = AppMotion.bouncyColor,
                     label = "tab-color"
                 )
                 val indicator by animateColorAsState(
-                    targetValue = if (selected) Color.White else Color.Transparent,
+                    targetValue = if (selected) grouped.brand else Color.Transparent,
                     animationSpec = AppMotion.bouncyColor,
                     label = "tab-indicator"
                 )

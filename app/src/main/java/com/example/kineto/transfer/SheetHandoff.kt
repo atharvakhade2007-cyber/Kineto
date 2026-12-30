@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
+import com.example.kineto.ui.theme.DarkInk
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -156,7 +157,7 @@ private fun DrawScope.drawSheet(
             quadraticBezierTo(left, top, left + corner, top)
             close()
         }
-        drawPath(body, Color.White.copy(alpha = 0.94f * alpha))
+        drawPath(body, DarkInk.copy(alpha = 0.94f * alpha))
         drawPath(body, accent.copy(alpha = 0.55f * alpha), style = Stroke(1.dp.toPx()))
 
         val folded = Path().apply {

@@ -44,9 +44,6 @@ import com.example.kineto.network.LanPeer
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.theme.LocalGroupedColors
 
-private val LaserCyan = Color(0xFFFFFFFF)
-private val LaserCobalt = Color(0xFF8E8E93)
-
 /**
  * Nearby receivers as bubbles, the AirDrop way: tap the phone you want to send to.
  *
@@ -194,12 +191,13 @@ private fun DeviceTile(
 }
 
 /**
- * A sweep arc with a bright cyan head and a fading cobalt/cyan tail. It runs strictly
+ * A sweep arc with a bright copper head and a fading ink tail. It runs strictly
  * around one selected tile and stops when the tile is deselected. Reduce motion shows a
  * still ring instead of the sweep.
  */
 @Composable
 private fun LaserRing(modifier: Modifier = Modifier) {
+    val grouped = LocalGroupedColors.current
     val spin by rememberInfiniteTransition(label = "laser").animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -213,10 +211,10 @@ private fun LaserRing(modifier: Modifier = Modifier) {
             val brush = Brush.sweepGradient(
                 colors = listOf(
                     Color.Transparent,
-                    LaserCobalt.copy(alpha = 0.08f),
-                    LaserCobalt.copy(alpha = 0.45f),
-                    LaserCyan.copy(alpha = 0.9f),
-                    Color.White
+                    grouped.brand.copy(alpha = 0.08f),
+                    grouped.brand.copy(alpha = 0.45f),
+                    grouped.ink.copy(alpha = 0.9f),
+                    grouped.ink
                 ),
                 center = center
             )
@@ -231,12 +229,12 @@ private fun LaserRing(modifier: Modifier = Modifier) {
             )
             // Bright leading head at the sweep seam (3 o'clock in local space).
             drawCircle(
-                color = Color.White.copy(alpha = 0.95f),
+                color = grouped.ink.copy(alpha = 0.95f),
                 radius = 2.2.dp.toPx(),
                 center = Offset(center.x + radius, center.y)
             )
             drawCircle(
-                color = LaserCyan.copy(alpha = 0.45f),
+                color = grouped.brand.copy(alpha = 0.45f),
                 radius = 4.6.dp.toPx(),
                 center = Offset(center.x + radius, center.y)
             )

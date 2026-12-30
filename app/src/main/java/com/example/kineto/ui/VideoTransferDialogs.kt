@@ -55,6 +55,8 @@ import com.example.kineto.transfer.TransferFormat
 import androidx.activity.compose.BackHandler
 import com.example.kineto.ui.components.externalMimeFor
 import com.example.kineto.ui.components.isNativeVideo
+import com.example.kineto.ui.theme.DarkCanvas
+import com.example.kineto.ui.theme.DarkInk
 import kotlinx.coroutines.delay
 
 /** Incoming PC video choice (Download / Play without downloading) and the live player. */
@@ -230,7 +232,7 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF000000))
+                .background(DarkCanvas)
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -243,20 +245,20 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                 Text(
                     text = playback.name,
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
+                    color = DarkInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = onClose) {
-                    Text("Close", color = Color.White)
+                    Text("Close", color = DarkInk)
                 }
             }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Color(0xFF000000)),
+                    .background(DarkCanvas),
                 contentAlignment = Alignment.Center
             ) {
                 AndroidView(
@@ -357,7 +359,7 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                 if (statusText != null) {
                     Column(
                         modifier = Modifier
-                            .background(Color(0xCC000000))
+                            .background(DarkCanvas.copy(alpha = 0.8f))
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -365,7 +367,7 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                         Text(
                             text = statusText,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White,
+                            color = DarkInk,
                             textAlign = TextAlign.Center
                         )
                         // Retry and the external player stay reachable during any
@@ -383,18 +385,18 @@ private fun ActiveVideoPlayer(playback: ActiveVideoPlayback, onClose: () -> Unit
                                         attempt += 1
                                     }
                                 }) {
-                                    Text("Retry", color = Color.White)
+                                    Text("Retry", color = DarkInk)
                                 }
                             }
                             if (showExternal) {
                                 TextButton(onClick = {
                                     openPlaybackExternally(context, playback)
                                 }) {
-                                    Text("Open in another app", color = Color.White)
+                                    Text("Open in another app", color = DarkInk)
                                 }
                             }
                             TextButton(onClick = onClose) {
-                                Text("Close", color = Color.White)
+                                Text("Close", color = DarkInk)
                             }
                         }
                     }

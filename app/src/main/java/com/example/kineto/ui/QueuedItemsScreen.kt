@@ -2066,7 +2066,7 @@ private fun ActiveTransfersCard(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(3.dp),
-                                    color = Color.White,
+                                    color = grouped.brand,
                                     trackColor = grouped.hairline
                                 )
                             }
@@ -2194,7 +2194,7 @@ private fun QueuedItemRow(
                         Text(
                             text = sentBadge,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
+                            color = grouped.ink,
                             maxLines = 1
                         )
                     }
@@ -2244,13 +2244,13 @@ private fun QueuedItemRow(
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = barModifier,
-                    color = Color.White,
+                    color = grouped.brand,
                     trackColor = grouped.hairline
                 )
             } else {
                 LinearProgressIndicator(
                     modifier = barModifier,
-                    color = Color.White,
+                    color = grouped.brand,
                     trackColor = grouped.hairline
                 )
             }
@@ -2404,6 +2404,13 @@ private fun StatusChip(status: String) {
     }
     val done = QueuedItem.isCompleted(status)
     val active = QueuedItem.isActive(status) || status == QueuedItem.STATUS_PAUSED
+    val failed = status == QueuedItem.STATUS_FAILED
+    val color = when {
+        done -> grouped.success
+        failed -> grouped.danger
+        active -> grouped.warning
+        else -> grouped.onPill
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2412,15 +2419,12 @@ private fun StatusChip(status: String) {
         Box(
             modifier = Modifier
                 .size(6.dp)
-                .background(
-                    if (done || active) Color.White else grouped.onPill,
-                    CircleShape
-                )
+                .background(color, CircleShape)
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (done || active) Color.White else grouped.onPill
+            color = color
         )
     }
 }

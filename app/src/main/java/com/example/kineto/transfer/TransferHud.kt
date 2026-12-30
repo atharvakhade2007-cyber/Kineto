@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.components.FileTypeMark
 import com.example.kineto.ui.components.TransferArrow
+import com.example.kineto.ui.theme.DarkInk
 import com.example.kineto.ui.theme.LocalTransferGlowColors
 import com.example.kineto.ui.theme.TransferStatsLargeTextStyle
 import kotlinx.coroutines.delay
@@ -150,7 +151,7 @@ fun TransferHud(
                             }
                             drawPath(
                                 path = path,
-                                color = Color.White,
+                                color = DarkInk,
                                 style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round)
                             )
                         }
@@ -258,13 +259,13 @@ private fun GlyphTileFill(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .fillMaxHeight(progress.coerceIn(0f, 1f))
-                    .background(Color.White.copy(alpha = 0.22f))
+                    .background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.22f))
             )
         }
         FileTypeMark(
             mimeType = "",
             fileName = fileName,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier.size(24.dp)
         )
     }

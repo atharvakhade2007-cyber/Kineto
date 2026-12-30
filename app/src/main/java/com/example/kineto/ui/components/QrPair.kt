@@ -68,6 +68,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.theme.AppMotion
+import com.example.kineto.ui.theme.CopperAccentDark
+import com.example.kineto.ui.theme.DarkCanvas
+import com.example.kineto.ui.theme.DarkHairline
+import com.example.kineto.ui.theme.DarkInk
+import com.example.kineto.ui.theme.DarkInkMuted
+import com.example.kineto.ui.theme.DarkInkSecondary
+import com.example.kineto.ui.theme.DarkRaised
+import com.example.kineto.ui.theme.DarkSurface
 
 /** What a Kineto pairing code carries: the same handshake fields as an NFC tap. */
 data class QrOffer(
@@ -281,7 +289,7 @@ fun QrScannerView(
             factory = { previewView },
             modifier = Modifier.fillMaxSize()
         )
-        // Dark scrim with a clear center window, plus four L-shaped blue corner
+        // Dark scrim with a clear center window, plus four L-shaped copper corner
         // brackets. On a valid code the brackets snap inward, then collapse to center.
         val lock = lockAnim.value
         val collapse = collapseAnim.value
@@ -308,7 +316,7 @@ fun QrScannerView(
                     )
                 )
             }
-            drawPath(path, Color(0xFF000000).copy(alpha = 0.55f * (1f - collapse)))
+            drawPath(path, DarkCanvas.copy(alpha = 0.55f * (1f - collapse)))
 
             // Lock pulls each corner 10 dp inward. Collapse shrinks the whole square
             // toward the center and fades the strokes out.
@@ -326,8 +334,8 @@ fun QrScannerView(
             val bracket = (30.dp.toPx() - 6.dp.toPx() * lock).coerceAtLeast(8.dp.toPx())
             val stroke = 4.dp.toPx() + 1.5.dp.toPx() * lock
             val alpha = (1f - collapse).coerceIn(0f, 1f)
-            val color = Color(0xFFFFFFFF).copy(alpha = alpha)
-            val accent = Color(0xFF8E8E93).copy(alpha = alpha)
+            val color = DarkInk.copy(alpha = alpha)
+            val accent = CopperAccentDark.copy(alpha = alpha)
             fun line(start: Offset, end: Offset, tint: Color = color) {
                 drawLine(
                     brush = androidx.compose.ui.graphics.Brush.linearGradient(
@@ -410,19 +418,19 @@ private fun TorchSlider(
     val interaction = remember { MutableInteractionSource() }
     val active = enabled && torchOn
     val glyphTint = when {
-        !enabled -> Color(0xFF48484A)
-        active -> Color.White
-        else -> Color(0xFF8E8E93)
+        !enabled -> DarkInkMuted
+        active -> CopperAccentDark
+        else -> DarkInkSecondary
     }
     val trackBorder = when {
-        !enabled -> Color(0xFF1C1C1E)
-        active -> Color(0xFF8E8E93)
-        else -> Color(0xFF27272A)
+        !enabled -> DarkRaised
+        active -> CopperAccentDark
+        else -> DarkHairline
     }
     val thumbTint = when {
-        !enabled -> Color(0xFF3A3A3C)
-        active -> Color.White
-        else -> Color(0xFF636366)
+        !enabled -> DarkInkMuted
+        active -> CopperAccentDark
+        else -> DarkInkSecondary
     }
     val pressModifier = if (reduceMotion) {
         Modifier
@@ -432,8 +440,8 @@ private fun TorchSlider(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(28.dp))
-            .background(Color(0xE6000000))
-            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(28.dp))
+            .background(DarkCanvas.copy(alpha = 0.90f))
+            .border(1.dp, DarkHairline, RoundedCornerShape(28.dp))
             .then(pressModifier)
             .clickable(
                 enabled = enabled,
@@ -469,7 +477,7 @@ private fun TorchSlider(
                 .width(30.dp)
                 .height(58.dp)
                 .clip(RoundedCornerShape(15.dp))
-                .background(Color(0xFF121214))
+                .background(DarkSurface)
                 .border(1.dp, trackBorder, RoundedCornerShape(15.dp))
                 .padding(5.dp),
             contentAlignment = Alignment.TopCenter
@@ -486,7 +494,7 @@ private fun TorchSlider(
             Text(
                 text = "No flash",
                 style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF8E8E93)
+                color = DarkInkSecondary
             )
         }
     }

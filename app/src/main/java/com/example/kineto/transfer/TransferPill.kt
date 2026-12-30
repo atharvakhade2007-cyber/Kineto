@@ -45,11 +45,14 @@ import com.example.kineto.prefs.AppPreferences
 import com.example.kineto.ui.components.FileTypeMark
 import com.example.kineto.ui.components.TransferArrow
 import com.example.kineto.ui.theme.AppMotion
+import com.example.kineto.ui.theme.DarkInk
+import com.example.kineto.ui.theme.DarkSurface
+import com.example.kineto.ui.theme.LocalGroupedColors
 import com.example.kineto.ui.theme.LocalTransferGlowColors
 import kotlinx.coroutines.delay
 
-private val PillSurface = Color(0xFF1C1C1E)
-private val PillInk = Color(0xFFFFFFFF)
+private val PillSurface = DarkSurface
+private val PillInk = DarkInk
 
 /**
  * The compact NFC portal confirmation pill.
@@ -133,7 +136,7 @@ fun TransferPill(
                     .fillMaxWidth()
                     .height(2.5.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.16f))
+                    .background(PillInk.copy(alpha = 0.16f))
             ) {
                 Box(
                     modifier = Modifier
@@ -160,6 +163,7 @@ fun ProgressTransferPill(
     modifier: Modifier = Modifier
 ) {
     val glow = LocalTransferGlowColors.current
+    val grouped = LocalGroupedColors.current
     val reduceMotion = false
     val shape = RoundedCornerShape(22.dp)
 
@@ -176,12 +180,12 @@ fun ProgressTransferPill(
             modifier = Modifier
                 .size(28.dp)
                 .clip(RoundedCornerShape(9.dp))
-                .background(Color(0xFF2C2C2E)),
+                .background(grouped.cardSoft),
             contentAlignment = Alignment.Center
         ) {
             FileTypeMark(
                 mimeType = "",
-                color = Color.White,
+                color = grouped.ink,
                 modifier = Modifier.size(15.dp),
                 fileName = session.fileName
             )

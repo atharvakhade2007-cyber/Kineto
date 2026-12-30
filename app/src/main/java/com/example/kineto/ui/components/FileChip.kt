@@ -103,7 +103,7 @@ fun FileChip(
                 Text(
                     text = badge,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
+                    color = grouped.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

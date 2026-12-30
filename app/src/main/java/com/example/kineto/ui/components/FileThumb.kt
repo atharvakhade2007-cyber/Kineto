@@ -443,7 +443,7 @@ private fun VideoPreviewDialog(
                             .fillMaxWidth()
                             .height(220.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(androidx.compose.ui.graphics.Color.Black)
+                            .background(com.example.kineto.ui.theme.DarkCanvas)
                     ) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
