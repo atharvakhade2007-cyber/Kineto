@@ -576,6 +576,8 @@
         const params = new URLSearchParams(location.search);
         const fromLink = (params.get("pin") || "").replace(/\D/g, "").slice(0, 4);
         state.bootPin = fromLink.length === 4 ? fromLink : "";
+        const httpWarning = el("httpWarning");
+        if (httpWarning) httpWarning.hidden = location.protocol !== "http:";
         selectMode("pin");
         refreshCertInfo();
         checkSession();

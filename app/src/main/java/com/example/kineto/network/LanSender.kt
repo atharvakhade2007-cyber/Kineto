@@ -690,7 +690,12 @@ object LanSender {
     ): HttpURLConnection? {
         return try {
             if (control.cancelled.get()) return null
-            val raw = control.boundNetwork?.openConnection(URL(url)) ?: URL(url).openConnection()
+            val target = URL(url)
+            if (!CleartextPolicy.allows(target)) {
+                Log.w(TAG, "Blocked cleartext HTTP to a public host")
+                return null
+            }
+            val raw = control.boundNetwork?.openConnection(target) ?: target.openConnection()
             (raw as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = connectTimeoutMs

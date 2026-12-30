@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import com.example.kineto.network.CleartextPolicy
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -322,6 +323,9 @@ object ClipboardHandoff {
         var current = URL(rawUrl)
         var redirects = 0
         while (true) {
+            if (!CleartextPolicy.allows(current)) {
+                throw IOException("HTTP is only allowed on the local network")
+            }
             val connection = (current.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 15_000

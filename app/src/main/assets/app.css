@@ -243,6 +243,7 @@
     }
     .mode-opt[aria-checked="true"] { background: var(--accent); color: var(--on-accent); }
     .mode-note { margin: 10px 0 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+    .pin-warning { margin: 0 0 12px; padding: 10px 12px; font-size: 12px; line-height: 1.45; color: var(--waiting); background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px; }
     .theme-seg {
         display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
         padding: 4px; background: var(--surface); min-width: 220px;
