@@ -134,7 +134,7 @@ import com.example.kineto.service.KinetoServerService.Companion.EXTRA_ALLOW_PC
 import com.example.kineto.service.KinetoServerService.Companion.ACTION_TETHER_STATE_CHANGED
 import com.example.kineto.service.KinetoServerService.Companion.ASSET_INDEX_HTML
 import com.example.kineto.service.KinetoServerService.Companion.ASSET_APP_CSS
-import com.example.kineto.service.KinetoServerService.Companion.ASSET_APP_JS
+import com.example.kineto.service.KinetoServerService.Companion.ASSET_APP_SCRIPTS
 import com.example.kineto.service.KinetoServerService.Companion.MANIFEST_JSON
 import com.example.kineto.service.KinetoServerService.Companion.BUFFER_SIZE
 import com.example.kineto.service.KinetoServerService.Companion.STREAM_BUFFER_SIZE
@@ -201,18 +201,20 @@ internal fun KinetoServerService.registerWebRoutes(builder: Routing) {
             }
         }
 
-        get("/app.js") {
-            if (!pcBrowserAllowed()) {
-                call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
-                return@get
-            }
-            if (redirectHttpToHttps(call)) return@get
-            val script = loadAsset(ASSET_APP_JS)
-            if (script == null) {
-                call.respond(HttpStatusCode.NotFound)
-            } else {
-                call.response.header(HttpHeaders.CacheControl, "no-cache")
-                call.respondText(script, ContentType.Application.JavaScript)
+        ASSET_APP_SCRIPTS.forEach { scriptName ->
+            get("/$scriptName") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                if (redirectHttpToHttps(call)) return@get
+                val script = loadAsset(scriptName)
+                if (script == null) {
+                    call.respond(HttpStatusCode.NotFound)
+                } else {
+                    call.response.header(HttpHeaders.CacheControl, "no-cache")
+                    call.respondText(script, ContentType.Application.JavaScript)
+                }
             }
         }
 

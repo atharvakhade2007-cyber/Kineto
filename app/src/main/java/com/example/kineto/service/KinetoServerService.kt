@@ -151,7 +151,16 @@ class KinetoServerService : Service() {
 
         internal const val ASSET_INDEX_HTML = "index.html"
         internal const val ASSET_APP_CSS = "app.css"
-        internal const val ASSET_APP_JS = "app.js"
+        internal val ASSET_APP_SCRIPTS = listOf(
+            "app-core.js",
+            "app-gate.js",
+            "app-files.js",
+            "app-player.js",
+            "app-clipboard.js",
+            "app-scratchpad.js",
+            "app-transfers.js",
+            "app-ui.js"
+        )
 
         internal const val MANIFEST_JSON =
             "{\"name\":\"Kineto\",\"short_name\":\"Kineto\"," +
