@@ -71,7 +71,7 @@ object NearbyTransferManager {
     private const val SERVICE_ID = "com.example.kineto"
 
     /** Legacy prefix that marked a small text payload as "the next file is called X". */
-    private const val NAME_PREFIX = "F:"
+    internal const val NAME_PREFIX = "F:"
 
     /** How long a phone accepts one specific tap connection without a confirmation. */
     private const val TAP_TRUST_WINDOW_MS = 20_000L
@@ -185,29 +185,12 @@ object NearbyTransferManager {
         }
             .takeLast(HISTORY_LIMIT)
         runCatching {
-            val array = org.json.JSONArray()
-            finished.forEach { t ->
-                array.put(
-                    JSONObject()
-                        .put("id", t.payloadId)
-                        .put("name", t.fileName)
-                        .put("send", t.direction == Direction.SEND)
-                        .put("bytes", t.bytesTransferred)
-                        .put("total", t.totalBytes)
-                        .put("state", t.state.name)
-                        .put("note", t.note)
-                        .put("saved", t.savedUri?.toString())
-                        .put("source", t.sourceUri?.toString())
-                        .put("peer", t.peerName)
-                        .put("host", t.peerHost)
-                        .put("port", t.peerPort)
-                )
-            }
+            val text = encodeNearbyHistory(finished)
             val target = File(context.filesDir, HISTORY_FILE)
             val temp = File(context.filesDir, "$HISTORY_FILE.tmp")
-            temp.writeText(array.toString())
+            temp.writeText(text)
             if (!temp.renameTo(target)) {
-                target.writeText(array.toString())
+                target.writeText(text)
                 temp.delete()
             }
         }
@@ -216,26 +199,7 @@ object NearbyTransferManager {
     private fun readHistory(context: Context): List<Transfer> = runCatching {
         val file = File(context.filesDir, HISTORY_FILE)
         if (!file.exists()) return emptyList()
-        val array = org.json.JSONArray(file.readText())
-        (0 until array.length()).mapNotNull { index ->
-            val obj = array.optJSONObject(index) ?: return@mapNotNull null
-            Transfer(
-                payloadId = obj.optLong("id"),
-                fileName = obj.optString("name", "file"),
-                direction = if (obj.optBoolean("send")) Direction.SEND else Direction.RECEIVE,
-                totalBytes = obj.optLong("total"),
-                bytesTransferred = obj.optLong("bytes"),
-                state = runCatching { State.valueOf(obj.optString("state")) }
-                    .getOrDefault(State.DONE),
-                note = obj.optString("note").takeIf { it.isNotBlank() },
-                savedUri = obj.optString("saved").takeIf { it.isNotBlank() }?.let(Uri::parse),
-                sourceUri = obj.optString("source").takeIf { it.isNotBlank() }?.let(Uri::parse),
-                peerName = obj.optString("peer").takeIf { it.isNotBlank() },
-                peerHost = obj.optString("host").takeIf { it.isNotBlank() },
-                peerPort = obj.optInt("port"),
-                incognito = obj.optBoolean("incognito", false)
-            )
-        }
+        decodeNearbyHistory(file.readText())
     }.getOrDefault(emptyList())
 
     private val _incoming = MutableStateFlow<IncomingRequest?>(null)
@@ -476,7 +440,7 @@ object NearbyTransferManager {
     private val tempFiles = ConcurrentHashMap<Long, File>()
     private val sendSources = ConcurrentHashMap<Long, Uri>()
     private val receivedPayloads = ConcurrentHashMap<Long, Payload>()
-    private val receivedMeta = ArrayDeque<ReceivedMeta>()
+    private val receivedMeta = ArrayDeque<NearbyReceivedMeta>()
 
     /**
      * A multi-file send is one HUD session, not one per payload. Keeping the batch
@@ -560,7 +524,7 @@ object NearbyTransferManager {
                 scheduleVisibilityAutoOff()
             }
             .addOnFailureListener { error ->
-                val code = statusCode(error)
+                val code = nearbyStatusCode(error)
                 // A registration that is still live makes the next start fail with 8001.
                 // That phone is already visible, so this is success, not an error.
                 if (code == ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING) {
@@ -583,8 +547,8 @@ object NearbyTransferManager {
                         "Allow Nearby devices permission for Bluetooth sharing. Wi-Fi/LAN receiving is still on."
                     )
                 } else {
-                    Log.w(TAG, "Could not advertise (code $code): ${describe(error)}")
-                    _message.value = "Could not become visible: ${describe(error)}"
+                    Log.w(TAG, "Could not advertise (code $code): ${describeNearbyError(error)}")
+                    _message.value = "Could not become visible: ${describeNearbyError(error)}"
                 }
             }
     }
@@ -631,16 +595,16 @@ object NearbyTransferManager {
                 _message.value = "Looking for nearby phones…"
             }
             .addOnFailureListener { error ->
-                if (statusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_DISCOVERING) {
+                if (nearbyStatusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_DISCOVERING) {
                     _isDiscovering.value = true
                     return@addOnFailureListener
                 }
-                Log.w(TAG, "Could not discover (code ${statusCode(error)}): ${describe(error)}")
+                Log.w(TAG, "Could not discover (code ${nearbyStatusCode(error)}): ${describeNearbyError(error)}")
                 _isDiscovering.value = false
                 if (pendingTapTarget != null || _session.value?.phase == TransferSession.Phase.HANDSHAKING) {
-                    failSession("Could not search for phones: ${describe(error)}")
+                    failSession("Could not search for phones: ${describeNearbyError(error)}")
                 } else {
-                    _message.value = "Could not search for phones: ${describe(error)}"
+                    _message.value = "Could not search for phones: ${describeNearbyError(error)}"
                 }
             }
     }
@@ -1043,14 +1007,14 @@ object NearbyTransferManager {
             .addOnFailureListener { error ->
                 Log.w(TAG, "Could not request connection", error)
                 val reuse = existingEndpointFor(device)
-                if (reuse != null && statusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) {
+                if (reuse != null && nearbyStatusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) {
                     pendingConnectEndpoint = null
                     _connectedDevice.value = device.name
                     _message.value = "Already connected to ${device.name} - sending now."
                     sendPendingTo(reuse)
                 } else {
                     pendingConnectEndpoint = null
-                    failSession("Could not reach ${device.name}: ${describe(error)}")
+                    failSession("Could not reach ${device.name}: ${describeNearbyError(error)}")
                 }
             }
     }
@@ -1070,7 +1034,7 @@ object NearbyTransferManager {
         client.acceptConnection(request.endpointId, payloadCallback)
             .addOnFailureListener { error ->
                 Log.w(TAG, "Could not accept connection", error)
-                failSession("Could not accept ${request.deviceName}: ${describe(error)}")
+                failSession("Could not accept ${request.deviceName}: ${describeNearbyError(error)}")
             }
         connections[request.endpointId] = request.deviceName
         _connectedDevice.value = request.deviceName
@@ -1132,11 +1096,11 @@ object NearbyTransferManager {
             // Open every file before sending anything. The receiver sizes its progress
             // batch from the count in the first metadata payload, so files that cannot
             // be read must be dropped before that count is decided.
-            val prepared = ArrayList<PreparedSend>(uris.size)
+            val prepared = ArrayList<NearbyPreparedSend>(uris.size)
             var unreadable = 0
             for (uri in uris) {
-                val (name, size) = readMetadata(context, uri)
-                val outgoing = openPayload(context, uri)
+                val (name, size) = readNearbyMetadata(context, uri)
+                val outgoing = openNearbyPayload(context, uri)
                 if (outgoing == null) {
                     Log.w(TAG, "Could not open $uri")
                     _message.value = "Could not read $name on this phone."
@@ -1149,7 +1113,7 @@ object NearbyTransferManager {
                 }
                 if (outgoing.tempFile != null) tempFiles[payloadId] = outgoing.tempFile
                 sendSources[payloadId] = uri
-                prepared += PreparedSend(name, size, outgoing)
+                prepared += NearbyPreparedSend(name, size, outgoing)
             }
 
             val active = _session.value
@@ -1247,7 +1211,7 @@ object NearbyTransferManager {
                     client.sendPayload(
                         endpointId,
                         Payload.fromBytes(
-                            metaPayload(
+                            nearbyMetaPayload(
                                 name,
                                 size,
                                 direction,
@@ -1274,7 +1238,7 @@ object NearbyTransferManager {
                         Log.w(TAG, "Send failed for $name", error)
                         releaseSendPayload(payload.id)
                         updateTransfer(payload.id) { it.copy(state = State.FAILED) }
-                        _message.value = "Could not send $name: ${describe(error)}"
+                        _message.value = "Could not send $name: ${describeNearbyError(error)}"
                         failSendPayload(payload.id)
                     }
                 }
@@ -1313,69 +1277,6 @@ object NearbyTransferManager {
         if (batch.remaining > 0) return
         if (currentSendBatch === batch) currentSendBatch = null
         finishSession(batch.failures == 0, batch.sessionId)
-    }
-
-    private class OutgoingPayload(
-        val payload: Payload,
-        val descriptor: ParcelFileDescriptor?,
-        val tempFile: File?
-    )
-
-    /** A payload that was opened successfully and is ready to send. */
-    private class PreparedSend(
-        val name: String,
-        val size: Long,
-        val outgoing: OutgoingPayload
-    )
-
-    /**
-     * Nearby streams FILE payloads itself, which needs seekable storage. Document
-     * providers can hand out pipes, so those are copied to the cache first.
-     */
-    private fun openPayload(context: Context, uri: Uri): OutgoingPayload? {
-        val descriptor = try {
-            context.contentResolver.openFileDescriptor(uri, "r")
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not open $uri", e)
-            null
-        }
-        if (descriptor != null) {
-            val size = runCatching { descriptor.statSize }.getOrDefault(-1L)
-            if (size >= 0L) {
-                val payload = try {
-                    Payload.fromFile(descriptor)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Could not build payload for $uri", e)
-                    runCatching { descriptor.close() }
-                    return null
-                }
-                return OutgoingPayload(payload, descriptor, null)
-            }
-            runCatching { descriptor.close() }
-        }
-
-        val temp = try {
-            val file = File.createTempFile("share-", ".tmp", context.cacheDir)
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                file.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
-            } ?: return null
-            file
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not copy $uri to cache", e)
-            return null
-        }
-        if (temp.length() <= 0L) {
-            temp.delete()
-            return null
-        }
-        val payload = try {
-            Payload.fromFile(temp)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not build payload for $temp", e)
-            temp.delete()
-            return null
-        }
-        return OutgoingPayload(payload, null, temp)
     }
 
     private fun clearPending() {
@@ -1494,7 +1395,7 @@ object NearbyTransferManager {
         }
     }
 
-    private fun trackReceiveBatch(payload: Payload, endpointId: String, meta: ReceivedMeta) {
+    private fun trackReceiveBatch(payload: Payload, endpointId: String, meta: NearbyReceivedMeta) {
         val metaSid = meta.correlationId?.trim()?.takeIf { it.isNotEmpty() }
         val running = currentReceiveBatch
         val runningMatchesSid = running != null &&
@@ -1616,7 +1517,7 @@ object NearbyTransferManager {
                     .addOnFailureListener { error ->
                         Log.w(TAG, "Could not accept outgoing connection", error)
                         pendingConnectEndpoint = null
-                        failSession("Could not connect to $name: ${describe(error)}")
+                        failSession("Could not connect to $name: ${describeNearbyError(error)}")
                     }
                 connections[endpointId] = name
                 _connectedDevice.value = name
@@ -1635,7 +1536,7 @@ object NearbyTransferManager {
                     client.acceptConnection(endpointId, payloadCallback)
                         .addOnFailureListener { error ->
                             Log.w(TAG, "Could not accept connection", error)
-                            failSession("Could not accept $name: ${describe(error)}")
+                            failSession("Could not accept $name: ${describeNearbyError(error)}")
                         }
                     connections[endpointId] = name
                     _connectedDevice.value = name
@@ -1708,13 +1609,13 @@ object NearbyTransferManager {
             when (payload.type) {
                 Payload.Type.BYTES -> {
                     val text = payload.asBytes()?.toString(Charsets.UTF_8) ?: return
-                    val meta = parseMeta(text) ?: return
+                    val meta = parseNearbyMeta(text) ?: return
                     synchronized(receivedMeta) { receivedMeta.addLast(meta) }
                 }
 
                 Payload.Type.FILE -> {
                     val meta = synchronized(receivedMeta) { receivedMeta.pollFirst() }
-                        ?: ReceivedMeta(
+                        ?: NearbyReceivedMeta(
                             name = "received-file",
                             size = 0L,
                             direction = TransferFlowDirection.Default,
@@ -2024,8 +1925,7 @@ object NearbyTransferManager {
     /** Opens (or extends) the Send/Receive decision window after an NFC tap. */
     fun markTapChoicePending() {
         tapChoiceUntil = System.currentTimeMillis() + TAP_TRUST_WINDOW_MS
-        KinetoServerService.resyncNotification()
-        NearbyTransferService.resyncNotification()
+        NearbyTransferNotifications.syncServers()
     }
 
     /** Remembers the other phone's Wi-Fi handshake received over NFC. */
@@ -2076,8 +1976,7 @@ object NearbyTransferManager {
                 KinetoServerService.stopIfUnused(app)
             }
         }
-        KinetoServerService.resyncNotification()
-        NearbyTransferService.resyncNotification()
+        NearbyTransferNotifications.syncServers()
     }
 
     /** The user dismissed the tap prompt; drop its trust window and temporary server. */
@@ -2097,8 +1996,7 @@ object NearbyTransferManager {
         ) {
             KinetoServerService.stopIfUnused(app)
         }
-        KinetoServerService.resyncNotification()
-        NearbyTransferService.resyncNotification()
+        NearbyTransferNotifications.syncServers()
     }
 
     /**
@@ -2110,8 +2008,7 @@ object NearbyTransferManager {
         tapChoiceUntil = 0L
         _tapPeerOffer.value = null
         tapSendServerTemporary = false
-        KinetoServerService.resyncNotification()
-        NearbyTransferService.resyncNotification()
+        NearbyTransferNotifications.syncServers()
     }
 
     /**
@@ -2136,8 +2033,7 @@ object NearbyTransferManager {
         LanInbox.ensureServer(app)
         startLanVisibility(app)
         _message.value = "Ready to receive."
-        KinetoServerService.resyncNotification()
-        NearbyTransferService.resyncNotification()
+        NearbyTransferNotifications.syncServers()
         tapAdvertisedName?.let { name ->
             scheduleTapTrustCleanup(app, name, TAP_RECEIVE_TRUST_WINDOW_MS + 1_000L)
         }
@@ -2161,8 +2057,7 @@ object NearbyTransferManager {
             PortalWarp.markNfcTap(outgoing = false)
         }
         _message.value = "Receiving…"
-        KinetoServerService.resyncNotification()
-        NearbyTransferService.resyncNotification()
+        NearbyTransferNotifications.syncServers()
     }
 
     private fun scheduleTapTrustCleanup(app: Context, name: String, delayMs: Long) {
@@ -2188,8 +2083,7 @@ object NearbyTransferManager {
             ) {
                 KinetoServerService.stopIfUnused(app)
             }
-            KinetoServerService.resyncNotification()
-            NearbyTransferService.resyncNotification()
+            NearbyTransferNotifications.syncServers()
             VisibilityTileService.requestRefresh(appContext)
         }, delayMs)
     }
@@ -2649,58 +2543,6 @@ object NearbyTransferManager {
         }
     }
 
-    private class ReceivedMeta(
-        val name: String,
-        val size: Long,
-        val direction: TransferFlowDirection,
-        val count: Int = 1,
-        val batchTotal: Long = 0L,
-        val correlationId: String? = null
-    )
-
-    private fun metaPayload(
-        name: String,
-        size: Long,
-        direction: TransferFlowDirection,
-        index: Int,
-        count: Int,
-        batchTotal: Long,
-        correlationId: String? = null
-    ): ByteArray {
-        val json = JSONObject()
-            .put("n", name)
-            .put("s", size)
-            .put("d", direction.wire)
-            .put("i", index)
-            .put("c", count)
-            .put("t", batchTotal)
-        if (!correlationId.isNullOrBlank()) json.put("sid", correlationId)
-        return json.toString().toByteArray(Charsets.UTF_8)
-    }
-
-    private fun parseMeta(text: String): ReceivedMeta? {
-        if (text.startsWith(NAME_PREFIX)) {
-            return ReceivedMeta(
-                name = text.removePrefix(NAME_PREFIX).ifBlank { "received-file" },
-                size = 0L,
-                direction = TransferFlowDirection.Default
-            )
-        }
-        return runCatching {
-            val json = JSONObject(text)
-            ReceivedMeta(
-                name = json.optString("n").ifBlank { "received-file" },
-                size = json.optLong("s", 0L),
-                direction = TransferFlowDirection.fromWire(json.optString("d")),
-                count = json.optInt("c", 1).coerceAtLeast(1),
-                batchTotal = json.optLong("t", 0L),
-                correlationId = (json.opt("sid") as? String)
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-            )
-        }.getOrNull()
-    }
-
     private fun releaseSendPayload(payloadId: Long) {
         openDescriptors.remove(payloadId)?.let { runCatching { it.close() } }
         tempFiles.remove(payloadId)?.let { runCatching { it.delete() } }
@@ -2709,63 +2551,6 @@ object NearbyTransferManager {
     private fun markQueuedSent(uri: Uri) {
         val item = TransferQueueRepository.queue.value.firstOrNull { it.contentUri == uri }
         if (item != null) TransferQueueRepository.markCompleted(item.id)
-    }
-
-    private fun statusCode(error: Throwable): Int =
-        (error as? ApiException)?.statusCode
-            ?: error.cause?.let { (it as? ApiException)?.statusCode }
-            ?: -1
-
-    private fun describe(error: Throwable): String {
-        val code = statusCode(error)
-        // Play services surfaces radio and permission problems as numeric codes, which
-        // meant nothing to the user. Name the switch that actually fixes each one.
-        val raw = error.message.orEmpty()
-        if (raw.contains("MISSING_PERMISSION", ignoreCase = true) ||
-            raw.contains("BLUETOOTH_ADVERTISE", ignoreCase = true)
-        ) {
-            return "Allow Nearby devices permission, or use Wi-Fi"
-        }
-        return when (code) {
-            // STATUS_RADIO_ERROR: Bluetooth or the Location service is off.
-            8007 -> "Turn on Bluetooth and Location, then try again"
-            // MISSING_PERMISSION_ACCESS_COARSE_LOCATION: Location is off or denied.
-            8034 -> "Allow Location for Kineto (and turn Location on) to find phones"
-            // MISSING_PERMISSION_BLUETOOTH_ADVERTISE
-            8038 -> "Allow Nearby devices permission, or use Wi-Fi"
-            else -> {
-                val text = raw.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
-                if (code > 0) "$text (code $code)" else text
-            }
-        }
-    }
-
-    private fun readMetadata(context: Context, uri: Uri): Pair<String, Long> {
-        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
-        var size = 0L
-        try {
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
-                        cursor.getString(nameIndex)?.let { name = it }
-                    }
-                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
-                        size = cursor.getLong(sizeIndex)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not read metadata for $uri", e)
-        }
-        return name to size
     }
 
     private fun incognitoNow(): Boolean {
