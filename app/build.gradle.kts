@@ -67,7 +67,7 @@ android {
         applicationId = "com.example.kineto"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
+        versionCode = 3
         versionName = releaseVersionName
     }
 
